@@ -85,6 +85,8 @@ python benchmarks/benchmark.py --cases lifecycle_pages --lifecycle-count 1000 --
 
 `--javascript-engine` 可选 `pyv8c`（Browser 页面）、`raw`（裸 Context）及 `raw_current`、`raw_incumbent`、`raw_owned`（裸 Context 的观察/线程绑定变体）。`--gc-mode disabled` 作用于 `execution_*` 与 `web_*`；原生桥接项始终用默认 GC。`--entrypoint-api` 与 `--lifecycle-count` 是对应 worker 的内部参数，通常不必手动指定。
 
+单 Browser 的并行 Profile 测量口径与结果见[并行 Profile](../docs/pyv8c/profile-execution.md#性能实测)。
+
 ## 口径与复现
 
 Rust 全文档布局的复现命令、历史对照和多线程剖析见

@@ -10,6 +10,7 @@
 | [接口契约](pyv8c/api-contract.md) | 对象归属、同步与异步边界、超时和关闭 |
 | [协作式 Browser](pyv8c/cooperative-runtime.md) | 同步/异步入口、同线程执行、等待与生命周期契约 |
 | [架构设计](pyv8c/architecture.md) | 模块分层、绑定装配、所有权和状态归属 |
+| [并行 Profile](pyv8c/profile-execution.md) | `execution_threads`、作业归属、关闭和吞吐实测 |
 | [任务调度](pyv8c/task-scheduling.md) | 执行组、Agent、任务源、微任务、定时器和渲染机会 |
 | [资源加载](pyv8c/resource-loading.md) | 拦截器、加载器、重定向、缓存及文档资源生命周期 |
 | [网络传输](pyv8c/network-transports.md) | HTTP/WebSocket 引擎、代理、Cookie 和自定义传输 |

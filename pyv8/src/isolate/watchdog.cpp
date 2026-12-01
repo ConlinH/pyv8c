@@ -429,7 +429,7 @@ DeadlineScope::DeadlineScope(Local<Context> context)
 {
     context_c* owner = context_from_v8(context);
     if (owner != nullptr)
-        seconds_ = owner->timeout;
+        seconds_ = owner->data()->timeout;
 }
 
 DeadlineScope::~DeadlineScope()

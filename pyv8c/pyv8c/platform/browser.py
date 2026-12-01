@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import asyncio
+import json
 import math
 import threading
 import time
@@ -31,6 +32,7 @@ from ..network.websocket_io import WebSocketIO
 from ..network.websockets import WebSocketsTransport
 from .bootstrap import bootstrap_runtime
 from ..foundation.futures import consume_future
+from .profile_thread import ProfileThread
 from .runtime import Runtime, RuntimeState
 from .page import Page
 from .profile_storage import ProfileStorage
@@ -259,9 +261,10 @@ class Profile:
     except for a disk cache directory when one was configured.
     """
 
-    def __init__(self, browser, *, storage, proxy=None, trace=None, traceable=None, trace_callback=None,
+    def __init__(self, browser, *, storage, runtime=None, proxy=None, trace=None, traceable=None, trace_callback=None,
                  trace_scripts=_TRACE_SCRIPTS_INHERIT, _engine_token=None, environment=None):
         self.browser, self.pages = browser, []
+        self._runtime = runtime or browser._runtime
         self._initializing_geoip = browser._geoip_pending is not None
         self._state_lock = threading.RLock()
         self._closing = False
@@ -383,7 +386,7 @@ class Profile:
             :attr:`pages`.
         :raises InvalidStateError: the profile or its browser is closed.
         """
-        self.browser._runtime.check_owner()
+        self._runtime.check_owner()
         self._ensure_open()
         if self._initializing_geoip:
             raise HostStateError("Profile GeoIP initialization is pending")
@@ -428,7 +431,7 @@ class Profile:
         :raises InvalidStateError: the profile is closed, the page belongs to
             another profile or is closed, or a server is already attached.
         """
-        self.browser._runtime.check_owner()
+        self._runtime.check_owner()
         self._ensure_open()
         if page not in self.pages or page.closed:
             raise HostStateError("Page does not belong to this profile")
@@ -438,7 +441,7 @@ class Profile:
         return start_devtools(self, page, options=options)
 
     def _retire_pages(self):
-        self.browser._runtime.check_owner(allow_closing=True)
+        self._runtime.check_owner(allow_closing=True)
         self._closing = True
         first_error = None
         for page in tuple(self.pages):
@@ -453,7 +456,7 @@ class Profile:
             raise first_error
 
     async def close(self):
-        kernel = self.browser._runtime
+        kernel = self._runtime
         kernel.check_thread()
         kernel.check_loop()
         task = self._begin_close()
@@ -462,14 +465,14 @@ class Profile:
 
     async def flush(self):
         """Commit cookies and local storage changed before this call."""
-        kernel = self.browser._runtime
+        kernel = self._runtime
         kernel.check_owner()
         kernel.check_loop()
         self._ensure_open()
         await self._storage.flush()
 
     def _begin_close(self):
-        kernel = self.browser._runtime
+        kernel = self._runtime
         kernel.check_thread()
         if self.closed:
             return
@@ -482,8 +485,8 @@ class Profile:
         return task
 
     async def __aenter__(self):
-        self.browser._runtime.check_owner()
-        self.browser._runtime.check_loop()
+        self._runtime.check_owner()
+        self._runtime.check_loop()
         self._ensure_open()
         return self
 
@@ -527,14 +530,16 @@ class Profile:
             if token is not None:
                 _release_ready_engines(token)
                 self._ready_engine_token = None
-            if self in self.browser.profiles:
-                self.browser.profiles.remove(self)
+            with self.browser._state_lock:
+                if self in self.browser.profiles:
+                    self.browser.profiles.remove(self)
         finally:
             self._blob_urls.clear()
             self._blob_origins.clear()
             self._databases.clear()
             self._file_systems.clear()
-            self._broadcast_channels.clear()
+            with self._state_lock:
+                self._broadcast_channels.clear()
 
 
 class Browser:
@@ -554,6 +559,7 @@ class Browser:
                  resource_loader: Callable | None = None,
                  resource_interceptor: Callable | None = None,
                  threaded_loaders: bool = False,
+                 execution_threads: int = 0,
                  frame_rate: float = 60.0,
                  http_engine: Literal["cronet", "curl_cffi"] | HttpEngineName | HttpTransport | Callable | None = "curl_cffi",
                  http_options: dict | None = None,
@@ -696,6 +702,11 @@ class Browser:
         self.trace_callback = trace_callback
         self.trace_scripts = _trace_script_patterns(trace_scripts)
         started = time.perf_counter_ns()
+        if type(execution_threads) is not int or execution_threads < 0:
+            raise ValueError("execution_threads must be a non-negative integer")
+        self._execution_threads = execution_threads
+        self._profile_threads = []
+        self._next_thread = 0
         self._runtime = Runtime()
         self._close_task = None
         self._default_profile = None
@@ -876,7 +887,27 @@ class Browser:
         options["environment"] = self._profile_environment_options(options.get("environment"))
         return self._new_profile(**options)
 
-    def _new_profile(self, *, proxy: str | None = None, trace: bool | None = None,
+    async def run_profile(self, callback, **options):
+        """Run an async callback with a fresh Profile and return its JSON data.
+
+        The execution_threads option assigns callbacks to reusable owner threads. The
+        callback may open multiple pages and retains its Profile until return.
+        """
+        self._runtime.check_owner()
+        self._runtime.check_loop()
+        if not self._execution_threads:
+            async with await self.new_profile_async(**options) as profile:
+                return json.loads(json.dumps(await callback(profile), allow_nan=False))
+        if self._geoip_pending is not None:
+            raise HostStateError("Initialize GeoIP with new_profile_async before parallel jobs")
+        options['environment'] = self._profile_environment_options(options.get('environment'))
+        if len(self._profile_threads) < self._execution_threads:
+            self._profile_threads.append(ProfileThread())
+        lane = self._profile_threads[self._next_thread % len(self._profile_threads)]
+        self._next_thread += 1
+        return await lane.run(self, callback, options)
+
+    def _new_profile(self, runtime=None, *, proxy: str | None = None, trace: bool | None = None,
                     traceable: bool | None = None,
                     trace_callback: Callable | None = None,
                     trace_scripts=_TRACE_SCRIPTS_INHERIT,
@@ -910,7 +941,8 @@ class Browser:
         :raises InvalidStateError: the browser is closed.
         :raises ValueError: the proxy value is not an ``http``/``https`` URL.
         """
-        self._runtime.check_owner()
+        runtime = runtime or self._runtime
+        runtime.check_owner()
         with self._state_lock:
             if self._closed or self._closing:
                 raise HostStateError("Browser is closed or closing")
@@ -940,8 +972,8 @@ class Browser:
         storage = None
         try:
             if uses_ready: _claim_ready_engines(ready, token)
-            storage = ProfileStorage(self._runtime.loop, user_data_dir, persist_session_cookies)
-            profile = self._create_profile(proxy=None if proxy is None else normalize_proxy(proxy),
+            storage = ProfileStorage(runtime.loop, user_data_dir, persist_session_cookies)
+            profile = self._create_profile(runtime=runtime, proxy=None if proxy is None else normalize_proxy(proxy),
                               trace=trace, traceable=traceable, trace_callback=trace_callback,
                               trace_scripts=trace_scripts, storage=storage, _engine_token=token,
                               environment=environment)
@@ -953,7 +985,8 @@ class Browser:
                 with self._state_lock: self._ready_engine_reserved = False
             raise
         with self._state_lock:
-            accepted = not (self._closed or self._closing)
+            # Thread jobs own cleanup even when Browser.close races construction.
+            accepted = runtime is not self._runtime or not (self._closed or self._closing)
             if accepted:
                 self.profiles.append(profile)
         if not accepted:
@@ -1017,7 +1050,8 @@ class Browser:
             self._close_task.done() and (self._close_task.cancelled() or self._close_task.exception() is not None)
         ):
             self._runtime.begin_close()
-            profiles = tuple(self.profiles)
+            with self._state_lock:
+                profiles = tuple(p for p in self.profiles if p._runtime is self._runtime)
             try:
                 first_error = None
                 retired = []
@@ -1044,6 +1078,11 @@ class Browser:
             with close_phase(self, "profiles"):
                 results = await asyncio.gather(*(profile.close() for profile in profiles), return_exceptions=True)
             for result in results:
+                if isinstance(result, BaseException) and first_error is None:
+                    first_error = result
+            lanes = await asyncio.gather(*(lane.close(self) for lane in self._profile_threads),
+                                         return_exceptions=True)
+            for result in lanes:
                 if isinstance(result, BaseException) and first_error is None:
                     first_error = result
             if first_error is not None:

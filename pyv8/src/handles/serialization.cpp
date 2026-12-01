@@ -38,41 +38,45 @@
 namespace
 {
 
-typedef struct
-{
-    PyObject_HEAD
+struct WriterData {
     v8::ValueSerializer* serializer;
     v8::Isolate* isolate;
     unsigned long thread_id;
-} js_serialization_writer;
+};
 
-typedef struct
-{
-    PyObject_HEAD
+WriterData* writer_data(PyObject* object) {
+    return static_cast<WriterData*>(PyObject_GetTypeData(object, serialization_writer_type));
+}
+
+struct ReaderData {
     v8::ValueDeserializer* deserializer;
     v8::Isolate* isolate;
     unsigned long thread_id;
-} js_serialization_reader;
+};
+
+ReaderData* reader_data(PyObject* object) {
+    return static_cast<ReaderData*>(PyObject_GetTypeData(object, serialization_reader_type));
+}
 
 // ---------------------------------------------------------------- writer
 
 PyObject* js_serialization_writer_new(v8::ValueSerializer* serializer, v8::Isolate* isolate)
 {
-    js_serialization_writer* self =
-        (js_serialization_writer*)PyType_GenericAlloc(serialization_writer_type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(serialization_writer_type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = writer_data(object);
     self->serializer = serializer;
     self->isolate = isolate;
     self->thread_id = PyThread_get_thread_ident();
-    return (PyObject*)self;
+    return object;
 }
 
-void js_serialization_writer_dealloc(js_serialization_writer* self)
+void js_serialization_writer_dealloc(PyObject* self)
 {
     TP_FREE_ABI3(serialization_writer_type, self);
 }
 
-bool writer_active(js_serialization_writer* self)
+bool writer_active(WriterData* self)
 {
     if (self->serializer == nullptr || self->thread_id != PyThread_get_thread_ident())
     {
@@ -83,8 +87,9 @@ bool writer_active(js_serialization_writer* self)
     return true;
 }
 
-PyObject* js_serialization_writer_write_tag(js_serialization_writer* self, PyObject* tag)
+PyObject* js_serialization_writer_write_tag(PyObject* object, PyObject* tag)
 {
+    auto* self = writer_data(object);
     if (!writer_active(self)) return nullptr;
     long value = PyLong_AsLong(tag);
     if (value == -1 && PyErr_Occurred())
@@ -99,8 +104,9 @@ PyObject* js_serialization_writer_write_tag(js_serialization_writer* self, PyObj
     Py_RETURN_NONE;
 }
 
-PyObject* js_serialization_writer_write_uint32(js_serialization_writer* self, PyObject* number)
+PyObject* js_serialization_writer_write_uint32(PyObject* object, PyObject* number)
 {
+    auto* self = writer_data(object);
     if (!writer_active(self)) return nullptr;
     unsigned long value = PyLong_AsUnsignedLong(number);
     if (value == (unsigned long)-1 && PyErr_Occurred())
@@ -109,8 +115,9 @@ PyObject* js_serialization_writer_write_uint32(js_serialization_writer* self, Py
     Py_RETURN_NONE;
 }
 
-PyObject* js_serialization_writer_write_uint64(js_serialization_writer* self, PyObject* number)
+PyObject* js_serialization_writer_write_uint64(PyObject* object, PyObject* number)
 {
+    auto* self = writer_data(object);
     if (!writer_active(self)) return nullptr;
     unsigned long long value = PyLong_AsUnsignedLongLong(number);
     if (value == (unsigned long long)-1 && PyErr_Occurred())
@@ -119,8 +126,9 @@ PyObject* js_serialization_writer_write_uint64(js_serialization_writer* self, Py
     Py_RETURN_NONE;
 }
 
-PyObject* js_serialization_writer_write_double(js_serialization_writer* self, PyObject* number)
+PyObject* js_serialization_writer_write_double(PyObject* object, PyObject* number)
 {
+    auto* self = writer_data(object);
     if (!writer_active(self)) return nullptr;
     double value = PyFloat_AsDouble(number);
     if (value == -1.0 && PyErr_Occurred())
@@ -129,8 +137,9 @@ PyObject* js_serialization_writer_write_double(js_serialization_writer* self, Py
     Py_RETURN_NONE;
 }
 
-PyObject* js_serialization_writer_write_raw_bytes(js_serialization_writer* self, PyObject* data)
+PyObject* js_serialization_writer_write_raw_bytes(PyObject* object, PyObject* data)
 {
+    auto* self = writer_data(object);
     if (!writer_active(self)) return nullptr;
     Py_buffer view;
     if (PyObject_GetBuffer(data, &view, PyBUF_SIMPLE) < 0)
@@ -161,7 +170,7 @@ PyType_Slot js_serialization_writer_slots[] = {
 
 PyType_Spec js_serialization_writer_spec = {
     "pyv8c.pyv8.SerializationWriter",
-    sizeof(js_serialization_writer),
+    -static_cast<int>(sizeof(WriterData)),
     0,
     Py_TPFLAGS_DEFAULT,
     js_serialization_writer_slots};
@@ -170,21 +179,21 @@ PyType_Spec js_serialization_writer_spec = {
 
 PyObject* js_serialization_reader_new(v8::ValueDeserializer* deserializer, v8::Isolate* isolate)
 {
-    js_serialization_reader* self =
-        (js_serialization_reader*)PyType_GenericAlloc(serialization_reader_type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(serialization_reader_type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = reader_data(object);
     self->deserializer = deserializer;
     self->isolate = isolate;
     self->thread_id = PyThread_get_thread_ident();
-    return (PyObject*)self;
+    return object;
 }
 
-void js_serialization_reader_dealloc(js_serialization_reader* self)
+void js_serialization_reader_dealloc(PyObject* self)
 {
     TP_FREE_ABI3(serialization_reader_type, self);
 }
 
-bool reader_active(js_serialization_reader* self)
+bool reader_active(ReaderData* self)
 {
     if (self->deserializer == nullptr || self->thread_id != PyThread_get_thread_ident())
     {
@@ -195,8 +204,9 @@ bool reader_active(js_serialization_reader* self)
     return true;
 }
 
-PyObject* js_serialization_reader_read_tag(js_serialization_reader* self, PyObject* Py_UNUSED(ignored))
+PyObject* js_serialization_reader_read_tag(PyObject* object, PyObject* Py_UNUSED(ignored))
 {
+    auto* self = reader_data(object);
     if (!reader_active(self)) return nullptr;
     const void* data = nullptr;
     if (!self->deserializer->ReadRawBytes(1, &data))
@@ -207,8 +217,9 @@ PyObject* js_serialization_reader_read_tag(js_serialization_reader* self, PyObje
     return PyLong_FromLong((long)*(const uint8_t*)data);
 }
 
-PyObject* js_serialization_reader_read_uint32(js_serialization_reader* self, PyObject* Py_UNUSED(ignored))
+PyObject* js_serialization_reader_read_uint32(PyObject* object, PyObject* Py_UNUSED(ignored))
 {
+    auto* self = reader_data(object);
     if (!reader_active(self)) return nullptr;
     uint32_t value = 0;
     if (!self->deserializer->ReadUint32(&value))
@@ -219,8 +230,9 @@ PyObject* js_serialization_reader_read_uint32(js_serialization_reader* self, PyO
     return PyLong_FromUnsignedLong(value);
 }
 
-PyObject* js_serialization_reader_read_uint64(js_serialization_reader* self, PyObject* Py_UNUSED(ignored))
+PyObject* js_serialization_reader_read_uint64(PyObject* object, PyObject* Py_UNUSED(ignored))
 {
+    auto* self = reader_data(object);
     if (!reader_active(self)) return nullptr;
     uint64_t value = 0;
     if (!self->deserializer->ReadUint64(&value))
@@ -231,8 +243,9 @@ PyObject* js_serialization_reader_read_uint64(js_serialization_reader* self, PyO
     return PyLong_FromUnsignedLongLong(value);
 }
 
-PyObject* js_serialization_reader_read_double(js_serialization_reader* self, PyObject* Py_UNUSED(ignored))
+PyObject* js_serialization_reader_read_double(PyObject* object, PyObject* Py_UNUSED(ignored))
 {
+    auto* self = reader_data(object);
     if (!reader_active(self)) return nullptr;
     double value = 0;
     if (!self->deserializer->ReadDouble(&value))
@@ -243,8 +256,9 @@ PyObject* js_serialization_reader_read_double(js_serialization_reader* self, PyO
     return PyFloat_FromDouble(value);
 }
 
-PyObject* js_serialization_reader_read_raw_bytes(js_serialization_reader* self, PyObject* count)
+PyObject* js_serialization_reader_read_raw_bytes(PyObject* object, PyObject* count)
 {
+    auto* self = reader_data(object);
     if (!reader_active(self)) return nullptr;
     Py_ssize_t length = PyLong_AsSsize_t(count);
     if (length < 0)
@@ -283,7 +297,7 @@ PyType_Slot js_serialization_reader_slots[] = {
 
 PyType_Spec js_serialization_reader_spec = {
     "pyv8c.pyv8.SerializationReader",
-    sizeof(js_serialization_reader),
+    -static_cast<int>(sizeof(ReaderData)),
     0,
     Py_TPFLAGS_DEFAULT,
     js_serialization_reader_slots};
@@ -406,7 +420,7 @@ public:
         }
         PyObject* answer =
             PyObject_CallFunctionObjArgs(host_writer_, (PyObject*)wrapper, writer, NULL);
-        ((js_serialization_writer*)writer)->serializer = nullptr;
+        writer_data(writer)->serializer = nullptr;
         Py_DECREF((PyObject*)wrapper);
         Py_DECREF(writer);
         if (answer == nullptr)
@@ -468,7 +482,7 @@ public:
         if (reader == nullptr)
             return v8::MaybeLocal<v8::Object>();
         PyObject* answer = PyObject_CallFunctionObjArgs(host_reader_, reader, NULL);
-        ((js_serialization_reader*)reader)->deserializer = nullptr;
+        reader_data(reader)->deserializer = nullptr;
         Py_DECREF(reader);
         if (answer == nullptr)
             return v8::MaybeLocal<v8::Object>();
@@ -491,12 +505,14 @@ private:
 
 // ---------------------------------------------------------------- serializer
 
-typedef struct
-{
-    PyObject_HEAD
+struct SerializerData {
     PyObject* py_context;
     PyObject* py_isolate;
-} js_serializer;
+};
+
+SerializerData* serializer_data(PyObject* object) {
+    return static_cast<SerializerData*>(PyObject_GetTypeData(object, serialization_type));
+}
 
 //: The transfer list, applied before the value is written and detached once it has been: an
 //: ArrayBuffer named here travels as a transfer (its bytes are not copied) and the sender's
@@ -532,8 +548,9 @@ bool apply_transfer(v8::ValueSerializer& serializer, PyObject* listed, v8::Local
     return true;
 }
 
-PyObject* js_serializer_serialize(js_serializer* self, PyObject* args, PyObject* kwargs)
+PyObject* js_serializer_serialize(PyObject* object, PyObject* args, PyObject* kwargs)
 {
+    auto* self = serializer_data(object);
     static const char* keywords[] = {"value", "transfer", "host_writer", "host_check", "wasm_modules", NULL};
     PyObject* py_value = nullptr;
     PyObject* py_transfer = nullptr;
@@ -547,7 +564,7 @@ PyObject* js_serializer_serialize(js_serializer* self, PyObject* args, PyObject*
         PyErr_SetString(PyExc_TypeError, "wasm_modules must be a list"); return nullptr;
     }
 
-    ExecutionScope execution((context_c*)self->py_context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->py_context, object);
     if (!execution)
         return nullptr;
     v8::Isolate* isolate = execution.isolate();
@@ -602,8 +619,9 @@ PyObject* js_serializer_serialize(js_serializer* self, PyObject* args, PyObject*
     return result;
 }
 
-PyObject* js_serializer_deserialize(js_serializer* self, PyObject* args, PyObject* kwargs)
+PyObject* js_serializer_deserialize(PyObject* object, PyObject* args, PyObject* kwargs)
 {
+    auto* self = serializer_data(object);
     static const char* keywords[] = {"data", "transfer", "host_reader", "wasm_modules", NULL};
     PyObject* py_data = nullptr;
     PyObject* py_transfer = nullptr;
@@ -620,7 +638,7 @@ PyObject* js_serializer_deserialize(js_serializer* self, PyObject* args, PyObjec
     if (PyObject_GetBuffer(py_data, &view, PyBUF_SIMPLE) < 0)
         return nullptr;
 
-    ExecutionScope execution((context_c*)self->py_context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->py_context, object);
     if (!execution)
     {
         PyBuffer_Release(&view);
@@ -692,29 +710,32 @@ PyObject* js_serializer_deserialize(js_serializer* self, PyObject* args, PyObjec
     return py_materialize(value, context);
 }
 
-int js_serializer_traverse(js_serializer* self, visitproc visit, void* arg)
+int js_serializer_traverse(PyObject* object, visitproc visit, void* arg)
 {
+    auto* self = static_cast<SerializerData*>(type_data_during_gc(object, serialization_type));
     Py_VISIT(self->py_context);
     Py_VISIT(self->py_isolate);
     return 0;
 }
 
-int js_serializer_clear(js_serializer* self)
+int js_serializer_clear(PyObject* object)
 {
+    auto* self = serializer_data(object);
     Py_CLEAR(self->py_context);
     Py_CLEAR(self->py_isolate);
     return 0;
 }
 
-void js_serializer_dealloc(js_serializer* self)
+void js_serializer_dealloc(PyObject* self)
 {
     PyObject_GC_UnTrack(self);
     js_serializer_clear(self);
     TP_FREE_ABI3(serialization_type, self);
 }
 
-PyObject* js_serializer_repr(js_serializer* self)
+PyObject* js_serializer_repr(PyObject* object)
 {
+    auto* self = serializer_data(object);
     return PyUnicode_FromString(self->py_context == nullptr ? "<Serializer closed>" : "<Serializer>");
 }
 
@@ -741,7 +762,7 @@ PyType_Slot js_serializer_slots[] = {
 
 PyType_Spec js_serializer_spec = {
     "pyv8c.pyv8.Serializer",
-    sizeof(js_serializer),
+    -static_cast<int>(sizeof(SerializerData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
     js_serializer_slots};
@@ -759,18 +780,19 @@ PyObject* js_serializer_new(PyTypeObject* type, PyObject* args, PyObject* kwargs
     }
     if (!runtime_manager.ensure_initialized())
         return nullptr;
-    js_serializer* self = (js_serializer*)PyType_GenericAlloc(type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = serializer_data(object);
     //: The realm is entered per call, like ``PromiseResolver``, so any thread may use this.
     Py_INCREF(py_context);
     self->py_context = py_context;
-    PyObject* py_isolate = ((context_c*)py_context)->py_isolate;
+    PyObject* py_isolate = ((context_c*)py_context)->data()->py_isolate;
     if (py_isolate != nullptr)
     {
         Py_INCREF(py_isolate);
         self->py_isolate = py_isolate;
     }
-    return (PyObject*)self;
+    return object;
 }
 
 }  // namespace

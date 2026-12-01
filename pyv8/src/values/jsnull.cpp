@@ -20,7 +20,7 @@ static PyType_Slot null_slots[] = {
 
 static PyType_Spec null_spec = {
     "pyv8c.pyv8.NullType",
-    sizeof(js_null),
+    0,
     0,
     Py_TPFLAGS_DEFAULT,
     null_slots };

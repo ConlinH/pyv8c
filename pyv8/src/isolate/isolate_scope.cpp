@@ -148,7 +148,10 @@ IsolateLockScope::~IsolateLockScope()
     }
     locker_.reset();
     std::vector<PyObject*> waiters;
-    if (--state_->entry_depth == 0) waiters.swap(state_->inspector_waiters);
+    if (--state_->entry_depth == 0) {
+        std::lock_guard lock(state_->deferred_mutex);
+        waiters.swap(state_->inspector_waiters);
+    }
     state_->entry_mutex.unlock();
     if (!waiters.empty()) {
         PyObject *error_type, *error_value, *error_traceback;

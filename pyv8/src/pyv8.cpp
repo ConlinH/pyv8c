@@ -145,11 +145,11 @@ construct_new_object(PyObject *self, PyObject *args)
 
     js_function *function = (js_function *)constructor;
 
-    IsolateState* isolate_state = function->base.isolate_state;
+    IsolateState* isolate_state = object_data(function)->isolate_state;
     if (isolate_state == nullptr || !isolate_state->require_active())
         return NULL;
     IN_ISOLATE(isolate_state);
-    Local<Object> object = function->base.object.Get(isolate);
+    Local<Object> object = object_data(function)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked())
     JS_TRY
 
@@ -266,7 +266,7 @@ v8_gc(PyObject *self, PyObject *args)
     PYV8_RETURN_NONE;
 }
 
-static PyMethodDef v8_methods[] = {
+PyMethodDef v8_methods[] = {
     {"hidden", (PyCFunction)PythonBoundary<mark_hidden>::call, METH_O, ""},
     {"unconstructable", (PyCFunction)PythonBoundary<mark_unconstructable>::call, METH_O, ""},
     {"current_context", (PyCFunction)PythonBoundary<context_get_current>::call, METH_VARARGS, "get current v8 context"},
@@ -285,12 +285,6 @@ static PyMethodDef v8_methods[] = {
 static bool
 require_supported_python_runtime()
 {
-#ifdef Py_GIL_DISABLED
-    PyErr_SetString(
-        PyExc_ImportError,
-        "pyv8 does not support free-threaded CPython builds");
-    return false;
-#else
     PyThreadState* thread_state = PyThreadState_Get();
     PyInterpreterState* interpreter =
         PyThreadState_GetInterpreter(thread_state);
@@ -304,7 +298,6 @@ require_supported_python_runtime()
         return false;
     }
     return true;
-#endif
 }
 
 // icudtl.dat ships beside the extension, so the module can name the default data
@@ -347,7 +340,7 @@ record_default_icu_path(PyObject* module)
     return 0;
 }
 
-static int
+int
 pyv8_module_exec(PyObject* module)
 {
     if (!require_supported_python_runtime())
@@ -463,28 +456,4 @@ pyv8_module_exec(PyObject* module)
         return -1;
 
     return 0;
-}
-
-static PyModuleDef_Slot v8_module_slots[] = {
-    {Py_mod_exec, (void*)pyv8_module_exec},
-    {0, NULL},
-};
-
-static PyModuleDef v8_module_def = {
-    PyModuleDef_HEAD_INIT,
-    "_pyv8",
-    "V8 bindings for the main, GIL-enabled CPython interpreter.",
-    0,
-    v8_methods,
-    v8_module_slots,
-    NULL,
-    NULL,
-    NULL,
-};
-
-PyMODINIT_FUNC PyInit__pyv8()
-{
-    // Multi-phase initialization runs pyv8_module_exec in every interpreter,
-    // allowing the process-global RuntimeManager policy to be enforced.
-    return PyModuleDef_Init(&v8_module_def);
 }

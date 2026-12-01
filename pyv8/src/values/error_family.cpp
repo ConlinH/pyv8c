@@ -509,7 +509,8 @@ Local<Object> exception_as_value(PyObject* value, Local<Context> context)
     // A JavaScript exception stays the one it was, whichever way it travels.
     if (PyObject_TypeCheck(value, js_exception_type))
     {
-        JsExceptionState* state = js_exception_get_state(value);
+        ExceptionStateRef ref(value);
+        JsExceptionState* state = ref.get();
         if (state == nullptr)
         {
             PyErr_Clear();

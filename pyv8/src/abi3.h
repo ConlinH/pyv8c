@@ -65,6 +65,9 @@ PyUnicode_AsUTF8_abi3(PyObject* unicode) {
 extern PyObject* g_func_type;
 extern PyObject* g_method_type;
 
+// Use from tp_traverse, passing the type that defines the private storage.
+void* type_data_during_gc(PyObject* object, PyTypeObject* defining_type);
+
 int cache_FunctionType_init();
 
 int PyFunction_Check_abi3(PyObject* op);

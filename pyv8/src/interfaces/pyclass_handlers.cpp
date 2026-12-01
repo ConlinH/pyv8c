@@ -77,10 +77,10 @@ PyObject* py_class_handler(PyObject* receiver, HandlerId which, context_c* conte
     const bool named = which == HandlerId::PropertyNameGet || which == HandlerId::PropertyNameQuery;
     if (!named) {
         PyObject* cached = template_of(receiver, context);
-        if (cached != nullptr && ((py_class*)cached)->idl_spec != nullptr) {
+        if (cached != nullptr && class_data(cached)->idl_spec != nullptr) {
             // The interface is the authority: a handler it does not declare is a
             // decline, and nothing is looked up on the receiver.
-            PyObject* callback = declared_handler(*(IdlSpec*)((py_class*)cached)->idl_spec, which);
+            PyObject* callback = declared_handler(*idl_data<IdlSpec>(class_data(cached)->idl_spec), which);
             if (callback == nullptr)
                 return nullptr;
             // The declaration's reference is the interface's; the caller is
@@ -293,7 +293,7 @@ static bool declares_attribute(PyObject* attributes, PyObject* name, bool setter
             PyErr_Clear();
             continue;
         }
-        auto* attribute = (AttributeSpec*)item;
+        auto* attribute = idl_data<AttributeSpec>(item);
         const bool matches = attribute->name != nullptr &&
             (setter ? attribute->setter != nullptr : attribute->getter != nullptr) &&
             PyObject_RichCompareBool(attribute->name, name, Py_EQ) == 1;
@@ -312,7 +312,7 @@ static bool declares_operation(PyObject* methods, PyObject* name) {
             PyErr_Clear();
             continue;
         }
-        auto* method = (MethodSpec*)item;
+        auto* method = idl_data<MethodSpec>(item);
         const bool matches = method->name != nullptr &&
             PyObject_RichCompareBool(method->name, name, Py_EQ) == 1;
         Py_DECREF((PyObject*)item);
@@ -327,11 +327,11 @@ static bool declares_member(PyObject* receiver, context_c* context, PyObject* na
     if (receiver == nullptr || receiver == Py_None || context == nullptr || name == nullptr) return false;
     if (!PyUnicode_Check(name)) return false;
     PyObject* cached = template_of(receiver, context);
-    if (cached == nullptr || ((py_class*)cached)->idl_spec == nullptr) {
+    if (cached == nullptr || class_data(cached)->idl_spec == nullptr) {
         PyErr_Clear();
         return false;
     }
-    const auto& spec = *(IdlSpec*)((py_class*)cached)->idl_spec;
+    const auto& spec = *idl_data<IdlSpec>(class_data(cached)->idl_spec);
     if (declares_attribute(spec.attributes, name, setter)) return true;
     return !setter && declares_operation(spec.methods, name);
 }

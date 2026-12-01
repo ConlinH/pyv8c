@@ -69,22 +69,22 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
                         context_c* py_context)
 {
     Isolate* isolate = info.GetIsolate();
-    bool can_new = (self->constructor_behavior & FlagConstructor::kNew) != 0;
-    bool can_call = (self->constructor_behavior & FlagConstructor::kCall) != 0;
+    bool can_new = (class_data(self)->constructor_behavior & FlagConstructor::kNew) != 0;
+    bool can_call = (class_data(self)->constructor_behavior & FlagConstructor::kCall) != 0;
     if (!can_call && !can_new) {
         info.GetIsolate()->ThrowException(Exception::TypeError(JSTR("Illegal constructor")));
         return;
     }
     if (!can_call && !info.IsConstructCall()) {
         std::ostringstream message;
-        message << "Failed to construct '" << PyUnicode_AsUTF8_abi3(self->cls_name)
+        message << "Failed to construct '" << PyUnicode_AsUTF8_abi3(class_data(self)->cls_name)
                 << "': Please use the 'new' operator, this DOM object constructor "
                    "cannot be called as a function.";
         info.GetIsolate()->ThrowException(Exception::TypeError(JSTR(message.str().c_str())));
         return;
     }
-    if (self->unconstructable) {
-        PyObject* message = PyUnicode_FromFormat("%S is not a constructor", self->cls_name);
+    if (class_data(self)->unconstructable) {
+        PyObject* message = PyUnicode_FromFormat("%S is not a constructor", class_data(self)->cls_name);
         if (message == NULL) {
             js_throw_py();
             return;
@@ -104,7 +104,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
     // keyword dictionary per `new Something()` were two allocations for an
     // argument list that is almost always empty.
     const int argument_count = info.Length();
-    const int keyword_count = py_context->py_global != nullptr ? 1 : 0;
+    const int keyword_count = py_context->data()->py_global != nullptr ? 1 : 0;
     PyObject* inline_arguments[8] = {};
     std::unique_ptr<PyObject*[]> heap_arguments;
     PyObject** arguments = inline_arguments;
@@ -135,7 +135,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
     }
     PyObject* keywords = nullptr;
     if (keyword_count != 0) {
-        arguments[filled++] = py_context->py_global;
+        arguments[filled++] = py_context->data()->py_global;
         keywords = constructor_window_keyword();
         if (keywords == nullptr) {
             while (owned > 0) Py_DECREF(arguments[--owned]);
@@ -144,7 +144,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
         }
     }
     PyObject* new_object = nullptr;
-    if (self->constructor_adapter != NULL) {
+    if (class_data(self)->constructor_adapter != NULL) {
         // An adapter takes the class, the arguments and the keywords as three
         // objects, so this path still has to build them.
         PyObject* args = PyTuple_New(owned);
@@ -165,7 +165,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
             return;
         }
         if (keyword_count != 0 &&
-            PyDict_SetItem(kwargs, PyTuple_GetItem(keywords, 0), py_context->py_global) < 0) {
+            PyDict_SetItem(kwargs, PyTuple_GetItem(keywords, 0), py_context->data()->py_global) < 0) {
             Py_DECREF((PyObject*)args);
             Py_DECREF((PyObject*)kwargs);
             while (owned > 0) Py_DECREF(arguments[--owned]);
@@ -173,7 +173,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
             return;
         }
         new_object = PyObject_CallFunctionObjArgs(
-            self->constructor_adapter, self->cls, args, kwargs, NULL);
+            class_data(self)->constructor_adapter, class_data(self)->cls, args, kwargs, NULL);
         Py_DECREF((PyObject*)args);
         Py_DECREF((PyObject*)kwargs);
     }
@@ -181,7 +181,7 @@ py_class_construct_impl(const FunctionCallbackInfo<Value>& info,
         // The count is of positional arguments: the keyword's value is the entry
         // after them, which is where the call reads it from.
         new_object = PyObject_Vectorcall(
-            self->cls, arguments, (size_t)owned, keywords);
+            class_data(self)->cls, arguments, (size_t)owned, keywords);
     }
     while (owned > 0) Py_DECREF(arguments[--owned]);
     if (new_object == NULL) {
@@ -210,7 +210,7 @@ void py_class_construct_callback(const FunctionCallbackInfo<Value>& info) {
         return;
     if (context_trace_enabled(ctx_c)) {
         {
-            trace::TraceScope construct_trace(info, 3, self->cls_name, self->cls, ctx_c);
+            trace::TraceScope construct_trace(info, 3, class_data(self)->cls_name, class_data(self)->cls, ctx_c);
             py_class_construct_impl(info, context, self, ctx_c);
         }
         if (PyErr_Occurred())
@@ -252,7 +252,7 @@ void py_class_method_callback(const FunctionCallbackInfo<Value> &info)
 {
     SETUP;
     if (!context_check_callback(context)) return;
-    auto *binding = (MethodSpec *)IsolateState::callback_target(info.Data());
+    auto *binding = idl_data<MethodSpec>(IsolateState::callback_target(info.Data()));
     if (binding == nullptr) { js_throw_py(); return; }
     PyObject *receiver = binding->pass_receiver ? resolve_receiver(info) : Py_None;
     if (receiver == nullptr)
@@ -289,7 +289,7 @@ void py_class_method_callback(const FunctionCallbackInfo<Value> &info)
 }
 // --- Interceptors ---
 static void attribute_get_impl(const FunctionCallbackInfo<Value>& info, Local<Context> context) {
-    auto* binding = (AttributeSpec*)IsolateState::callback_target(info.Data());
+    auto* binding = idl_data<AttributeSpec>(IsolateState::callback_target(info.Data()));
     if (binding == nullptr) { js_throw_py(); return; }
     PyObject* self = binding->getter_receiver ? resolve_receiver(info) : Py_None;
     if (!self) { js_throw_py(); return; }
@@ -311,7 +311,7 @@ void py_attribute_for_get(const FunctionCallbackInfo<Value>& info) {
     if (!context_check_callback(context)) return;
     auto* owner = context_from_v8(context);
     if (!context_trace_enabled(owner)) { attribute_get_impl(info, context); return; }
-    auto* binding = (AttributeSpec*)IsolateState::callback_target(info.Data());
+    auto* binding = idl_data<AttributeSpec>(IsolateState::callback_target(info.Data()));
     if (binding == nullptr) { js_throw_py(); return; }
     PyObject* receiver = binding->getter_receiver ? resolve_receiver(info) : Py_None;
     const bool named = receiver == Py_None;
@@ -330,7 +330,8 @@ static void attribute_set_impl(const FunctionCallbackInfo<Value>& info, Local<Co
         isolate->ThrowException(v8::Exception::TypeError(V8String(isolate, "1 argument required, but only 0 present")));
         return;
     }
-    auto* binding = (AttributeSpec*)IsolateState::callback_target(info.Data());
+    auto* binding_object = IsolateState::callback_target(info.Data());
+    auto* binding = idl_data<AttributeSpec>(binding_object);
     if (binding == nullptr) { js_throw_py(); return; }
     PyObject* self = binding->setter_receiver ? resolve_receiver(info) : Py_None;
     if (!self) { js_throw_py(); return; }
@@ -339,7 +340,7 @@ static void attribute_set_impl(const FunctionCallbackInfo<Value>& info, Local<Co
     // This one is load-bearing: replaceable is read off binding *after* the
     // setter runs, and a setter that closes its context drops the reference the
     // context held on the spec.
-    PyOwnedRef keep_binding(PyV8_NewRef((PyObject*)binding));
+    PyOwnedRef keep_binding(PyV8_NewRef(binding_object));
     PyObject* value = py_from_js(info[0], context);
     JS_PROPAGATE_PY(value);
     PyObject* argv[] = {self, value};
@@ -361,7 +362,7 @@ static void attribute_set(const FunctionCallbackInfo<Value>& info, bool instance
     if (!context_check_callback(context)) return;
     auto* owner = context_from_v8(context);
     if (!context_trace_enabled(owner)) { attribute_set_impl(info, context, instance); return; }
-    auto* binding = (AttributeSpec*)IsolateState::callback_target(info.Data());
+    auto* binding = idl_data<AttributeSpec>(IsolateState::callback_target(info.Data()));
     if (binding == nullptr) { js_throw_py(); return; }
     PyObject* receiver = binding->setter_receiver ? resolve_receiver(info) : Py_None;
     const bool named = receiver == Py_None;

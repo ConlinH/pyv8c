@@ -94,7 +94,6 @@ V8 源码树各子目录下的 `LICENSE` 文件包含更细的第三方信息，
 | loguru | MIT（classifier） | 0.7.3 |
 | curl_cffi | MIT | 0.17.0 |
 | websockets | BSD-3-Clause | 17.4 |
-| uharfbuzz | Apache-2.0 | 0.57.0 |
 | uniseg | MIT（classifier） | 0.10.1 |
 | tldextract | BSD-3-Clause | 5.4.0 |
 | idna | BSD-3-Clause | 3.20 |
@@ -126,7 +125,7 @@ pip-licenses --format=markdown --with-urls --with-license-file
 
 ## 6. 发行前待完成的第三方审计
 
-统一原生扩展的音频组件使用 PyO3 0.27.2、RustFFT 6.4.1 及其运行时依赖。扩展采用 Chromium 的 FFT 数据布局，对应的上游许可证在 `third_party_licenses/CHROMIUM-LICENSE.txt`。所链接的 Rust crate 许可证文本在 `third_party_licenses/AUDIO-RUST-CRATES-LICENSES.txt`。构建脚本使用 `cc` 编译 DOM C++ 源码，并使用 `sha2` 记录源码摘要。这两个 crate 仅在构建期间使用。依赖升级后应重新核对并更新许可证材料。
+统一原生扩展的音频组件使用 PyO3 0.27.2、RustFFT 6.4.1 及其运行时依赖。扩展采用 Chromium 的 FFT 数据布局，对应的上游许可证在 `third_party_licenses/CHROMIUM-LICENSE.txt`。所链接的 Rust crate 许可证文本在 `third_party_licenses/AUDIO-RUST-CRATES-LICENSES.txt`。构建脚本使用 `sha2` 记录 Rust DOM 源码摘要。依赖升级后应重新核对并更新许可证材料。
 
 Canvas 2D 使用 rust-skia 0.156.0 和 Skia m156.5。`toDataURL` 的 PNG 仍由 `zlib_level1` 按 4096 字节 IDAT 分块写出。原文见 [RUST-SKIA-LICENSE.txt](third_party_licenses/RUST-SKIA-LICENSE.txt) 和 [SKIA-LICENSE.txt](third_party_licenses/SKIA-LICENSE.txt)。编解码器及相关依赖的上游许可见 [SKIA-THIRD-PARTY-LICENSES.txt](third_party_licenses/SKIA-THIRD-PARTY-LICENSES.txt)。发布前按目标平台的链接产物审核。
 

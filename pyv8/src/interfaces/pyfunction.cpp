@@ -18,18 +18,36 @@ using namespace v8;
 
 PyTypeObject* py_function_type = NULL;
 
-static int function_traverse(py_function* self, visitproc visit, void* arg) {
+struct FunctionData {
+    IsolateState* isolate_state;
+    PyObject *function, *function_name, *receiver;
+    V8HandleSlot<v8::FunctionTemplate> js_template;
+};
+
+static FunctionData* function_data(PyObject* object) {
+    return static_cast<FunctionData*>(PyObject_GetTypeData(object, py_function_type));
+}
+
+static int function_traverse(PyObject* object, visitproc visit, void* arg) {
+    auto* self = static_cast<FunctionData*>(type_data_during_gc(object, py_function_type));
     Py_VISIT(self->function);
     Py_VISIT(self->function_name);
     Py_VISIT(self->receiver);
     return 0;
 }
-static int function_clear(py_function* self) {
+static int function_clear(PyObject* object) {
+    auto* self = function_data(object);
     self->js_template.Reset();
     Py_CLEAR(self->function);
     Py_CLEAR(self->function_name);
     Py_CLEAR(self->receiver);
     return 0;
+}
+
+static void py_function_dealloc(PyObject* object) {
+    PyObject_GC_UnTrack(object);
+    function_clear(object);
+    TP_FREE_ABI3(py_function_type, object);
 }
 
 static PyType_Slot py_function_slots[] = {
@@ -41,7 +59,7 @@ static PyType_Slot py_function_slots[] = {
 
 static PyType_Spec py_function_spec = {
     "pyv8c.pyv8.Function",
-    sizeof(py_function),
+    -static_cast<int>(sizeof(FunctionData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
     py_function_slots };
@@ -62,23 +80,23 @@ static void py_function_callback(const FunctionCallbackInfo<Value> &info);
 PyObject *
 py_function_new(PyObject *function, context_c* owner)
 {
-    auto* isolate_state = owner->isolate_state;
+    auto* isolate_state = owner->data()->isolate_state;
     IN_ISOLATE(isolate_state);
 
-    //py_function *self = (py_function *) py_function_type.tp_alloc(&py_function_type, 0);
-    py_function* self = (py_function*)PyType_GenericAlloc(py_function_type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(py_function_type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = function_data(object);
     self->isolate_state = isolate_state;
     Py_INCREF((PyObject*)function);
     self->function = function;
     if (PyMethod_Check_abi3(function)) {
         self->receiver = PyObject_GetAttrString(function, "__self__");
-        if (!self->receiver) { Py_DECREF((PyObject*)self); return nullptr; }
+        if (!self->receiver) { Py_DECREF(object); return nullptr; }
     }
     PyObject* spec = idl_spec_for(function);
-    if (spec == NULL && PyErr_Occurred()) { Py_DECREF((PyObject*)self); return NULL; }
+    if (spec == NULL && PyErr_Occurred()) { Py_DECREF(object); return NULL; }
     IdlSpec defaults;
-    const IdlSpec& config = spec == nullptr ? defaults : *(IdlSpec*)spec;
+    const IdlSpec& config = spec == nullptr ? defaults : *idl_data<IdlSpec>(spec);
     PyObject* name = config.name;
     if (name != NULL) {
         Py_INCREF((PyObject*)name);
@@ -90,11 +108,11 @@ py_function_new(PyObject *function, context_c* owner)
     bool throw_on_construct = spec != nullptr && (config.constructor_behavior & 1) == 0;
     Py_XDECREF((PyObject*)spec);
     if (self->function_name == NULL || PyErr_Occurred()) {
-        Py_DECREF((PyObject*)self);
+        Py_DECREF(object);
         return NULL;
     }
-    Local<External> js_self = isolate_state->callback_data(owner, (PyObject*)self);
-    if (js_self.IsEmpty()) { Py_DECREF((PyObject*)self); return nullptr; }
+    Local<External> js_self = isolate_state->callback_data(owner, object);
+    if (js_self.IsEmpty()) { Py_DECREF(object); return nullptr; }
     Local<FunctionTemplate> js_template;
 
     if (throw_on_construct) {
@@ -104,13 +122,13 @@ py_function_new(PyObject *function, context_c* owner)
         js_template = FunctionTemplate::New(isolate, CallbackBoundary<py_function_callback>::call, js_self, Local<Signature>(), length);
     }
     self->js_template.Set(isolate_state, isolate, js_template);
-    return (PyObject *) self;
+    return object;
 }
 
 PyObject *
 py_function_to_template(PyObject *func, context_c* owner)
 {
-    PyObject* cache = owner->function_template_cache;
+    PyObject* cache = owner->data()->function_template_cache;
     PyErr_PROPAGATE(cache);
 
     PyObject *templ = PyDict_GetItem(cache, func);
@@ -128,17 +146,10 @@ py_function_to_template(PyObject *func, context_c* owner)
     return owned_template(PyDict_GetItem(cache, func));
 }
 
-void
-py_function_dealloc(py_function *self)
-{
-    PyObject_GC_UnTrack(self);
-    function_clear(self);
-    TP_FREE_ABI3(py_function_type, self);
-}
-
 Local<Function> 
-py_template_to_function(py_function *self, Local<Context> context)
+py_template_to_function(PyObject* object, Local<Context> context)
 {
+    auto* self = function_data(object);
     Isolate* isolate = v8_compat::context_isolate(context);
     IsolateState* isolate_state = runtime_manager.find_isolate(isolate);
     if (self->isolate_state != isolate_state) {
@@ -162,7 +173,7 @@ py_template_to_function(py_function *self, Local<Context> context)
 }
 
 static void
-py_function_invoke(const FunctionCallbackInfo<Value> &info, py_function *self, Local<Context> context)
+py_function_invoke(const FunctionCallbackInfo<Value> &info, FunctionData *self, Local<Context> context)
 {
     PythonArguments args(info.Length());
     if (!args.valid() || !args.convert(info, context)) { js_throw_py(); return; }
@@ -188,8 +199,9 @@ py_function_callback(const FunctionCallbackInfo<Value> &info)
     HandleScope hs(isolate);
     Local<Context> context = isolate->GetCurrentContext();
 
-    py_function *self = (py_function *)IsolateState::callback_target(info.Data());
-    if (self == nullptr) { js_throw_py(); return; }
+    PyObject* object = IsolateState::callback_target(info.Data());
+    if (object == nullptr) { js_throw_py(); return; }
+    auto* self = function_data(object);
     context_c* owner = context.IsEmpty() ? nullptr :
         context_from_v8(context);
     if (owner == nullptr || !context_trace_enabled(owner)) {

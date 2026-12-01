@@ -349,8 +349,18 @@ class DocumentLayout:
             keys = {node: row[0] for node, row in records.items() if row[4] is None}
             nodes = {key: node for node, key in keys.items()}
         else:
-            candidates = {node: self._record(node, *self.parents[node], rules, styles, fonts)
-                          for node in affected if node in previous}
+            candidates = {}
+            for node in affected:
+                if node not in previous:
+                    continue
+                element = node.parentElement if isinstance(node, Text) else node
+                # Scalar edits preserve topology. Ordinary descendants whose computed
+                # style is unchanged keep their row; replaced controls have other inputs.
+                if (node not in self.dirty and element is not None
+                        and previous[node][3] not in ('input', 'img', 'canvas')
+                        and _style_of(element, rules, styles) == self.styles.get(element)):
+                    continue
+                candidates[node] = self._record(node, *self.parents[node], rules, styles, fonts)
             removed = []
             keys = self.geometry_keys
             nodes = self.geometry_nodes

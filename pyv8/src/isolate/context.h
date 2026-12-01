@@ -91,10 +91,8 @@ struct TraceSourceFilter {
     X(dynamic_import_handler) \
     X(dependencies)
 
-typedef struct context_c
+struct ContextData
 {
-    PyObject_HEAD
-
     IsolateState* isolate_state;
     PyObject* py_isolate;
     PyObject* microtask_queue;
@@ -131,7 +129,15 @@ typedef struct context_c
     PyObject* trace_callback;
     PyObject* trace_context_type;
     PyObject* trace_event_names;
-} context_c;
+};
+
+extern PyTypeObject* context_type;
+struct context_c {
+    ContextData* data() const {
+        return static_cast<ContextData*>(PyObject_GetTypeData(
+            reinterpret_cast<PyObject*>(const_cast<context_c*>(this)), context_type));
+    }
+};
 
 // A realm's template caches own their entries for as long as the realm lives; a
 // lookup hands the caller a reference of its own, which it releases as soon as
@@ -181,11 +187,10 @@ bool context_retain_dependency(v8::Local<v8::Context> target, PyObject* source);
 
 bool context_trace_source_matches(context_c* context);
 inline bool context_trace_enabled(context_c* context) {
-    return context != nullptr && context->trace && context->trace_callback != nullptr &&
-           context->trace_depth == 0 && context_trace_source_matches(context);
+    return context != nullptr && context->data()->trace && context->data()->trace_callback != nullptr &&
+           context->data()->trace_depth == 0 && context_trace_source_matches(context);
 }
 
-extern PyTypeObject* context_type;
 int context_type_init();
 PyObject* context_get_trace(context_c* self, void* closure);
 int context_set_trace(context_c* self, PyObject* value, void* closure);

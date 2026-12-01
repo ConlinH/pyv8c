@@ -95,3 +95,46 @@ def test_two_isolates_run_on_two_threads_at_the_same_time():
         second_context.close()
         first.close()
         second.close()
+
+def test_concurrent_first_isolate_free_threaded():
+    import subprocess
+    import sysconfig
+    import textwrap
+
+    import pytest
+
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("requires a free-threaded interpreter")
+
+    # The singleton V8 platform must be cold when the threads meet.
+    program = textwrap.dedent("""
+        import asyncio
+        import sys
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from pyv8c import pyv8
+        from pyv8c.async_api import Browser
+
+        assert not sys._is_gil_enabled()
+        gate = threading.Barrier(4)
+        def run(_):
+            gate.wait()
+            for _ in range(12):
+                isolate = pyv8.Isolate(thread_bound=True)
+                isolate.close()
+
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(run, range(4)))
+
+        async def visit():
+            async with Browser() as browser:
+                page = browser.new_profile().new_page()
+                await page.set_content('<b>free-threaded</b>')
+                assert page.evaluate("document.querySelector('b').textContent") == 'free-threaded'
+                assert page.evaluate("document.createElement('canvas').getContext('2d').measureText('office').width") > 0
+
+        asyncio.run(visit())
+        assert not sys._is_gil_enabled()
+    """)
+    subprocess.run([sys.executable, "-E", "-X", "faulthandler", "-c", program],
+                   timeout=30, check=True)

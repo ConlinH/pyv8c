@@ -20,7 +20,7 @@ static PyType_Slot js_undefined_slots[] = {
 
 static PyType_Spec js_undefined_spec = {
     "pyv8c.pyv8.UndefinedType",
-    sizeof(js_undefined),
+    0,
     0,
     Py_TPFLAGS_DEFAULT,
     js_undefined_slots };

@@ -670,15 +670,15 @@ class _WorkerCapability:
         if page.closed or page._closing:
             raise HostStateError("Page is closing")
         return page._background.create_worker(
-            lambda: self._owner._profile.browser._runtime.create_worker_executor(name))
+            lambda: self._owner._profile._runtime.create_worker_executor(name))
 
     def register_runtime(self, runtime):
         self._owner._page_realm.page._background.track_worker(runtime)
-        self._owner._profile.browser._runtime.register_worker(runtime)
+        self._owner._profile._runtime.register_worker(runtime)
 
     def discard_runtime(self, runtime):
         self._owner._page_realm.page._background.discard_worker(runtime)
-        self._owner._profile.browser._runtime.discard_worker(runtime)
+        self._owner._profile._runtime.discard_worker(runtime)
 
     def worker_configuration(self):
         from .resources.session import ResourceRequestSession

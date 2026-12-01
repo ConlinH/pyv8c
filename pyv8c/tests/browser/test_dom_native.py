@@ -19,7 +19,7 @@ from tools.dom_source import dom_source_sha256
 
 
 async def test_loaded_dom_kernel_matches_its_source():
-    source = Path(__file__).resolve().parents[3] / "pyv8c/native/dom"
+    source = Path(__file__).resolve().parents[3] / "pyv8c/native/src/dom"
     assert dom.SOURCE_SHA256 == dom_source_sha256(source)
 
 

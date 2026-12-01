@@ -14,7 +14,6 @@
 
 struct JsExceptionState
 {
-    PyObject_HEAD
     IsolateState* isolate_state;
     V8HandleSlot<v8::Value> exception;
     V8HandleSlot<v8::Message> message;
@@ -28,7 +27,13 @@ int js_exception_type_init();
 int js_terminated_type_init();
 
 PyObject* js_exception_new(v8::Local<v8::Value> exception, v8::Local<v8::Message> message);
-JsExceptionState* js_exception_get_state(PyObject* exception);
+class ExceptionStateRef {
+public:
+    explicit ExceptionStateRef(PyObject* exception);
+    JsExceptionState* get() const;
+private:
+    PyOwnedRef owner_;
+};
 
 // The message a Python exception becomes in JavaScript, as a new reference: its
 // message, not its string form, so a class whose __str__ adds its name (a

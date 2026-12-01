@@ -6,9 +6,7 @@
 #include <v8.h>
 #include "jsobject.h"
 
-typedef struct {
-    js_object base;
-} js_typedarray;
+using js_typedarray = js_object;
 
 extern PyTypeObject* js_typedarray_type;
 int js_typedarray_type_init();

@@ -75,7 +75,7 @@ finally:
 
 源码开发和发行包均使用 `pyv8c.pyv8` 入口。源码构建说明见[开发指南](docs/pyv8c/development.md#源码构建)。
 
-要求启用 GIL 的 CPython 3.12 及以上，并能导入与当前解释器匹配的 `pyv8` 原生扩展。free-threaded CPython 暂不支持。
+常规安装使用 CPython 3.12 及以上，并须加载与解释器匹配的原生扩展。Windows 上已验证 CPython 3.15 和 3.15t 可共用两份按 abi3t 构建的扩展（`_pyv8.pyd` 和 `_native.pyd` 各一份）。源码构建方法见[开发指南](docs/pyv8c/development.md#源码构建)。
 
 仓库包含 `pyv8/`（V8 绑定源码）和 `pyv8c/`（浏览器框架源码）。以下命令在仓库根目录使用 CPython 3.12 执行：
 
@@ -145,6 +145,8 @@ Browser                         框架配置、接口装配和回调线程池
 ```
 
 独立 `new_page()` 创建独立执行组。同步跨 iframe 访问在同一 owner 线程切换 Context。活 JS 句柄只能在所属 owner 线程使用，原 Context 关闭后失效。关闭 Browser 会释放其 Profile、页面及相关资源；调用方根据入口使用 `with Browser(...)` 或 `async with Browser(...)` 管理生命周期；求值、输入和查询只允许 owner 线程调用，等待由所属入口协作推进。
+
+异步入口提供 `Browser(execution_threads=N)` 和 `await browser.run_profile(callback)`，可让一个 Browser 的独立 Profile 作业分布到多个线程。默认 `0` 在应用事件循环运行。用法、线程归属和实测数据见[并行 Profile](docs/pyv8c/profile-execution.md)。
 
 ## 文档
 

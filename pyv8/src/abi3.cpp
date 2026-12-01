@@ -33,3 +33,11 @@ int
 PyMethod_Check_abi3(PyObject* op) {
     return PyObject_IsInstance(op, g_method_type);
 }
+
+void* type_data_during_gc(PyObject* object, PyTypeObject* defining_type) {
+#if PY_VERSION_HEX >= 0x030F0000 && (!defined(Py_LIMITED_API) || Py_LIMITED_API >= 0x030F0000)
+    return PyObject_GetTypeData_DuringGC(object, defining_type);
+#else
+    return PyObject_GetTypeData(object, defining_type);
+#endif
+}

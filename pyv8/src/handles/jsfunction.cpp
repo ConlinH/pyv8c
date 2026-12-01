@@ -18,11 +18,11 @@ using namespace v8;
 PyTypeObject *js_function_type = NULL;
 
 static PyObject* js_function_trace_source(js_function* self, PyObject*) {
-    if (!js_object_require_active(&self->base)) return nullptr;
-    ExecutionScope execution(self->base.registration.context, (PyObject*)self);
-    if (!execution || !js_object_require_active(&self->base)) return nullptr;
+    if (!js_object_require_active(self)) return nullptr;
+    ExecutionScope execution(object_data(self)->registration.context, (PyObject*)self);
+    if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->base.object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY;
     Local<String> source;
@@ -63,7 +63,7 @@ static PyType_Slot js_function_slots[] = {
 
 static PyType_Spec js_function_spec = {
     "pyv8c.pyv8.JSFunction",
-    sizeof(js_function),
+    -static_cast<int>(sizeof(FunctionReceiver)),
     0,
     Py_TPFLAGS_DEFAULT,
     js_function_slots };
@@ -89,20 +89,20 @@ int js_function_type_init()
 }
 
 PyObject *js_function_call(js_function *self, PyObject *args, PyObject *kwargs) {
-    if (!js_object_require_active(&self->base))
+    if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution(self->base.registration.context, (PyObject*)self);
-    if (!execution || !js_object_require_active(&self->base)) return nullptr;
+    ExecutionScope execution(object_data(self)->registration.context, (PyObject*)self);
+    if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->base.object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY
 
     Local<Value> js_this;
-    if (self->js_this.IsEmpty()) {
+    if (function_receiver(self)->js_this.IsEmpty()) {
         js_this = Undefined(isolate);
     } else {
-        js_this = self->js_this.Get(isolate);
+        js_this = function_receiver(self)->js_this.Get(isolate);
     }
     // The tuple's length is a Py_ssize_t and every V8 entry point that takes one
     // takes it as an int, so the narrowing is made here, once, with a check
@@ -140,12 +140,12 @@ PyObject *js_function_call(js_function *self, PyObject *args, PyObject *kwargs) 
 
 
 PyObject* js_function_repr(js_function* self) {
-    if (!js_object_require_active(&self->base))
+    if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution(self->base.registration.context, (PyObject*)self);
-    if (!execution || !js_object_require_active(&self->base)) return nullptr;
+    ExecutionScope execution(object_data(self)->registration.context, (PyObject*)self);
+    if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->base.object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY;
     DeadlineScope timeout_guard(context);

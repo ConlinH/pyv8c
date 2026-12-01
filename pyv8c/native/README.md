@@ -1,12 +1,8 @@
 # Native components
 
-Cargo builds the `pyv8c-native` crate and compiles the DOM kernel in `dom/` as C++17.
-The DOM sources separate module registration, node storage, tree construction,
-fragment tokenization and attribute matching. The loaded module exposes a
-fingerprint of the C++ sources and headers.
-The C++ library links into the Rust PyO3 extension inside the
-`pyv8c._native` package alongside Rust audio, Canvas and layout. The extension
-uses the CPython 3.12 stable ABI. Python integration lives in `pyv8c._native`.
+Cargo builds the Rust DOM kernel in `src/dom/` into the same PyO3 extension as
+audio, Canvas and layout. `pyv8c._native.dom.SOURCE_SHA256` fingerprints the
+Rust DOM sources. On CPython 3.15, both interpreter builds use `abi3t-py315`.
 
 `src/canvas.rs` provides CPU raster surfaces and PNG, JPEG and WebP encoding
 through Skia. PNG encoding releases the GIL around the Skia call.

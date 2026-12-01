@@ -27,7 +27,8 @@ int64_t source_weight(PyObject* source)
 
 PyTypeObject* script_type = NULL;
 
-static int script_traverse(script_c* self, visitproc visit, void* arg) {
+static int script_traverse(PyObject* object, visitproc visit, void* arg) {
+    auto* self = static_cast<ScriptData*>(type_data_during_gc(object, script_type));
     Py_VISIT(self->py_context);
     Py_VISIT(self->py_isolate);
     Py_VISIT(self->source);
@@ -35,8 +36,9 @@ static int script_traverse(script_c* self, visitproc visit, void* arg) {
     return 0;
 }
 
-static int script_clear(script_c* self) {
-    IsolateCleanupScope cleanup(self->isolate_state, (PyObject*)self, (int (*)(PyObject*))script_clear);
+static int script_clear(PyObject* object) {
+    auto* self = script_data(object);
+    IsolateCleanupScope cleanup(self->isolate_state, object, script_clear);
     if (!cleanup.ready()) return 0;
     self->registration.detach();
     self->script.Reset();
@@ -60,7 +62,7 @@ static PyType_Slot script_slots[] = {
 
 static PyType_Spec script_spec = {
     "pyv8c.pyv8.Script",
-    sizeof(script_c),
+    -static_cast<int>(sizeof(ScriptData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
     script_slots};
@@ -101,7 +103,7 @@ script_from_source(PyTypeObject* type, context_c* py_ctx, PyObject* source,
 {
     ExecutionScope execution(py_ctx);
     if (!execution) return nullptr;
-    auto* isolate_state = py_ctx->isolate_state;
+    auto* isolate_state = py_ctx->data()->isolate_state;
     auto* isolate = execution.isolate();
     auto context = execution.context();
     JS_TRY
@@ -116,7 +118,7 @@ script_from_source(PyTypeObject* type, context_c* py_ctx, PyObject* source,
         PyErr_SetString(PyExc_TypeError, "filename must be a string or None");
         return NULL;
     }
-    DeadlineScope timeout_guard(py_ctx->timeout, isolate);
+    DeadlineScope timeout_guard(py_ctx->data()->timeout, isolate);
     if (inherited_budget == nullptr) timeout_guard.start();
     MaybeLocal<UnboundScript> maybe_script = script_compile(context, source, filename);
     timeout_guard.stop();
@@ -132,15 +134,16 @@ script_from_source(PyTypeObject* type, context_c* py_ctx, PyObject* source,
         PyErr_SetString(PyExc_RuntimeError, "failed to compile JavaScript");
         return NULL;
     }
-    script_c *self = (script_c *)PyType_GenericAlloc(type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = script_data(object);
     self->isolate_state = isolate_state;
     self->py_context = (PyObject*)py_ctx;
     Py_INCREF((PyObject*)py_ctx);
-    self->registration.attach(py_ctx, (PyObject*)self, (int (*)(PyObject*))script_clear);
+    self->registration.attach(py_ctx, object, script_clear);
     self->script.Set(isolate_state, isolate, script);
-    if (py_ctx->py_isolate != nullptr) {
-        self->py_isolate = py_ctx->py_isolate;
+    if (py_ctx->data()->py_isolate != nullptr) {
+        self->py_isolate = py_ctx->data()->py_isolate;
         Py_INCREF(self->py_isolate);
     }
     Py_INCREF((PyObject*)filename);
@@ -149,7 +152,7 @@ script_from_source(PyTypeObject* type, context_c* py_ctx, PyObject* source,
     self->source = source;
     isolate_state->account_external_memory(source_weight(source));
 
-    return (PyObject *) self;
+    return object;
 }
 
 MaybeLocal<UnboundScript> 
@@ -173,7 +176,7 @@ script_compile(Local<Context> context, PyObject *source, PyObject *filename)
 }
 
 void 
-script_dealloc(script_c *self)
+script_dealloc(PyObject *self)
 {
     PyObject_GC_UnTrack(self);
     script_clear(self);

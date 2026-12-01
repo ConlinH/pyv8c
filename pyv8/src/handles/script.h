@@ -5,8 +5,7 @@
 
 #include "handle_resource.h"
 
-typedef struct {
-    PyObject_HEAD
+struct ScriptData {
     IsolateState* isolate_state;
     V8HandleSlot<v8::UnboundScript> script;
     PyObject* py_isolate;
@@ -14,9 +13,13 @@ typedef struct {
     HandleRegistration registration;
     PyObject *source;
     PyObject *script_name;
-} script_c;
+};
 
 extern PyTypeObject* script_type;
+
+inline ScriptData* script_data(PyObject* object) {
+    return static_cast<ScriptData*>(PyObject_GetTypeData(object, script_type));
+}
 
 int script_type_init();
 PyObject *script_new(PyTypeObject *type, PyObject *args, PyObject *kwargs);
@@ -25,6 +28,6 @@ class DeadlineScope;
 PyObject* script_from_source(PyTypeObject* type, context_c* context,
                              PyObject* source, PyObject* filename,
                              DeadlineScope* inherited_budget = nullptr);
-void script_dealloc(script_c *self);
+void script_dealloc(PyObject *self);
 
 v8::MaybeLocal<v8::UnboundScript> script_compile(v8::Local<v8::Context> context, PyObject *source, PyObject *filename);

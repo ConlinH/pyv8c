@@ -62,7 +62,7 @@ static bool trace_glob_matches(const std::string& pattern, const std::string& so
 
 bool context_trace_source_matches(context_c* context)
 {
-    auto* filter = context->trace_source_filter;
+    auto* filter = context->data()->trace_source_filter;
     if (filter == nullptr) return true;
     auto* isolate = v8::Isolate::GetCurrent();
     if (isolate == nullptr) return false;
@@ -115,8 +115,8 @@ static bool valid_timeout(double seconds) {
 }
 
 bool context_is_active(context_c* self) {
-    return self != nullptr && self->state == ContextState::Active && self->isolate_state != nullptr &&
-        !self->js_context.IsEmpty();
+    return self != nullptr && self->data()->state == ContextState::Active && self->data()->isolate_state != nullptr &&
+        !self->data()->js_context.IsEmpty();
 }
 
 context_c* context_from_v8(Local<Context> context) {
@@ -128,20 +128,20 @@ context_c* context_from_v8(Local<Context> context) {
 
 bool context_is_detached(Local<Context> context) {
     context_c* owner = context_from_v8(context);
-    return owner != nullptr && owner->detached;
+    return owner != nullptr && owner->data()->detached;
 }
 
 PyObject* context_detach(context_c* self, PyObject* ignored) {
     (void)ignored;
-    if (self->resources && !self->resources->wasm_streams.empty()) {
+    if (self->data()->resources && !self->data()->resources->wasm_streams.empty()) {
         ExecutionScope execution(self);
         if (!execution) return nullptr;
         wasm_stream_cancel_context(self);
     }
     //: Left behind: still readable, but nothing new is built inside it.
-    self->detached = true;
+    self->data()->detached = true;
     // Nothing new is asked of the embedder for a realm that no longer has a document.
-    Py_CLEAR(self->lazy_factory);
+    Py_CLEAR(self->data()->lazy_factory);
     PYV8_RETURN_NONE;
 }
 
@@ -161,12 +161,12 @@ bool context_check_callback(Local<Context> context) {
 }
 
 void context_register_handle(context_c* self, PyObject* handle, int (*clear)(PyObject*)) {
-    if (self->resources == nullptr) self->resources = new ContextResources();
-    self->resources->handles[handle] = clear;
+    if (self->data()->resources == nullptr) self->data()->resources = new ContextResources();
+    self->data()->resources->handles[handle] = clear;
 }
 
 void context_unregister_handle(context_c* self, PyObject* handle) {
-    if (self != nullptr && self->resources != nullptr) self->resources->handles.erase(handle);
+    if (self != nullptr && self->data()->resources != nullptr) self->data()->resources->handles.erase(handle);
 }
 
 bool context_retain_dependency(Local<Context> target, PyObject* source) {
@@ -177,29 +177,29 @@ bool context_retain_dependency(Local<Context> target, PyObject* source) {
     // to be searched to answer that: the list is there to hold the strong
     // references that keep the origins alive, and reading through it turned a
     // second and third window into a scan of the first.
-    if (owner->resources != nullptr && owner->resources->dependencies.count(origin) != 0)
+    if (owner->data()->resources != nullptr && owner->data()->resources->dependencies.count(origin) != 0)
         return true;
-    if (owner->dependencies == nullptr) owner->dependencies = PyList_New(0);
-    if (owner->dependencies == nullptr) return false;
+    if (owner->data()->dependencies == nullptr) owner->data()->dependencies = PyList_New(0);
+    if (owner->data()->dependencies == nullptr) return false;
     try {
-        if (origin->resources == nullptr) origin->resources = new ContextResources();
-        if (owner->resources == nullptr) owner->resources = new ContextResources();
-        origin->resources->dependents.insert(owner);
-        owner->resources->dependencies.insert(origin);
-        owner->resources->dependency_slots[origin] = PyList_Size(owner->dependencies);
+        if (origin->data()->resources == nullptr) origin->data()->resources = new ContextResources();
+        if (owner->data()->resources == nullptr) owner->data()->resources = new ContextResources();
+        origin->data()->resources->dependents.insert(owner);
+        owner->data()->resources->dependencies.insert(origin);
+        owner->data()->resources->dependency_slots[origin] = PyList_Size(owner->data()->dependencies);
     } catch (const std::bad_alloc&) {
-        if (origin->resources) origin->resources->dependents.erase(owner);
-        if (owner->resources) {
-            owner->resources->dependencies.erase(origin);
-            owner->resources->dependency_slots.erase(origin);
+        if (origin->data()->resources) origin->data()->resources->dependents.erase(owner);
+        if (owner->data()->resources) {
+            owner->data()->resources->dependencies.erase(origin);
+            owner->data()->resources->dependency_slots.erase(origin);
         }
         PyErr_NoMemory();
         return false;
     }
-    if (PyList_Append(owner->dependencies, source) < 0) {
-        origin->resources->dependents.erase(owner);
-        owner->resources->dependencies.erase(origin);
-        owner->resources->dependency_slots.erase(origin);
+    if (PyList_Append(owner->data()->dependencies, source) < 0) {
+        origin->data()->resources->dependents.erase(owner);
+        owner->data()->resources->dependencies.erase(origin);
+        owner->data()->resources->dependency_slots.erase(origin);
         return false;
     }
     return true;
@@ -209,46 +209,46 @@ bool context_retain_dependency(Local<Context> target, PyObject* source) {
 // its place: the list is the strong references, and the slot map says where the
 // entry is, so neither lookup nor removal walks it.
 void ContextResources::drop_dependency(context_c* owner, context_c* origin) {
-    if (owner->dependencies == nullptr || owner->resources == nullptr)
+    if (owner->data()->dependencies == nullptr || owner->data()->resources == nullptr)
         return;
-    auto slot = owner->resources->dependency_slots.find(origin);
-    if (slot == owner->resources->dependency_slots.end())
+    auto slot = owner->data()->resources->dependency_slots.find(origin);
+    if (slot == owner->data()->resources->dependency_slots.end())
         return;
     const Py_ssize_t index = slot->second;
-    const Py_ssize_t last = PyList_Size(owner->dependencies) - 1;
-    owner->resources->dependency_slots.erase(slot);
+    const Py_ssize_t last = PyList_Size(owner->data()->dependencies) - 1;
+    owner->data()->resources->dependency_slots.erase(slot);
     if (index < 0 || index > last)
         return;
     if (index != last) {
-        PyObject* moved = PyList_GetItem(owner->dependencies, last);
+        PyObject* moved = PyList_GetItem(owner->data()->dependencies, last);
         if (moved != nullptr) {
             Py_INCREF(moved);
             // Releasing the entry it replaces is the reference this drops.
-            if (PyList_SetItem(owner->dependencies, index, moved) == 0)
-                owner->resources->dependency_slots[(context_c*)moved] = index;
+            if (PyList_SetItem(owner->data()->dependencies, index, moved) == 0)
+                owner->data()->resources->dependency_slots[(context_c*)moved] = index;
             else
                 Py_DECREF(moved);
         }
     }
-    PySequence_DelItem(owner->dependencies, last);
+    PySequence_DelItem(owner->data()->dependencies, last);
 }
 
 void ContextResources::unlink_dependencies(context_c* self) {
-    if (self->resources != nullptr) {
-        auto& dependents = self->resources->dependents;
+    if (self->data()->resources != nullptr) {
+        auto& dependents = self->data()->resources->dependents;
         while (!dependents.empty()) {
             auto* target = *dependents.begin();
             dependents.erase(target);
-            if (target->resources != nullptr) target->resources->dependencies.erase(self);
-            if (target->resources) target->resources->drop_dependency(target, self);
+            if (target->data()->resources != nullptr) target->data()->resources->dependencies.erase(self);
+            if (target->data()->resources) target->data()->resources->drop_dependency(target, self);
         }
-        for (auto* origin : self->resources->dependencies) {
-            if (origin->resources != nullptr) origin->resources->dependents.erase(self);
+        for (auto* origin : self->data()->resources->dependencies) {
+            if (origin->data()->resources != nullptr) origin->data()->resources->dependents.erase(self);
         }
-        self->resources->dependencies.clear();
-        self->resources->dependency_slots.clear();
+        self->data()->resources->dependencies.clear();
+        self->data()->resources->dependency_slots.clear();
     }
-    Py_CLEAR(self->dependencies);
+    Py_CLEAR(self->data()->dependencies);
 }
 
 static PyObject* context_heap_statistics(context_c* self, PyObject* args);
@@ -307,12 +307,12 @@ PyMethodDef context_methods[] = {
 static IsolateState*
 context_require_isolate(context_c* self)
 {
-    if (!context_is_active(self) || !self->isolate_state->is_active())
+    if (!context_is_active(self) || !self->data()->isolate_state->is_active())
     {
         PyErr_SetString(PyExc_RuntimeError, "V8 context is no longer active");
         return nullptr;
     }
-    return self->isolate_state;
+    return self->data()->isolate_state;
 }
 // Promise rejection hooks must not re-enter JavaScript. A private property on
 // the actual promise provides identity and notification state without a strong
@@ -334,11 +334,11 @@ PyObject* context_promise_rejection_state(context_c* self, PyObject* args) {
     if (!execution || !js_object_require_active(wrapper)) return nullptr;
     auto* isolate = execution.isolate();
     auto context = execution.context();
-    if (wrapper->isolate_state != self->isolate_state) {
+    if (object_data(wrapper)->isolate_state != self->data()->isolate_state) {
         PyErr_SetString(PyExc_ValueError, "promise belongs to another isolate");
         return nullptr;
     }
-    auto value = wrapper->object.Get(isolate);
+    auto value = object_data(wrapper)->object.Get(isolate);
     if (!value->IsPromise()) {
         PyErr_SetString(PyExc_TypeError, "expected a JavaScript Promise");
         return nullptr;
@@ -356,10 +356,10 @@ PyObject* context_promise_rejection_state(context_c* self, PyObject* args) {
     };
     // None is an interrupted bookkeeping operation, not a promise identity.
     if (isolate->IsExecutionTerminating()) { Py_RETURN_NONE; }
-    if (!self->resources) self->resources = new ContextResources();
-    auto* resources = self->resources;
+    if (!self->data()->resources) self->data()->resources = new ContextResources();
+    auto* resources = self->data()->resources;
     if (resources->rejection_key.IsEmpty())
-        resources->rejection_key.Set(self->isolate_state, isolate, Private::New(isolate));
+        resources->rejection_key.Set(self->data()->isolate_state, isolate, Private::New(isolate));
     auto key = resources->rejection_key.Get(isolate);
     Local<Value> stored;
     if (!promise->GetPrivate(context, key).ToLocal(&stored)) return failed();
@@ -423,11 +423,11 @@ static PyObject* context_isolate_id(context_c* self, void*) {
     return PyLong_FromVoidPtr(state->isolate());
 }
 static PyObject* context_get_detached(context_c* self, void*) {
-    return PyBool_FromLong(self->detached ? 1 : 0);
+    return PyBool_FromLong(self->data()->detached ? 1 : 0);
 }
 // The Python wrappers this realm still owns; zero once it has released them.
 static PyObject* context_live_handles(context_c* self, void*) {
-    auto* resources = self->resources;
+    auto* resources = self->data()->resources;
     return PyLong_FromSsize_t(resources == nullptr ? 0
                               : static_cast<Py_ssize_t>(resources->handle_count()));
 }
@@ -480,7 +480,7 @@ static PyType_Slot context_slots[] = {
 
 static PyType_Spec context_spec = {
     "pyv8c.pyv8.Context",
-    sizeof(context_c),
+    -static_cast<int>(sizeof(ContextData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     context_slots };
@@ -584,13 +584,13 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
             return NULL;
         }
         js_object* reused_handle = (js_object*)reuse_global;
-        if (reused_handle->isolate_state != isolate_state) {
+        if (object_data(reused_handle)->isolate_state != isolate_state) {
             PyErr_SetString(PyExc_RuntimeError, "reuse_global belongs to another isolate");
             return NULL;
         }
         if (!js_object_require_active(reused_handle))
             return NULL;
-        Local<Object> reused_object = reused_handle->object.Get(isolate);
+        Local<Object> reused_object = object_data(reused_handle)->object.Get(isolate);
         if (reused_object.IsEmpty() ||
             !isolate_state->transfer_python_object(reused_object)) {
             return NULL;
@@ -616,43 +616,43 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
         Py_XDECREF((PyObject*)global);
         return NULL;
     }
-    self->isolate_state = isolate_state;
-    self->dynamic_import_handler = dynamic_import == Py_None ? nullptr : PyV8_NewRef(dynamic_import);
-    self->py_isolate = nullptr;
+    self->data()->isolate_state = isolate_state;
+    self->data()->dynamic_import_handler = dynamic_import == Py_None ? nullptr : PyV8_NewRef(dynamic_import);
+    self->data()->py_isolate = nullptr;
     if (py_isolate != Py_None) {
         Py_INCREF((PyObject*)py_isolate);
-        self->py_isolate = py_isolate;
+        self->data()->py_isolate = py_isolate;
     }
-    self->lazy_factory = NULL;
-    self->global_template = NULL;
-    self->py_global = NULL;
-    self->registry = PyDict_New();
-    self->function_template_cache = PyDict_New();
+    self->data()->lazy_factory = NULL;
+    self->data()->global_template = NULL;
+    self->data()->py_global = NULL;
+    self->data()->registry = PyDict_New();
+    self->data()->function_template_cache = PyDict_New();
     if (lazy_factory != Py_None) {
         Py_INCREF((PyObject*)lazy_factory);
-        self->lazy_factory = lazy_factory;
+        self->data()->lazy_factory = lazy_factory;
     }
-    self->py_global = global;
-    self->has_done = false;
-    self->ordered_global = ordered_global == Py_True;
-    self->detached = false;
-    self->timeout = timeout;
-    self->trace = trace == Py_True;
-    self->traceable = self->trace || traceable == Py_True;
-    self->trace_depth = 0;
-    self->trace_source_filter = trace_scripts == Py_None ? nullptr : new TraceSourceFilter();
-    if (self->trace_source_filter != nullptr)
-        self->trace_source_filter->patterns = std::move(trace_patterns);
+    self->data()->py_global = global;
+    self->data()->has_done = false;
+    self->data()->ordered_global = ordered_global == Py_True;
+    self->data()->detached = false;
+    self->data()->timeout = timeout;
+    self->data()->trace = trace == Py_True;
+    self->data()->traceable = self->data()->trace || traceable == Py_True;
+    self->data()->trace_depth = 0;
+    self->data()->trace_source_filter = trace_scripts == Py_None ? nullptr : new TraceSourceFilter();
+    if (self->data()->trace_source_filter != nullptr)
+        self->data()->trace_source_filter->patterns = std::move(trace_patterns);
     if (trace_callback != Py_None) {
         Py_INCREF((PyObject*)trace_callback);
-        self->trace_callback = trace_callback;
-    } else if (self->traceable) {
+        self->data()->trace_callback = trace_callback;
+    } else if (self->data()->traceable) {
         PyObject* module = PyImport_ImportModule("pyv8c.pyv8.trace");
         if (module != nullptr) {
-            self->trace_callback = PyObject_GetAttrString(module, "log_trace");
+            self->data()->trace_callback = PyObject_GetAttrString(module, "log_trace");
             Py_DECREF((PyObject*)module);
         }
-        if (self->trace_callback == nullptr) {
+        if (self->data()->trace_callback == nullptr) {
             Py_DECREF((PyObject*)self);
             return nullptr;
         }
@@ -663,20 +663,20 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
     } else {
         Py_INCREF((PyObject*)ctx_type);
     }
-    if (ctx_type == NULL || self->registry == NULL || self->function_template_cache == NULL) {
+    if (ctx_type == NULL || self->data()->registry == NULL || self->data()->function_template_cache == NULL) {
         Py_XDECREF((PyObject*)ctx_type);
         Py_DECREF((PyObject*)self);
         return NULL;
     }
 
-    if (self->trace_callback != nullptr) {
+    if (self->data()->trace_callback != nullptr) {
         // Event names indexed by the kind passed to TraceEvent::emit: 0 get,
         // 1 set, 2 method, 3 construct, 4 has, 5 descriptor.
-        self->trace_event_names = Py_BuildValue(
+        self->data()->trace_event_names = Py_BuildValue(
             "(ssssss)", "get", "set", "method", "construct", "has", "descriptor");
-        self->trace_context_type = ctx_type;
+        self->data()->trace_context_type = ctx_type;
         Py_INCREF((PyObject*)ctx_type);
-        if (self->trace_event_names == nullptr) {
+        if (self->data()->trace_event_names == nullptr) {
             Py_DECREF((PyObject*)ctx_type);
             Py_DECREF((PyObject*)self);
             return nullptr;
@@ -707,29 +707,29 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
             Py_DECREF((PyObject*)self);
             return NULL;
         }
-        Local<FunctionTemplate> global_inteface_template = templ->templ.Get(isolate);
+        Local<FunctionTemplate> global_inteface_template = class_data(templ)->templ.Get(isolate);
         global_template = global_inteface_template->InstanceTemplate();
         //: Keep the class for ordered installation of global members.
-        self->global_template = (PyObject*)templ;
+        self->data()->global_template = (PyObject*)templ;
 
     }
 
     IN_CONTEXT(Context::New(isolate, NULL, global_template, reused,
                            DeserializeInternalFieldsCallback(), microtasks));
     if (py_microtasks != Py_None) {
-        self->microtask_queue = PyV8_NewRef(py_microtasks);
-        ++((microtask_queue_c*)py_microtasks)->contexts;
+        self->data()->microtask_queue = PyV8_NewRef(py_microtasks);
+        microtask_queue_attach(py_microtasks);
     }
-    self->js_context.Set(isolate_state, isolate, context);
-    self->has_done = true;
+    self->data()->js_context.Set(isolate_state, isolate, context);
+    self->data()->has_done = true;
 
     // add env to vm
     //IN_CONTEXT(self->js_context.Get(isolate));
     context->SetEmbedderData(CTX_TYPE, V8String(isolate, PyUnicode_AsUTF8_abi3(ctx_type)));
     Py_DECREF((PyObject*)ctx_type);
-    if (!self->resources) self->resources = new ContextResources();
-    if (!self->resources->lifetime) self->resources->lifetime = std::make_shared<ContextLifetime>(self);
-    context->SetEmbedderData(CONTEXT_OBJECT_SLOT, v8_compat::external_new(isolate, self->resources->lifetime.get()));
+    if (!self->data()->resources) self->data()->resources = new ContextResources();
+    if (!self->data()->resources->lifetime) self->data()->resources->lifetime = std::make_shared<ContextLifetime>(self);
+    context->SetEmbedderData(CONTEXT_OBJECT_SLOT, v8_compat::external_new(isolate, self->data()->resources->lifetime.get()));
     context->SetEmbedderData(OBJECT_PROTOTYPE_SLOT, Object::New(isolate)->GetPrototype());
 
     if (global != NULL) {
@@ -746,7 +746,7 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
 // the two lists cannot disagree.
 static void context_clear_python_fields(context_c* self)
 {
-#define PYV8_CLEAR_FIELD(name) Py_CLEAR(self->name);
+#define PYV8_CLEAR_FIELD(name) Py_CLEAR(self->data()->name);
     CONTEXT_PY_FIELDS(PYV8_CLEAR_FIELD)
 #undef PYV8_CLEAR_FIELD
 }
@@ -754,65 +754,66 @@ static void context_clear_python_fields(context_c* self)
 void
 context_finish_close(context_c *self)
 {
-    self->state = ContextState::Closing;
+    self->data()->state = ContextState::Closing;
     wasm_stream_cancel_context(self);
-    if (self->isolate_state && self->isolate_state->is_active())
-        self->isolate_state->watchdog().release_owner(self);
+    if (self->data()->isolate_state && self->data()->isolate_state->is_active())
+        self->data()->isolate_state->watchdog().release_owner(self);
     debugger_context_closed(self);
-    if (self->resources) self->resources->unlink_dependencies(self);
-    else Py_CLEAR(self->dependencies);
-    if (self->isolate_state != nullptr) {
-        self->isolate_state->invalidate_callbacks(self);
-        if (!self->js_context.IsEmpty())
-            self->js_context.Get(self->isolate_state->isolate())->SetEmbedderData(
-                CONTEXT_OBJECT_SLOT, v8_compat::external_new(self->isolate_state->isolate(), nullptr));
-        self->isolate_state->release_context_owners(self);
+    if (self->data()->resources) self->data()->resources->unlink_dependencies(self);
+    else Py_CLEAR(self->data()->dependencies);
+    if (self->data()->isolate_state != nullptr) {
+        self->data()->isolate_state->invalidate_callbacks(self);
+        if (!self->data()->js_context.IsEmpty())
+            self->data()->js_context.Get(self->data()->isolate_state->isolate())->SetEmbedderData(
+                CONTEXT_OBJECT_SLOT, v8_compat::external_new(self->data()->isolate_state->isolate(), nullptr));
+        self->data()->isolate_state->release_context_owners(self);
     }
-    if (self->resources != nullptr) {
-        while (!self->resources->handles.empty()) {
-            auto item = *self->resources->handles.begin();
-            self->resources->handles.erase(item.first);
+    if (self->data()->resources != nullptr) {
+        while (!self->data()->resources->handles.empty()) {
+            auto item = *self->data()->resources->handles.begin();
+            self->data()->resources->handles.erase(item.first);
             Py_INCREF(item.first);
             item.second(item.first);
             Py_DECREF(item.first);
         }
-        delete self->resources;
-        self->resources = nullptr;
+        delete self->data()->resources;
+        self->data()->resources = nullptr;
     }
     // The V8 side goes first: the references below are Python's, and dropping
     // them while the realm they came from is still standing is exactly what
     // closing is meant to avoid.
-    if (self->microtask_queue) {
-        if (!self->js_context.IsEmpty())
-            self->js_context.Get(self->isolate_state->isolate())->SetMicrotaskQueue(nullptr);
-        microtask_queue_detach(self->microtask_queue);
+    if (self->data()->microtask_queue) {
+        if (!self->data()->js_context.IsEmpty())
+            self->data()->js_context.Get(self->data()->isolate_state->isolate())->SetMicrotaskQueue(nullptr);
+        microtask_queue_detach(self->data()->microtask_queue);
     }
-    self->js_context.Reset();
-    delete self->trace_source_filter;
-    self->trace_source_filter = nullptr;
+    self->data()->js_context.Reset();
+    delete self->data()->trace_source_filter;
+    self->data()->trace_source_filter = nullptr;
     context_clear_python_fields(self);
-    self->isolate_state = nullptr;
-    self->state = ContextState::Closed;
+    self->data()->isolate_state = nullptr;
+    self->data()->state = ContextState::Closed;
 }
 
 static int context_traverse(context_c* self, visitproc visit, void* arg) {
-#define PYV8_VISIT_FIELD(name) Py_VISIT(self->name);
+    auto* data = static_cast<ContextData*>(type_data_during_gc((PyObject*)self, context_type));
+#define PYV8_VISIT_FIELD(name) Py_VISIT(data->name);
     CONTEXT_PY_FIELDS(PYV8_VISIT_FIELD)
 #undef PYV8_VISIT_FIELD
-    if (self->isolate_state != nullptr)
-        return self->isolate_state->traverse_context_owners(self, visit, arg);
+    if (data->isolate_state != nullptr)
+        return data->isolate_state->traverse_context_owners(data->resources, visit, arg);
     return 0;
 }
 
 static int context_clear(context_c* self) {
-    if (self->state != ContextState::Active) return 0;
-    auto* state = self->isolate_state;
+    if (self->data()->state != ContextState::Active) return 0;
+    auto* state = self->data()->isolate_state;
     if (state == nullptr) { context_finish_close(self); return 0; }
     IsolateCleanupScope cleanup(state, (PyObject*)self, (int (*)(PyObject*))context_clear);
     if (!cleanup.ready()) return 0;
     auto* isolate = state->isolate();
     USING_V8;
-    self->state = ContextState::Closing;
+    self->data()->state = ContextState::Closing;
     // Legacy context deadlines end at logical close; active operation tickets
     // remain cancellable until their stack exits and actual disposal completes.
     state->watchdog().release_owner(self, true);
@@ -826,12 +827,12 @@ PyObject*
 context_close(context_c *self, PyObject* ignored)
 {
     (void)ignored;
-    if (!microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     if (!debugger_context_can_close(self)) return nullptr;
     // Explicit close keeps its synchronous contract; only GC cleanup is deferred.
     std::unique_ptr<IsolateLockScope> lock;
-    if (self->isolate_state) {
-        lock.reset(new IsolateLockScope(self->isolate_state));
+    if (self->data()->isolate_state) {
+        lock.reset(new IsolateLockScope(self->data()->isolate_state));
         if (!lock->entered()) return nullptr;
     }
     context_clear(self);
@@ -854,7 +855,7 @@ context_freeze(context_c* self, PyObject* value)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Value> js_value = js_from_py(value, context);
     if (js_value.IsEmpty() || PyErr_Occurred())
         return nullptr;
@@ -879,7 +880,7 @@ context_freeze(context_c* self, PyObject* value)
 PyObject*
 context_js_obj(context_c* self, PyObject* py_object)
 {
-    if (!microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     // A pair that already has a handle is answered from the table alone; only
     // building the first one enters the isolate.
     if (!context_is_active(self)) {
@@ -887,7 +888,7 @@ context_js_obj(context_c* self, PyObject* py_object)
         return nullptr;
     }
 
-    PyObject* wrapper = self->isolate_state->cached_js_wrapper(self, py_object);
+    PyObject* wrapper = self->data()->isolate_state->cached_js_wrapper(self, py_object);
     if (wrapper == nullptr) {
         if (PyErr_Occurred()) return nullptr;
         PYV8_RETURN_NONE;
@@ -901,10 +902,10 @@ context_run(context_c *self, PyObject *args, PyObject *kwargs)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    auto* isolate_state = self->isolate_state;
+    auto* isolate_state = self->data()->isolate_state;
     PyObject *program;
     PyObject *filename = Py_None;
-    double timeout = self->timeout;
+    double timeout = self->data()->timeout;
     PyObject* py_timeout = Py_None;
     static const char *keywords[] = {"program", "filename", "timeout", NULL};
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|OO", (char **) keywords, &program, &filename, &py_timeout)) {
@@ -926,7 +927,7 @@ context_run(context_c *self, PyObject *args, PyObject *kwargs)
             return nullptr;
         }
     } else {
-        auto* candidate = (script_c*)program;
+        auto* candidate = script_data(program);
         if (candidate->script.IsEmpty()) {
             PyErr_SetString(PyExc_RuntimeError, "V8 script context is closed");
             return nullptr;
@@ -951,7 +952,7 @@ context_run(context_c *self, PyObject *args, PyObject *kwargs)
         Py_INCREF((PyObject*)program);
     }
     assert(PyObject_TypeCheck(program, script_type));
-    script_c *py_script = (script_c *) program;
+    auto* py_script = script_data(program);
 
     Local<Context> context = execution.context();
     JS_TRY
@@ -982,7 +983,7 @@ context_run(context_c *self, PyObject *args, PyObject *kwargs)
 PyObject*
 context_get_trace(context_c* self, void*)
 {
-    return PyBool_FromLong(self->trace);
+    return PyBool_FromLong(self->data()->trace);
 }
 
 int
@@ -999,18 +1000,18 @@ context_set_trace(context_c* self, PyObject* value, void*)
         if (!context_is_active(self)) context_require_isolate(self);
         return -1;
     }
-    if (value == Py_True && !self->traceable) {
+    if (value == Py_True && !self->data()->traceable) {
         PyErr_SetString(PyExc_RuntimeError, "create Context with trace=True or traceable=True before enabling trace");
         return -1;
     }
-    self->trace = value == Py_True;
+    self->data()->trace = value == Py_True;
     return 0;
 }
 
 PyObject *
 context_get_timeout(context_c *self, void *ignored)
 {
-    return PyFloat_FromDouble(self->timeout);
+    return PyFloat_FromDouble(self->data()->timeout);
 }
 
 int
@@ -1020,7 +1021,7 @@ context_set_timeout(context_c *self, PyObject *value, void *ignored)
     if (PyErr_Occurred())
         return -1;
     if (!valid_timeout(timeout)) return -1;
-    self->timeout = timeout;
+    self->data()->timeout = timeout;
     return 0;
 }
 
@@ -1030,7 +1031,7 @@ context_get_global(context_c *self, void *ignored)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     PyObject* pyobj = py_from_js(
         v8_compat::global_template_object(context), context);
     PyErr_PROPAGATE(pyobj);
@@ -1110,7 +1111,7 @@ context_enqueue_microtask(context_c *self, PyObject *function)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    IN_CONTEXT(self->js_context.Get(isolate));
+    IN_CONTEXT(self->data()->js_context.Get(isolate));
     Local<Value> microtask = js_from_py(function, context);
     if (microtask.IsEmpty() || PyErr_Occurred())
         return NULL;
@@ -1130,25 +1131,25 @@ context_enqueue_microtask(context_c *self, PyObject *function)
 
 static PyObject* context_set_microtask_queue(context_c* self, PyObject* queue) {
     auto* state = context_require_isolate(self);
-    if (!state || !microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!state || !microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     if (queue == Py_None) {
         PyErr_SetString(PyExc_TypeError, "queue must be a MicrotaskQueue"); return nullptr;
     }
     auto* native = microtask_queue_get(queue, state);
     if (PyErr_Occurred()) return nullptr;
-    if (queue == self->microtask_queue) PYV8_RETURN_NONE;
+    if (queue == self->data()->microtask_queue) PYV8_RETURN_NONE;
     IN_ISOLATE(state);
-    auto context = self->js_context.Get(isolate);
+    auto context = self->data()->js_context.Get(isolate);
     auto* previous_queue = context->GetMicrotaskQueue();
     if (!isolate->GetEnteredOrMicrotaskContext().IsEmpty() ||
         previous_queue->IsRunningMicrotasks() || previous_queue->GetMicrotasksScopeDepth()) {
         PyErr_SetString(PyExc_RuntimeError, "cannot change queue while a context or microtask is entered"); return nullptr;
     }
     context->SetMicrotaskQueue(native);
-    if (self->microtask_queue) microtask_queue_detach(self->microtask_queue);
-    PyObject* previous = self->microtask_queue;
-    self->microtask_queue = PyV8_NewRef(queue);
-    ++((microtask_queue_c*)queue)->contexts;
+    if (self->data()->microtask_queue) microtask_queue_detach(self->data()->microtask_queue);
+    PyObject* previous = self->data()->microtask_queue;
+    self->data()->microtask_queue = PyV8_NewRef(queue);
+    microtask_queue_attach(queue);
     Py_XDECREF(previous);
     PYV8_RETURN_NONE;
 }
@@ -1192,17 +1193,17 @@ context_import_handle(context_c* self, PyObject* handle)
     // realm here is what keeps that realm alive until this one closes.
     ExecutionScope execution(self, handle);
     if (!execution) return nullptr;
-    auto* state = self->isolate_state;
+    auto* state = self->data()->isolate_state;
     PyObject* source = nullptr;
     if (PyObject_TypeCheck(handle, js_object_type))
     {
-        js_object* value = (js_object*)handle;
+        auto* value = object_data(handle);
         if (value->object.IsEmpty() || value->isolate_state == nullptr ||
             (value->registration.context && !context_is_active((context_c*)value->registration.context))) {
             PyErr_SetString(PyExc_RuntimeError, "JavaScript value Context is closed");
             return nullptr;
         }
-        if (!js_object_require_active(value))
+        if (!js_object_require_active(handle))
             return nullptr;
         if (value->isolate_state != state)
         {
@@ -1215,7 +1216,7 @@ context_import_handle(context_c* self, PyObject* handle)
     }
     else if (PyObject_TypeCheck(handle, js_value_type))
     {
-        js_value* value = (js_value*)handle;
+        auto* value = value_data(handle);
         if (value->value.IsEmpty() || value->isolate_state == nullptr ||
             (value->registration.context && !context_is_active(value->registration.context))) {
             PyErr_SetString(PyExc_RuntimeError, "JavaScript value Context is closed");
@@ -1265,7 +1266,7 @@ context_set_deadline(context_c* self, PyObject* args, PyObject* kwargs)
 
 static PyObject* context_begin_operation(context_c* self, PyObject* seconds) {
     auto* state = context_require_isolate(self);
-    if (!state || !microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!state || !microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     const double value = PyFloat_AsDouble(seconds);
     if (PyErr_Occurred() || !valid_timeout(value)) return nullptr;
     if (value < 0) { PyErr_SetString(PyExc_ValueError, "timeout must be non-negative"); return nullptr; }
@@ -1274,21 +1275,21 @@ static PyObject* context_begin_operation(context_c* self, PyObject* seconds) {
 
 static PyObject* context_end_operation(context_c* self, PyObject* value) {
     const auto ticket = PyLong_AsUnsignedLongLong(value);
-    if (PyErr_Occurred() || !microtask_queue_check(self->microtask_queue)) return nullptr;
-    if (self->isolate_state) self->isolate_state->watchdog().disarm_ticket(ticket, self);
+    if (PyErr_Occurred() || !microtask_queue_check(self->data()->microtask_queue)) return nullptr;
+    if (self->data()->isolate_state) self->data()->isolate_state->watchdog().disarm_ticket(ticket, self);
     PYV8_RETURN_NONE;
 }
 
 static PyObject* context_terminate_operation(context_c* self, PyObject* value) {
     const auto ticket = PyLong_AsUnsignedLongLong(value);
     if (PyErr_Occurred()) return nullptr;
-    auto* state = self->isolate_state;
+    auto* state = self->data()->isolate_state;
     return PyBool_FromLong(state && state->watchdog().terminate_ticket(ticket, self));
 }
 
 static PyObject* context_suspend_deadlines(context_c* self, PyObject*) {
     auto* state = context_require_isolate(self);
-    if (!state || !microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!state || !microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     const auto tickets = state->watchdog().suspend_deadlines();
     PyObject* result = PyList_New(tickets.size());
     if (!result) { state->watchdog().resume_deadlines(tickets); return nullptr; }
@@ -1301,7 +1302,7 @@ static PyObject* context_suspend_deadlines(context_c* self, PyObject*) {
 }
 
 static PyObject* context_resume_deadlines(context_c* self, PyObject* values) {
-    if (!microtask_queue_check(self->microtask_queue)) return nullptr;
+    if (!microtask_queue_check(self->data()->microtask_queue)) return nullptr;
     Watchdog::Suspension tickets;
     PyOwnedRef iterator(PyObject_GetIter(values));
     if (!iterator.get()) return nullptr;
@@ -1312,7 +1313,7 @@ static PyObject* context_resume_deadlines(context_c* self, PyObject* values) {
         tickets.push_back(ticket);
     }
     if (PyErr_Occurred()) return nullptr;
-    if (self->isolate_state) self->isolate_state->watchdog().resume_deadlines(tickets);
+    if (self->data()->isolate_state) self->data()->isolate_state->watchdog().resume_deadlines(tickets);
     PYV8_RETURN_NONE;
 }
 
@@ -1325,7 +1326,7 @@ context_clear_deadline(context_c* self, PyObject* ignored)
     // isolate's watchdog, which is still there, so it is disarmed through the isolate
     // rather than through the context: leaving it armed would fire on whatever runs
     // next, long after the command that asked for it finished.
-    IsolateState* state = self->isolate_state;
+    IsolateState* state = self->data()->isolate_state;
     if (state != nullptr && state->is_active())
         state->watchdog().disarm(self);
     PYV8_RETURN_NONE;
@@ -1359,16 +1360,18 @@ static PyObject* context_run_foreground_task(context_c* self, PyObject*) {
     return PyBool_FromLong(worked);
 }
 
-PyObject* microtask_queue_checkpoint(microtask_queue_c* self, PyObject* args, PyObject* kwargs) {
+PyObject* microtask_queue_checkpoint(PyObject* self, PyObject* args, PyObject* kwargs) {
     double timeout = 0;
     static const char* names[] = {"timeout", nullptr};
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|d", (char**)names, &timeout)) return nullptr;
     if (!std::isfinite(timeout) || timeout < 0 || timeout > 1e9) {
         PyErr_SetString(PyExc_ValueError, "timeout must be finite and in 0..1e9"); return nullptr;
     }
-    auto* queue = microtask_queue_get((PyObject*)self, self->state);
+    if (!microtask_queue_check(self)) return nullptr;
+    auto* state = microtask_queue_owner(self);
+    auto* queue = microtask_queue_get(self, state);
     if (!queue) return nullptr;
-    IN_ISOLATE(self->state);
+    IN_ISOLATE(state);
     JS_TRY;
     DeadlineScope budget(timeout, isolate);
     budget.start();

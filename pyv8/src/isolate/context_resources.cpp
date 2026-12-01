@@ -62,6 +62,7 @@ void IsolateState::defer_release(DeferredPythonRelease* record, PyObject* object
 }
 
 bool IsolateState::register_inspector_waiter(PyObject* callback) {
+    std::lock_guard lock(deferred_mutex);
     if (std::find(inspector_waiters.begin(), inspector_waiters.end(), callback) != inspector_waiters.end())
         return true;
     try { inspector_waiters.push_back(callback); }
@@ -73,12 +74,13 @@ bool IsolateState::register_inspector_waiter(PyObject* callback) {
 bool IsolateState::defer_context_close(context_c* context) {
     if (entry_depth <= 1) return false;
     Py_INCREF((PyObject*)context);
-    context->next_pending_close = pending_context_closes;
+    context->data()->next_pending_close = pending_context_closes;
     pending_context_closes = context;
     return true;
 }
 
 void IsolateState::defer_cleanup(PyObject* object, int (*clear)(PyObject*)) {
+    std::lock_guard lock(deferred_mutex);
     for (const auto& pending : pending_cleanups)
         if (pending.object == object) return;
     pending_cleanups.push_back({object, clear});
@@ -88,10 +90,15 @@ void IsolateState::defer_cleanup(PyObject* object, int (*clear)(PyObject*)) {
 void IsolateState::drain_deferred() {
     PyObject *type, *value, *traceback;
     PyErr_Fetch(&type, &value, &traceback);
-    while (pending_wrappers_ || pending_owners_ || pending_context_closes || !pending_cleanups.empty()) {
-        while (!pending_cleanups.empty()) {
-            const auto pending = pending_cleanups.back();
-            pending_cleanups.pop_back();
+    for (;;) {
+        std::vector<PendingCleanup> batch;
+        {
+            std::lock_guard lock(deferred_mutex);
+            batch.swap(pending_cleanups);
+        }
+        if (batch.empty() && !pending_wrappers_ && !pending_owners_ && !pending_context_closes) break;
+        for (auto it = batch.rbegin(); it != batch.rend(); ++it) {
+            const auto& pending = *it;
             if (pending.clear(pending.object) < 0) PyErr_WriteUnraisable(pending.object);
             Py_DECREF(pending.object);
         }
@@ -115,8 +122,8 @@ void IsolateState::drain_deferred() {
         }
         while (pending_context_closes) {
             auto* context = pending_context_closes;
-            pending_context_closes = context->next_pending_close;
-            context->next_pending_close = nullptr;
+            pending_context_closes = context->data()->next_pending_close;
+            context->data()->next_pending_close = nullptr;
             context_finish_close(context);
             Py_DECREF((PyObject*)context);
         }
@@ -127,15 +134,15 @@ void IsolateState::drain_deferred() {
 Local<External> IsolateState::callback_data(context_c* context, PyObject* target) {
     CallbackData* data = nullptr;
     try {
-        if (!context->resources) context->resources = new ContextResources();
-        auto* resources = context->resources;
+        if (!context->data()->resources) context->data()->resources = new ContextResources();
+        auto* resources = context->data()->resources;
         if (!resources->lifetime) resources->lifetime = std::make_shared<ContextLifetime>(context);
-        if (!context->callback_targets) context->callback_targets = PyList_New(0);
-        if (!context->callback_targets) return {};
-        data = new CallbackData{this, resources->lifetime, PyList_Size(context->callback_targets), {}};
+        if (!context->data()->callback_targets) context->data()->callback_targets = PyList_New(0);
+        if (!context->data()->callback_targets) return {};
+        data = new CallbackData{this, resources->lifetime, PyList_Size(context->data()->callback_targets), {}};
         callback_data_.insert(data);
         resources->callbacks.insert(data);
-        if (PyList_Append(context->callback_targets, target) < 0) {
+        if (PyList_Append(context->data()->callback_targets, target) < 0) {
             callback_data_.erase(data);
             resources->callbacks.erase(data);
             delete data;
@@ -147,7 +154,7 @@ Local<External> IsolateState::callback_data(context_c* context, PyObject* target
         return external;
     } catch (const std::bad_alloc&) {
         callback_data_.erase(data);
-        if (context->resources) context->resources->callbacks.erase(data);
+        if (context->data()->resources) context->data()->resources->callbacks.erase(data);
         delete data;
         PyErr_NoMemory();
         return {};
@@ -158,7 +165,7 @@ void IsolateState::callback_data_collected(const WeakCallbackInfo<CallbackData>&
     auto* data = info.GetParameter();
     data->external.Reset();
     auto* context = data->lifetime->owner;
-    if (context && context->resources) context->resources->callbacks.erase(data);
+    if (context && context->data()->resources) context->data()->resources->callbacks.erase(data);
     data->state->callback_data_.erase(data);
     delete data;
 }
@@ -214,8 +221,8 @@ void IsolateState::remember_shared_interface(PyObject* cls, PyObject* templ) {
 }
 
 void IsolateState::invalidate_callbacks(context_c* context) {
-    if (context->resources && context->resources->lifetime)
-        context->resources->lifetime->owner = nullptr;
+    if (context->data()->resources && context->data()->resources->lifetime)
+        context->data()->resources->lifetime->owner = nullptr;
 }
 
 PyObject* IsolateState::callback_target(Local<Value> value) {
@@ -227,7 +234,7 @@ PyObject* IsolateState::callback_target(Local<Value> value) {
         PyErr_SetString(PyExc_RuntimeError, "V8 context is closed");
         return nullptr;
     }
-    return PyList_GetItem(owner->callback_targets, data->target_index);
+    return PyList_GetItem(owner->data()->callback_targets, data->target_index);
 }
 
 Local<String>
@@ -264,8 +271,8 @@ IsolateState::track_python_object(Local<Object> object, PyObject* py_object,
     try
     {
         python_owners_.insert(owner);
-        if (!context->resources) context->resources = new ContextResources();
-        auto* resources = context->resources;
+        if (!context->data()->resources) context->data()->resources = new ContextResources();
+        auto* resources = context->data()->resources;
         if (!resources->lifetime) resources->lifetime = std::make_shared<ContextLifetime>(context);
         resources->python_owners.insert(owner);
         owner->lifetime = resources->lifetime;
@@ -273,7 +280,7 @@ IsolateState::track_python_object(Local<Object> object, PyObject* py_object,
     catch (const std::bad_alloc&)
     {
         python_owners_.erase(owner);
-        if (context->resources) context->resources->python_owners.erase(owner);
+        if (context->data()->resources) context->data()->resources->python_owners.erase(owner);
         Py_DECREF((PyObject*)py_object);
         delete owner;
         PyErr_NoMemory();
@@ -344,7 +351,7 @@ IsolateState::find_python_owner(context_c* context, PyObject* py_object)
 {
     if (context == nullptr || py_object == nullptr)
         return nullptr;
-    ContextResources* resources = context->resources;
+    ContextResources* resources = context->data()->resources;
     if (resources == nullptr || resources->lifetime == nullptr)
         return nullptr;
 
@@ -414,7 +421,7 @@ IsolateState::cached_js_wrapper(context_c* context, PyObject* py_object)
         if (wrapper == nullptr)
         {
             Local<Object> object = owner->object.Get(isolate);
-            Local<Context> js_context = context->js_context.Get(isolate);
+            Local<Context> js_context = context->data()->js_context.Get(isolate);
             if (object.IsEmpty() || js_context.IsEmpty())
                 return nullptr;
             // Weak on purpose: a strong handle would hold its owner alive, and the
@@ -481,16 +488,16 @@ IsolateState::release_python_owner(PythonObjectOwner* owner)
             cache.erase(item);
     }
     python_owners_.erase(owner);
-    if (owner->context && owner->context->resources)
-        owner->context->resources->python_owners.erase(owner);
+    if (owner->context && owner->context->data()->resources)
+        owner->context->data()->resources->python_owners.erase(owner);
     owner->context = nullptr;
     owner->next_pending = pending_owners_;
     pending_owners_ = owner;
 }
 
-int IsolateState::traverse_context_owners(context_c* context, visitproc visit, void* arg) {
-    if (!context->resources) return 0;
-    for (auto* item : context->resources->python_owners) {
+int IsolateState::traverse_context_owners(ContextResources* resources, visitproc visit, void* arg) {
+    if (!resources) return 0;
+    for (auto* item : resources->python_owners) {
         auto* owner = static_cast<PythonObjectOwner*>(item);
         Py_VISIT(owner->py_object);
         Py_VISIT(owner->exc_type);
@@ -500,11 +507,11 @@ int IsolateState::traverse_context_owners(context_c* context, visitproc visit, v
 }
 
 void IsolateState::release_context_owners(context_c* context) {
-    if (!context->resources) return;
+    if (!context->data()->resources) return;
     // Allocate before iteration: V8 GC can remove other owners from the registry.
     auto cleared = v8_compat::external_new(isolate_, nullptr);
-    while (!context->resources->python_owners.empty()) {
-        auto* owner = *context->resources->python_owners.begin();
+    while (!context->data()->resources->python_owners.empty()) {
+        auto* owner = *context->data()->resources->python_owners.begin();
         if (!owner->object.IsEmpty()) {
             auto object = owner->object.Get(isolate_);
             for (int field = 0; field < OBJECT_INTERNAL_FIELDS; ++field)

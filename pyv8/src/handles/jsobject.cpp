@@ -3,6 +3,7 @@
 #include "buffer_range.h"
 #include <Python.h>
 #include <cstring>
+#include <utility>
 #include "entry.h"
 #include "execution.h"
 #include "runtime.h"
@@ -28,11 +29,11 @@ using namespace v8;
 //: ``context_c``, which ``jsobject.h`` cannot include without a cycle through ``context.h``.
 #define JS_OBJECT_ENTER(self, isolate, object)                                  \
     if (!js_object_require_active(self)) return nullptr;                        \
-    ExecutionScope execution((context_c*)(self)->registration.context,           \
+    ExecutionScope execution((context_c*)object_data((self))->registration.context,           \
                              (PyObject*)(self));                                \
     if (!execution || !js_object_require_active(self)) return nullptr;           \
     auto* isolate = execution.isolate();                                         \
-    Local<Object> object = (self)->object.Get(isolate)
+    Local<Object> object = object_data((self))->object.Get(isolate)
 
 
 static PyObject* js_object_read(js_object* self, PyObject* name) {
@@ -300,10 +301,10 @@ static PyObject* js_object_keys(js_object* self, PyObject*) {
 
 static PyObject* js_object_is_array(js_object* self, PyObject*) {
     if (!js_object_require_active(self)) return nullptr;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    return PyBool_FromLong(self->object.Get(isolate)->IsArray());
+    return PyBool_FromLong(object_data(self)->object.Get(isolate)->IsArray());
 }
 
 static PyObject* js_object_getitem(js_object* self, PyObject* key);
@@ -348,7 +349,7 @@ static PyType_Slot js_object_slots[] = {
 
 static PyType_Spec js_object_spec = {
     "pyv8c.pyv8.JSObject",
-    sizeof(js_object),
+    -static_cast<int>(sizeof(ObjectData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     js_object_slots };
@@ -359,12 +360,12 @@ PyTypeObject *js_object_type = NULL;
 bool
 js_object_require_active(const js_object* self)
 {
-    if (self == nullptr || self->isolate_state == nullptr || self->object.IsEmpty() ||
-        (self->registration.context && !context_is_active((context_c*)self->registration.context))) {
+    if (self == nullptr || object_data(self)->isolate_state == nullptr || object_data(self)->object.IsEmpty() ||
+        (object_data(self)->registration.context && !context_is_active((context_c*)object_data(self)->registration.context))) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript object has no active V8 isolate");
         return false;
     }
-    return self->isolate_state->require_active();
+    return object_data(self)->isolate_state->require_active();
 }
 
 static bool
@@ -395,21 +396,21 @@ js_object_set_persistent(js_object* self, Local<Object> object,
     if (object->GetCreationContext().ToLocal(&creation)) context = creation;
     Isolate* isolate = v8_compat::context_isolate(context);
     IsolateState* isolate_state = runtime_manager.find_isolate(isolate);
-    self->isolate_state = isolate_state;
-    self->object.Set(isolate_state, isolate, object);
+    object_data(self)->isolate_state = isolate_state;
+    object_data(self)->object.Set(isolate_state, isolate, object);
     if (!context.IsEmpty()) {
         Local<Value> context_data = context->GetEmbedderData(CONTEXT_OBJECT_SLOT);
         if (context_data->IsExternal()) {
             context_c* py_context = context_from_v8(context);
             if (py_context == nullptr) return;
-            self->registration.attach(py_context, (PyObject*)self, (int (*)(PyObject*))js_object_clear);
+            object_data(self)->registration.attach(py_context, (PyObject*)self, (int (*)(PyObject*))js_object_clear);
             if (retain_context) {
-                self->py_context = (PyObject*)py_context;
-                Py_INCREF(self->py_context);
+                object_data(self)->py_context = (PyObject*)py_context;
+                Py_INCREF(object_data(self)->py_context);
             }
-            if (py_context->py_isolate != nullptr) {
-                self->py_isolate = py_context->py_isolate;
-                Py_INCREF(self->py_isolate);
+            if (py_context->data()->py_isolate != nullptr) {
+                object_data(self)->py_isolate = py_context->data()->py_isolate;
+                Py_INCREF(object_data(self)->py_isolate);
             }
         }
     }
@@ -461,12 +462,12 @@ js_object_new(Local<Object> object, Local<Context> context)
 }
 
 void 
-js_object_weak_callback(const WeakCallbackInfo<js_object> &info)
+js_object_weak_callback(const WeakCallbackInfo<ObjectData> &info)
 {
-    js_object *self = info.GetParameter();
-    self->object.Reset();
-    self->weak_owned = false;
-    self->isolate_state->defer_release(&self->deferred_release, (PyObject*)self);
+    auto* data = info.GetParameter();
+    data->object.Reset();
+    PyObject* owner = std::exchange(data->weak_owner, nullptr);
+    data->isolate_state->defer_release(&data->deferred_release, owner);
 }
 
 js_object *
@@ -493,9 +494,10 @@ js_object_weak_new(Local<Object> object, Local<Context> context)
         js_object_set_persistent(self, object, context, false);
         // The V8 weak callback owns this reference and releases it on GC.
         Py_INCREF((PyObject*)self);
-        self->weak_owned = true;
-        self->object.persistent().SetWeak(
-            self, js_object_weak_callback, WeakCallbackType::kParameter);
+        auto* data = object_data(self);
+        data->weak_owner = self;
+        data->object.persistent().SetWeak(
+            data, js_object_weak_callback, WeakCallbackType::kParameter);
     }
     return self;
 }
@@ -545,10 +547,10 @@ js_object_lookup(js_object* self, PyObject* name, MissingProperty missing)
 
     if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     Local<Value> js_name = js_from_py(name, context);
     if (PyErr_Occurred()) return NULL;
@@ -606,7 +608,7 @@ js_object_lookup(js_object* self, PyObject* name, MissingProperty missing)
     if (Py_TYPE((PyObject*)value) == js_function_type) {
         js_function *func = (js_function *) value;
 
-        func->js_this.Set(func->base.isolate_state, isolate, object);
+        function_receiver(func)->js_this.Set(object_data(func)->isolate_state, isolate, object);
     }
     return value;
 }
@@ -647,10 +649,10 @@ js_object_setattro(js_object *self, PyObject *name, PyObject *value)
 
     if (!js_object_require_active(self))
         return -1;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return -1;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY
     Local<Value> js_name = js_from_py(name, context);
@@ -697,10 +699,10 @@ js_object_dir(js_object *self)
 {
     if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     Local<Context> context = object->GetCreationContextChecked();
     Context::Scope cs(context);
     JS_TRY
@@ -764,20 +766,20 @@ js_object_richcompare(js_object* self, PyObject* other, int operation)
     if (!js_object_require_active(self) || !js_object_require_active(other_object)) {
         return NULL;
     }
-    if (self->isolate_state != other_object->isolate_state) {
+    if (object_data(self)->isolate_state != object_data(other_object)->isolate_state) {
         if (operation == Py_NE)
             PYV8_RETURN_TRUE;
         PYV8_RETURN_FALSE;
     }
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
     JS_TRY;
 
     if (!js_object_require_active(other_object)) return nullptr;
 
-    Local<Object> js_obj = self->object.Get(isolate);
-    Local<Object> js_obj_other = other_object->object.Get(isolate);
+    Local<Object> js_obj = object_data(self)->object.Get(isolate);
+    Local<Object> js_obj_other = object_data(other_object)->object.Get(isolate);
     bool equals = !js_obj_other.IsEmpty() && !js_obj.IsEmpty() &&
                   js_obj->StrictEquals(js_obj_other);
     if (operation == Py_NE)
@@ -790,10 +792,10 @@ js_object_repr(js_object *self)
 {
     if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY;
     DeadlineScope timeout_guard(context);
@@ -814,27 +816,28 @@ js_object_repr(js_object *self)
 }
 
 int js_object_traverse(js_object* self, visitproc visit, void* arg) {
-    Py_VISIT(self->py_context);
-    Py_VISIT(self->py_isolate);
+    auto* data = static_cast<ObjectData*>(type_data_during_gc(self, js_object_type));
+    Py_VISIT(data->py_context);
+    Py_VISIT(data->py_isolate);
     return 0;
 }
 
 int js_object_clear(js_object* self)
 {
-    auto* state = self->isolate_state;
+    auto* state = object_data(self)->isolate_state;
     IsolateCleanupScope cleanup(state, (PyObject*)self, (int (*)(PyObject*))js_object_clear);
     if (!cleanup.ready()) return 0;
-    self->registration.detach();
+    object_data(self)->registration.detach();
     if (PyObject_TypeCheck((PyObject*)self, js_function_type))
-        ((js_function*)self)->js_this.Reset();
-    self->object.Reset();
-    if (self->weak_owned) {
-        self->weak_owned = false;
-        state->defer_release(&self->deferred_release, (PyObject*)self);
+        function_receiver(self)->js_this.Reset();
+    object_data(self)->object.Reset();
+    if (object_data(self)->weak_owner) {
+        object_data(self)->weak_owner = nullptr;
+        state->defer_release(&object_data(self)->deferred_release, (PyObject*)self);
     }
-    self->isolate_state = nullptr;
-    Py_CLEAR(self->py_context);
-    Py_CLEAR(self->py_isolate);
+    object_data(self)->isolate_state = nullptr;
+    Py_CLEAR(object_data(self)->py_context);
+    Py_CLEAR(object_data(self)->py_isolate);
     return 0;
 }
 

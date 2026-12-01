@@ -126,7 +126,7 @@ static bool object_field(const Field &field)
 }
 static void *address(PyObject *self, const Field &field)
 {
-    return (char *)self + field.offset;
+    return idl_data<char>(self) + field.offset;
 }
 static PyObject *field_get(PyObject *self, void *closure)
 {
@@ -293,7 +293,7 @@ static int apply_fields(PyObject *self, PyObject *changes)
     }
     if (Py_TYPE((PyObject*)self) == method_spec_type)
     {
-        auto &spec = *(MethodSpec *)self;
+        auto &spec = *idl_data<MethodSpec>(self);
         spec.callbacks_resolved = callbacks_resolved;
         spec.pass_receiver = spec.location != 2 && !PyMethod_Check_abi3(spec.callback);
         Py_CLEAR(spec.trace_receiver);
@@ -304,7 +304,7 @@ static int apply_fields(PyObject *self, PyObject *changes)
     }
     if (Py_TYPE((PyObject*)self) == attribute_spec_type)
     {
-        auto &spec = *(AttributeSpec *)self;
+        auto &spec = *idl_data<AttributeSpec>(self);
         spec.callbacks_resolved = callbacks_resolved;
         spec.getter_receiver = spec.location != 2 && !PyMethod_Check_abi3(spec.getter);
         spec.setter_receiver =
@@ -312,7 +312,7 @@ static int apply_fields(PyObject *self, PyObject *changes)
     }
     if (Py_TYPE((PyObject*)self) == idl_spec_type)
     {
-        auto &spec = *(IdlSpec *)self;
+        auto &spec = *idl_data<IdlSpec>(self);
         spec.callbacks_resolved = callbacks_resolved;
         if ((spec.iteration_kind >= kIterationPair && (spec.iteration_source == nullptr || spec.array_methods != 0)) ||
             (spec.iteration_kind < kIterationPair && spec.iteration_source != nullptr) ||
@@ -391,16 +391,17 @@ static PyObject *record_replace(PyObject *self, PyObject *args, PyObject *kwargs
 }
 static int record_traverse(PyObject *self, visitproc visit, void *arg)
 {
-    if (Py_TYPE(self) == method_spec_type) Py_VISIT(((MethodSpec*)self)->trace_receiver);
     auto &def = definition(Py_TYPE((PyObject*)self));
+    auto* data = static_cast<char*>(type_data_during_gc(self, *def.type));
+    if (*def.type == method_spec_type) Py_VISIT(reinterpret_cast<MethodSpec*>(data)->trace_receiver);
     for (size_t index = 0; index < def.count; ++index)
         if (object_field(def.fields[index]))
-            Py_VISIT(*(PyObject **)address(self, def.fields[index]));
+            Py_VISIT(*reinterpret_cast<PyObject**>(data + def.fields[index].offset));
     return 0;
 }
 static int record_clear(PyObject *self)
 {
-    if (Py_TYPE(self) == method_spec_type) Py_CLEAR(((MethodSpec*)self)->trace_receiver);
+    if (Py_TYPE(self) == method_spec_type) Py_CLEAR((idl_data<MethodSpec>(self))->trace_receiver);
     auto &def = definition(Py_TYPE((PyObject*)self));
     for (size_t index = 0; index < def.count; ++index)
         if (object_field(def.fields[index]))
@@ -433,7 +434,7 @@ int idl_spec_init(PyObject *module)
                                {Py_tp_methods, methods},
                                {Py_tp_getset, def.getters},
                                {0, nullptr}};
-        PyType_Spec spec = {def.name, (int)def.size, 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC, slots};
+        PyType_Spec spec = {def.name, -static_cast<int>(def.size), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC, slots};
         *def.type = (PyTypeObject *)PyType_FromSpec(&spec);
         const char *separator = std::strrchr(def.name, '.');
         const char *export_name = separator ? separator + 1 : def.name;
@@ -461,10 +462,10 @@ PyObject *idl_spec_for(PyObject *owner)
 }
 PyObject *idl_spec_resolve(PyObject *original, PyObject *owner)
 {
-    bool resolved = Py_TYPE((PyObject*)original) == idl_spec_type ? ((IdlSpec *)original)->callbacks_resolved
+    bool resolved = Py_TYPE((PyObject*)original) == idl_spec_type ? (idl_data<IdlSpec>(original))->callbacks_resolved
                     : Py_TYPE((PyObject*)original) == attribute_spec_type
-                        ? ((AttributeSpec *)original)->callbacks_resolved
-                        : ((MethodSpec *)original)->callbacks_resolved;
+                        ? (idl_data<AttributeSpec>(original))->callbacks_resolved
+                        : (idl_data<MethodSpec>(original))->callbacks_resolved;
     if (resolved)
     {
         Py_INCREF((PyObject*)original);
@@ -526,7 +527,7 @@ bool idl_spec_flag(PyObject *owner, const char *key, bool *result)
         *result = false;
         return !PyErr_Occurred();
     }
-    IdlSpec *spec = (IdlSpec *)value;
+    IdlSpec *spec = idl_data<IdlSpec>(value);
     *result = std::strcmp(key, "hidden") == 0 ? spec->hidden : spec->skip_inherit;
     Py_DECREF((PyObject*)value);
     return true;

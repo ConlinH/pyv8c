@@ -16,11 +16,30 @@ python312 -m pip install -e ".[dev,reference]"
 python312 -c "import pyv8c; from pyv8c import pyv8; print(pyv8.__file__, pyv8c.__file__)"
 ```
 
-构建前须配置 V8 构建目录，详见原生项目文档。使用 Python 3.15 时先按下方说明以 Python 3.12 构建 ABI3 wheel。
+构建前须配置 V8 构建目录，详见原生项目文档。Python 3.15 与 3.15t 默认将 `_pyv8` 和 `_native` 构建为 abi3t 扩展，无需设置 `PYV8_TARGET_ABI3T`。在 3.15t 中显式设置为 `0` 可构建解释器专用扩展。
 
 修改前记录仓库的工作区状态，保留已有修改。核对实际加载的原生二进制、解释器、IDL、环境档案和 Chrome；修改 C++ 后必须重建正在使用的扩展，不能只用旧二进制跑 Python 测试。
 
 核心规则见[架构设计](architecture.md)：修复进入实际拥有行为和状态的层，Web API 不直接依赖 Page 控制器；缓存明确所属实例、失效和释放条件，不建立进程全局的页面可变状态。
+
+## 自由线程 CPython 构建
+
+Windows 上使用 CPython 3.14t 的虚拟环境可以构建解释器专用 wheel。先配置与常规构建相同的 V8 与 Skia 依赖，然后在该环境中执行：
+
+```powershell
+python -m pip wheel . -w dist --no-deps
+python -m pip install (Get-ChildItem dist/*cp314t-win_amd64.whl).FullName
+python -E -c "import sys; from pyv8c.async_api import Browser; from pyv8c._native import FontFace; assert not sys._is_gil_enabled()"
+```
+
+V8 桥接声明支持关闭 GIL。文本整形调用 Skia 自带的 HarfBuzz。每个线程创建自己的事件循环和 Browser，页面及 JS 句柄在所属线程使用。普通 CPython 3.12 使用 cp312-abi3 构建。
+
+使用 3.15 或 3.15t 构建后，可用两种解释器分别运行下列命令。普通 3.15 应打印 `True`，3.15t 在默认配置下应打印 `False`。`cp312-abi3` 与 `cp315-abi3t` 对应不同构建产物。
+
+```powershell
+python -c "import sys; from pyv8c.async_api import Browser; print(sys._is_gil_enabled())"
+python -m pytest -c pytest.ini pyv8/tests/test_gil_entry.py pyv8c/tests/browser/test_profile_execution.py -q
+```
 
 ## 源码构建
 
@@ -85,6 +104,9 @@ Feature 的通用运行机制位于 `pyv8c/pyv8c/features/runtime.py`，内置�
 # 从仓库根目录运行原生模块与框架测试，不含 slow
 python -m pytest -q
 
+# 使用 dev 依赖中的 pytest-xdist 并行运行常规测试
+python -m pytest -c pytest.ini pyv8/tests pyv8c/tests -n 4 --dist=load -q
+
 # 只运行浏览器框架测试
 python -m pytest -c pytest.ini pyv8c/tests -q
 
@@ -104,7 +126,7 @@ python -m pytest -c pytest.ini pyv8c/tests -o addopts=--strict-markers -m race -
 python tools/check_policy.py
 ```
 
-默认 pytest 配置排除 slow，所以 `-m slow` 同时覆盖 addopts，避免选择器冲突。竞态测试也可能标记 slow，重复运行时同样需要覆盖。不要默认并行运行 Chrome 对照。
+默认 pytest 配置排除 slow，所以 `-m slow` 同时覆盖 addopts，避免选择器冲突。竞态测试也可能标记 slow，重复运行时同样需要覆盖。并行适合快速回归。定位 Chrome 行为差异、竞态或计时波动时，单独串行复跑相应用例。
 
 修改原生支持时，在仓库根目录运行构建、测试和布局检查：
 
@@ -194,7 +216,7 @@ python benchmarks/benchmark.py --list
 
 扫描器在原始输入的偏移处做正则匹配，复用标准库属性分词器，每个开始标签只生成一份解码记录；消费后的记录立即退休，完成后清空 token 缓冲。脚本阻塞时保留未消费记录，`document.write` 继续在插入点处理。普通节点的插入、移除、shadow root 和 parser-created 内部状态采用明确默认值，子类与实例钩子仍动态查找；采用、资源发现、事件和失效通知不被跳过。
 
-DOM C++ 代码位于 `pyv8c/native/dom`，与 `pyv8c/native/src/audio` 的 Rust 音频代码一起链接到 `pyv8c._native`。扩展使用 CPython 3.12 stable ABI，无 V8 链接依赖。项目内部使用 `from pyv8c._native import audio, dom`。DOM 组件初始化 EventTarget/Node 基础字段及 live child view，并在活动文档的普通 body 构造中按批分派与插入普通 HTML token（每批至多 1024 个）。节点构造器仍是原有 Python 类，每次插入仍执行树缓存失效；自定义 setter、描述符及初始化期间更换 setter 的行为保留，每次插入还核对父节点当前绑定的插入与采用方法。只有全新、同文档、无插入钩子且无 shadow tree 的普通节点走直接插入，其余进入正常树操作。脚本、事件属性、资源元素、模板、raw text 和外来命名空间继续由语义树构造步骤处理；构造器执行前退休当前 token 并更新 parser 位置，每批检查操作控制，保留超时、停止和信号处理。
+DOM 的 Rust 实现位于 `pyv8c/native/src/dom`，与音频、布局和 Canvas 一起构建为 `pyv8c._native`，无 V8 链接依赖。项目内部使用 `from pyv8c._native import audio, dom`。DOM 组件初始化 EventTarget/Node 基础字段及 live child view，并在活动文档的普通 body 构造中按批分派与插入普通 HTML token（每批至多 1024 个）。节点构造器仍是原有 Python 类，每次插入仍执行树缓存失效；自定义 setter、描述符及初始化期间更换 setter 的行为保留，每次插入还核对父节点当前绑定的插入与采用方法。只有全新、同文档、无插入钩子且无 shadow tree 的普通节点走直接插入，其余进入正常树操作。脚本、事件属性、资源元素、模板、raw text 和外来命名空间继续由语义树构造步骤处理；构造器执行前退休当前 token 并更新 parser 位置，每批检查操作控制，保留超时、停止和信号处理。
 
 Python tokenizer 仍然保留，当前树构造算法不是完整 HTML5 解析器；DOMParser 与片段解析沿用同一套语义步骤。
 

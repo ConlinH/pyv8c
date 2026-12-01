@@ -60,7 +60,8 @@ js_throw_py()
     PyErr_NormalizeException(&exc_type, &exc_value, &exc_traceback);
 
     if (exc_value && PyObject_TypeCheck(exc_value, js_exception_type)) {
-        JsExceptionState* state = js_exception_get_state(exc_value);
+        ExceptionStateRef ref(exc_value);
+        JsExceptionState* state = ref.get();
         if (state && state->isolate_state == isolate_state) {
             isolate->ThrowException(state->exception.Get(isolate));
             Py_XDECREF((PyObject*)exc_type);

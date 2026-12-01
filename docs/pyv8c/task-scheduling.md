@@ -8,7 +8,7 @@ Browser 使用同线程与协作式等待；完整契约见[协作式 Browser](c
 
 ## 执行所有权
 
-独立 `new_page()` 创建独立 WindowExecutionGroup，拥有各自的 Isolate、Agent 和帧时钟；其 owner 线程是启动 Browser 的应用线程，与其他页面共享，只有 Worker 使用独立线程。iframe 使用同一执行组；同有效 origin 的 Realm 共享 Agent，其他 Agent 独立排队但仍在该 owner 线程运行。opaque origin 按身份 token 区分，初始 about:blank、srcdoc 和 Blob 的来源按创建关系继承。
+独立 `new_page()` 创建独立 WindowExecutionGroup，拥有各自的 Isolate、Agent 和帧时钟；其 owner 线程由所属 Profile 决定。默认使用应用线程，并行 `run_profile()` 作业使用分配到的线程。Worker 使用独立线程。iframe 使用同一执行组；同有效 origin 的 Realm 共享 Agent，其他 Agent 独立排队但仍在该 owner 线程运行。opaque origin 按身份 token 区分，初始 about:blank、srcdoc 和 Blob 的来源按创建关系继承。
 
 每个 Agent 持有任务源队列与显式 V8 微任务队列，Dedicated Worker 使用独立线程、Isolate、Agent 和事件循环。同步 iframe 访问无需跨线程等待；不相关执行组之间不允许直接传递活 JS 对象。
 

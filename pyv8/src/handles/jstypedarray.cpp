@@ -55,7 +55,7 @@ static PyType_Slot js_typedarray_slots[] = {
 
 static PyType_Spec js_typedarray_spec = {
     "pyv8c.pyv8.JSTypeArray",
-    sizeof(js_typedarray),
+    0,
     0,
     Py_TPFLAGS_DEFAULT,
     js_typedarray_slots
@@ -451,12 +451,12 @@ js_typearray_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
     if (PyObject_TypeCheck(data, js_object_type)) {
         js_object* py_value = (js_object*)data;
         if (!js_object_require_active(py_value)) return nullptr;
-        if (py_value->isolate_state != isolate_state) {
+        if (object_data(py_value)->isolate_state != isolate_state) {
             PyErr_SetString(PyExc_RuntimeError,
                             "JavaScript value belongs to another isolate");
             return NULL;
         }
-        Local<Object> source = py_value->object.Get(isolate);
+        Local<Object> source = object_data(py_value)->object.Get(isolate);
         Local<Value> buffer;
         size_t offset = 0;
         size_t length = 0;
@@ -524,12 +524,12 @@ js_typearray_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
 PyObject * 
 js_typedarray_repr(js_typedarray* self)
 {
-    if (!js_object_require_active(&self->base))
+    if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution(self->base.registration.context, (PyObject*)self);
-    if (!execution || !js_object_require_active(&self->base)) return nullptr;
+    ExecutionScope execution(object_data(self)->registration.context, (PyObject*)self);
+    if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->base.object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     JS_TRY;
     Local<String> js_text;

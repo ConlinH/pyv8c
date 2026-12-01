@@ -43,15 +43,15 @@ void retire_session(const SessionRef& session) {
     auto* owner = session->owner;
     session->stream.reset();
     session->owner = nullptr;
-    if (!owner || !owner->resources) return;
-    auto& sessions = owner->resources->wasm_streams;
+    if (!owner || !owner->data()->resources) return;
+    auto& sessions = owner->data()->resources->wasm_streams;
     sessions.erase(std::remove(sessions.begin(), sessions.end(), session), sessions.end());
 }
 }
 
 void wasm_stream_cancel_context(context_c* context) {
-    if (!context->resources) return;
-    auto sessions = std::move(context->resources->wasm_streams);
+    if (!context->data()->resources) return;
+    auto sessions = std::move(context->data()->resources->wasm_streams);
     for (auto& session : sessions) {
         if (session->stream) {
             session->stream->Abort(v8::MaybeLocal<v8::Value>());
@@ -140,7 +140,7 @@ void wasm_streaming_callback(const v8::FunctionCallbackInfo<v8::Value>& args)
         if (type && std::strcmp(type, "stream") == 0) {
             auto* owner = context_from_v8(isolate->GetCurrentContext());
             const char* url_text = PyUnicode_AsUTF8_abi3(url);
-            if (!owner || !owner->resources || !url_text) {
+            if (!owner || !owner->data()->resources || !url_text) {
                 PyErr_Clear(); abort("Failed to read WebAssembly response"); return;
             }
             streaming->SetUrl(url_text, std::strlen(url_text));
@@ -150,7 +150,7 @@ void wasm_streaming_callback(const v8::FunctionCallbackInfo<v8::Value>& args)
             if (!capsule.get()) {
                 delete ref; PyErr_Clear(); abort("Failed to read WebAssembly response"); return;
             }
-            owner->resources->wasm_streams.push_back(session);
+            owner->data()->resources->wasm_streams.push_back(session);
             PyOwnedRef started(PyObject_CallMethod(response, "_start_wasm_stream", "OO", capsule.get(), owner));
             if (!started.get()) {
                 PyErr_Clear();

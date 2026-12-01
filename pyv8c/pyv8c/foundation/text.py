@@ -11,7 +11,6 @@ import struct
 import threading
 from dataclasses import dataclass
 
-import uharfbuzz as hb
 from uniseg.graphemecluster import grapheme_clusters
 from uniseg.linebreak import line_break_units
 
@@ -30,7 +29,7 @@ _METRICS: dict[tuple, "FontMetrics"] = {}
 _BREAKS: dict[str, tuple["BreakPoint", ...]] = {}
 _GRAPHEMES: dict[str, tuple[int, ...]] = {}
 _COVERAGE: dict[tuple, bool] = {}
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 
 #: ``hhea`` and ``OS/2`` field offsets, and the ``fsSelection`` bit asking for typo metrics.
 _HHEA_ASCENDER, _HHEA_DESCENDER, _HHEA_LINE_GAP = 4, 6, 8
@@ -96,9 +95,10 @@ class BreakPoint:
 
 def _remember(cache: dict, key, value):
     """Keep a value, dropping the oldest entry once the cache is full."""
-    if len(cache) >= _CACHE_LIMIT:
-        cache.pop(next(iter(cache)), None)
-    cache[key] = value
+    with _LOCK:
+        if len(cache) >= _CACHE_LIMIT and key not in cache:
+            cache.pop(next(iter(cache)))
+        cache[key] = value
     return value
 
 
@@ -111,7 +111,8 @@ def _face(path, index=0):
             face = _FACES.get(key)
             if face is None:
                 try:
-                    face = hb.Face(hb.Blob.from_file_path(str(path)), int(index))
+                    from pyv8c._native import FontFace
+                    face = FontFace(path, int(index))
                 except Exception as exc:  # noqa: BLE001 - an unreadable face measures nothing
                     logger.debug("text: {} face {} could not be read: {}", path, index, exc)
                     _remember(_FACES, key, None)
@@ -132,14 +133,9 @@ def _font(path, index, size, weight=None, layout_units=False):
     key = (str(path), int(index), round(float(size), 4), weight, layout_units)
     font = _FONTS.get(key)
     if font is None:
-        font = hb.Font(face)
-        hb.ot_font_set_funcs(font)
-        font.scale = ((round(float(size) * 64),) * 2 if layout_units
-                      else (face.upem, face.upem))
-        if weight is not None:
-            # A variable font's default axis can be Thin even when CSS requests
-            # normal text. Static faces simply ignore an unknown axis.
-            font.set_variations({'wght': float(weight)})
+        from pyv8c._native import ShapingFont
+        scale = round(float(size) * 64) if layout_units else face.upem
+        font = ShapingFont(face, scale, weight)
         _remember(_FONTS, key, font)
     return font
 
@@ -157,22 +153,18 @@ def shape(text, path, index=0, size=16.0, *, features=None, weight=None,
     face = _face(path, index)
     if font is None or face is None:
         return ShapedRun(text, 0.0, (), (), (), ())
-    buffer = hb.Buffer()
-    buffer.add_str(text)
-    buffer.guess_segment_properties()
-    hb.shape(font, buffer, features)
     scale = 1 / 64 if layout_units else float(size) / face.upem
     glyphs, clusters, advances, offsets, extents = [], [], [], [], []
-    for info, position in zip(buffer.glyph_infos, buffer.glyph_positions):
-        glyphs.append(int(info.codepoint))
-        clusters.append(int(info.cluster))
-        advance = position.x_advance * scale
+    for glyph, cluster, x_advance, x_offset, y_offset in font.shape(text, features):
+        glyphs.append(glyph)
+        clusters.append(cluster)
+        advance = x_advance * scale
         if os.name == "nt" and str(path).lower().endswith("cambria.ttc") and index == 1:
             # DirectWrite exposes Cambria Math's hinted advances at whole pixels.
             advance = float(round(advance))
         advances.append(advance)
-        offsets.append((position.x_offset * scale, position.y_offset * scale))
-        extents.append(_extent(font, int(info.codepoint), scale))
+        offsets.append((x_offset * scale, y_offset * scale))
+        extents.append(_extent(font, glyph, scale))
     # Layout reads extents from run.faces. This fast path is still one face;
     # leaving faces empty makes a profile family with no local file report none.
     run = ShapedRun(text, sum(advances), tuple(glyphs), tuple(clusters), tuple(advances),
@@ -290,20 +282,15 @@ def _extent(font, glyph, scale):
         return (0.0, 0.0, 0.0, 0.0)
     if box is None:
         return (0.0, 0.0, 0.0, 0.0)
-    return (box.x_bearing * scale, box.y_bearing * scale,
-            box.width * scale, box.height * scale)
+    return tuple(value * scale for value in box)
 
 
 def _table(face, name):
     """A face's raw table as bytes, or empty bytes when it does not have one."""
     try:
-        table = face.reference_table(name)
+        return face.table(name)
     except Exception:  # noqa: BLE001 - a missing table is not an error here
         return b""
-    data = getattr(table, "data", None)
-    if data is None:
-        return b""
-    return data if isinstance(data, bytes) else bytes(data)
 
 
 def bitmap_strike_applies(path, index, size, chars):

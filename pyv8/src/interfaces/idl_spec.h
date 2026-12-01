@@ -25,7 +25,6 @@ enum IdlIterationKind : int64_t
 
 struct IdlSpec
 {
-    PyObject_HEAD
     bool callbacks_resolved = true;
     int64_t length = 0;
     int64_t array_methods = 0;
@@ -68,7 +67,6 @@ extern PyTypeObject *idl_spec_type;
 
 struct AttributeSpec
 {
-    PyObject_HEAD
     bool callbacks_resolved = true; bool getter_receiver = true;
     bool setter_receiver = true;
     PyObject *name = nullptr;
@@ -86,7 +84,6 @@ extern PyTypeObject *attribute_spec_type;
 
 struct MethodSpec
 {
-    PyObject_HEAD
     bool callbacks_resolved = true; bool pass_receiver = true;
     PyObject *name = nullptr;
     PyObject *callback = nullptr;
@@ -102,10 +99,15 @@ extern PyTypeObject *method_spec_type;
 
 struct ConstantSpec
 {
-    PyObject_HEAD PyObject *name = nullptr;
+    PyObject *name = nullptr;
     int64_t value = 0;
 };
 extern PyTypeObject *constant_spec_type;
+
+// IDL records are final heap types. A callback target may already be retired.
+template<class T> inline T* idl_data(PyObject* record) {
+    return record ? static_cast<T*>(PyObject_GetTypeData(record, Py_TYPE(record))) : nullptr;
+}
 
 int idl_spec_init(PyObject *module);
 PyObject *idl_spec_for(PyObject *owner);

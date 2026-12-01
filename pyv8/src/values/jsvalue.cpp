@@ -13,7 +13,7 @@
 
 using namespace v8;
 
-static bool value_active(js_value* self) {
+static bool value_active(ValueData* self) {
     if (!self->isolate_state || self->value.IsEmpty() ||
         (self->registration.context && !context_is_active((context_c*)self->registration.context))) {
         PyErr_SetString(PyExc_RuntimeError, "V8 value context is closed");
@@ -22,15 +22,17 @@ static bool value_active(js_value* self) {
     return self->isolate_state->require_active();
 }
 
-static int value_traverse(js_value* self, visitproc visit, void* arg) {
+static int value_traverse(PyObject* object, visitproc visit, void* arg) {
+    auto* self = static_cast<ValueData*>(type_data_during_gc(object, js_value_type));
     Py_VISIT(self->py_context);
     Py_VISIT(self->py_isolate);
     return 0;
 }
 
-static int value_clear(js_value* self) {
+static int value_clear(PyObject* object) {
+    auto* self = value_data(object);
     auto* state = self->isolate_state;
-    IsolateCleanupScope cleanup(state, (PyObject*)self, (int (*)(PyObject*))value_clear);
+    IsolateCleanupScope cleanup(state, object, value_clear);
     if (!cleanup.ready()) return 0;
     self->registration.detach();
     self->value.Reset();
@@ -40,17 +42,18 @@ static int value_clear(js_value* self) {
     return 0;
 }
 
-static PyObject* js_value_string(js_value* self, PyObject*) {
+static PyObject* js_value_string(PyObject* object, PyObject*) {
+    auto* self = value_data(object);
     if (!value_active(self)) return nullptr;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->registration.context, object);
     if (!execution || !value_active(self)) return nullptr;
     auto* isolate = execution.isolate();
     auto* owner = (context_c*)self->py_context;
-    if (owner == nullptr || owner->js_context.IsEmpty()) {
+    if (owner == nullptr || owner->data()->js_context.IsEmpty()) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value context is no longer active");
         return nullptr;
     }
-    IN_CONTEXT(owner->js_context.Get(isolate));
+    IN_CONTEXT(owner->data()->js_context.Get(isolate));
     JS_TRY
     Local<String> result;
     if (!self->value.Get(isolate)->ToString(context).ToLocal(&result)) {
@@ -61,17 +64,18 @@ static PyObject* js_value_string(js_value* self, PyObject*) {
     return PyUnicode_DecodeUTF8(*text, text.length(), "replace");
 }
 
-static PyObject* js_value_number(js_value* self, PyObject*) {
+static PyObject* js_value_number(PyObject* object, PyObject*) {
+    auto* self = value_data(object);
     if (!value_active(self)) return nullptr;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->registration.context, object);
     if (!execution || !value_active(self)) return nullptr;
     auto* isolate = execution.isolate();
     auto* owner = (context_c*)self->py_context;
-    if (owner == nullptr || owner->js_context.IsEmpty()) {
+    if (owner == nullptr || owner->data()->js_context.IsEmpty()) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value context is no longer active");
         return nullptr;
     }
-    IN_CONTEXT(owner->js_context.Get(isolate));
+    IN_CONTEXT(owner->data()->js_context.Get(isolate));
     JS_TRY
     Local<Number> result;
     if (!self->value.Get(isolate)->ToNumber(context).ToLocal(&result)) {
@@ -81,9 +85,10 @@ static PyObject* js_value_number(js_value* self, PyObject*) {
     return PyFloat_FromDouble(result->Value());
 }
 
-static PyObject* js_value_boolean(js_value* self, PyObject*) {
+static PyObject* js_value_boolean(PyObject* object, PyObject*) {
+    auto* self = value_data(object);
     if (!value_active(self)) return nullptr;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->registration.context, object);
     if (!execution || !value_active(self)) return nullptr;
     auto* isolate = execution.isolate();
     return PyBool_FromLong(self->value.Get(isolate)->BooleanValue(isolate));
@@ -107,7 +112,7 @@ static PyType_Slot js_value_slots[] = {
 
 static PyType_Spec js_value_spec = {
     "pyv8c.pyv8.JSValue",
-    sizeof(js_value),
+    -static_cast<int>(sizeof(ValueData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     js_value_slots};
@@ -124,37 +129,36 @@ int js_value_type_init()
     return 0;
 }
 
-js_value *
+PyObject *
 js_value_new(Local<Value> value, Local<Context> context)
 {
     IsolateState* isolate_state = runtime_manager.find_isolate(v8_compat::context_isolate(context));
     IN_ISOLATE(isolate_state);
     Context::Scope cs(context);
-    js_value *self;
-
-    self = (js_value*)PyType_GenericAlloc(js_value_type, 0);
-
-    if (self != NULL) {
+    PyObject* object = PyType_GenericAlloc(js_value_type, 0);
+    if (object != nullptr) {
+        auto* self = value_data(object);
         self->isolate_state = isolate_state;
         self->value.Set(isolate_state, isolate, value);
         Local<Value> context_data = context->GetEmbedderData(CONTEXT_OBJECT_SLOT);
         if (context_data->IsExternal()) {
             context_c* py_context = context_from_v8(context);
-            self->registration.attach(py_context, (PyObject*)self, (int (*)(PyObject*))value_clear);
+            self->registration.attach(py_context, object, value_clear);
             self->py_context = (PyObject*)py_context;
             Py_INCREF(self->py_context);
-            if (py_context->py_isolate != nullptr) {
-                self->py_isolate = py_context->py_isolate;
+            if (py_context->data()->py_isolate != nullptr) {
+                self->py_isolate = py_context->data()->py_isolate;
                 Py_INCREF(self->py_isolate);
             }
         }
     }
-    return self;
+    return object;
 }
 
 PyObject *
-js_value_repr(js_value *self)
+js_value_repr(PyObject* object)
 {
+    auto* self = value_data(object);
     if (!value_active(self)) return nullptr;
     if (self->isolate_state == nullptr) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value has no active V8 isolate");
@@ -162,7 +166,7 @@ js_value_repr(js_value *self)
     }
     if (!self->isolate_state->require_active())
         return NULL;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)self->registration.context, object);
     if (!execution || !value_active(self)) return nullptr;
     auto* isolate = execution.isolate();
 
@@ -179,7 +183,7 @@ js_value_repr(js_value *self)
 }
 
 void 
-js_value_dealloc(js_value *self)
+js_value_dealloc(PyObject *self)
 {
     PyObject_GC_UnTrack(self);
     value_clear(self);

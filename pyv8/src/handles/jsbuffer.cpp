@@ -27,13 +27,13 @@ current_range(js_buffer* self, const char** data, Py_ssize_t* length)
 {
     *data = nullptr;
     *length = 0;
-    if (!js_object_require_active(&self->base))
+    if (!js_object_require_active(self))
         return false;
-    ExecutionScope execution((context_c*)self->base.registration.context, (PyObject*)self);
-    if (!execution || !js_object_require_active(&self->base))
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
+    if (!execution || !js_object_require_active(self))
         return false;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->base.object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     auto range = buffer_range(object);
     *data = range.data();
@@ -54,8 +54,8 @@ js_buffer_getbuffer(PyObject* self, Py_buffer* view, int flags)
 static void
 js_buffer_dealloc(js_buffer* self)
 {
-    delete self->store;
-    self->store = nullptr;
+    delete buffer_data(self)->store;
+    buffer_data(self)->store = nullptr;
     js_object_dealloc((js_object*)self);
 }
 
@@ -67,7 +67,7 @@ static PyType_Slot js_buffer_slots[] = {
 
 static PyType_Spec js_buffer_spec = {
     "pyv8c.pyv8.JSBuffer",
-    sizeof(js_buffer),
+    -static_cast<int>(sizeof(BufferData)),
     0,
     Py_TPFLAGS_DEFAULT,
     js_buffer_slots
@@ -94,10 +94,10 @@ js_object_buffer(js_object* self, PyObject*)
 {
     if (!js_object_require_active(self))
         return NULL;
-    ExecutionScope execution((context_c*)self->registration.context, (PyObject*)self);
+    ExecutionScope execution((context_c*)object_data(self)->registration.context, (PyObject*)self);
     if (!execution || !js_object_require_active(self)) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Object> object = self->object.Get(isolate);
+    Local<Object> object = object_data(self)->object.Get(isolate);
     IN_CONTEXT(object->GetCreationContextChecked());
     auto range = buffer_range(object);
     if (!range.is_buffer) {
@@ -117,8 +117,8 @@ js_object_buffer(js_object* self, PyObject*)
     js_buffer* buffer = (js_buffer*)PyType_GenericAlloc((PyTypeObject*)js_buffer_type, 0);
     if (buffer == NULL)
         return NULL;
-    buffer->store = new (std::nothrow) std::shared_ptr<BackingStore>(range.store);
-    if (buffer->store == nullptr) {
+    buffer_data(buffer)->store = new (std::nothrow) std::shared_ptr<BackingStore>(range.store);
+    if (buffer_data(buffer)->store == nullptr) {
         Py_DECREF((PyObject*)buffer);
         PyErr_NoMemory();
         return NULL;

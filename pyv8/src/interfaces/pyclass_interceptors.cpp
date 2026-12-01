@@ -32,7 +32,7 @@ static PyObject* properties_owner(const PropertyCallbackInfo<T>& info, Local<Nam
     Local<Object> holder = v8_compat::callback_holder(info);
     if (!holder->GetCreationContext().ToLocal(&owner)) return Py_None;
     auto* ctx = context_from_v8(owner);
-    if (ctx == nullptr || ctx->py_global == nullptr) return Py_None;
+    if (ctx == nullptr || ctx->data()->py_global == nullptr) return Py_None;
     Local<Object> global = owner->Global();
     if (global->HasRealNamedProperty(owner, name).FromMaybe(false)) return Py_None;
     Local<Value> proto = global->GetPrototype();
@@ -42,7 +42,7 @@ static PyObject* properties_owner(const PropertyCallbackInfo<T>& info, Local<Nam
             return Py_None;
         proto = object->GetPrototype();
     }
-    return ctx->py_global;
+    return ctx->data()->py_global;
 }
 
 Intercepted properties_named_getter(Local<Name> js_name, Info(Value)) {

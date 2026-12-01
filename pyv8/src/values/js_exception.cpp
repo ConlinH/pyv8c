@@ -17,9 +17,9 @@ using namespace v8;
 // The state is an attribute because the limited API gives a subclass of BaseException no
 // fields of its own, and this type has to be one.  Every getter reaches it the same way,
 // and every one of them says the same thing when it is not there.
-static JsExceptionState* state_of(PyObject* self)
+static JsExceptionState* state_of(const ExceptionStateRef& ref)
 {
-    JsExceptionState* state = js_exception_get_state(self);
+    JsExceptionState* state = ref.get();
     if (state == nullptr) {
         PyErr_Clear();
         PyErr_SetString(PyExc_RuntimeError, "JSException was not created from a V8 exception");
@@ -28,7 +28,8 @@ static JsExceptionState* state_of(PyObject* self)
 }
 
 static PyObject* js_exception_filename(PyObject* self, void*) {
-    JsExceptionState* state = state_of(self);
+    ExceptionStateRef ref(self);
+    JsExceptionState* state = state_of(ref);
     if (state == nullptr) return nullptr;
     ExecutionScope execution((context_c*)state->py_context, self);
     if (!execution) return nullptr;
@@ -44,7 +45,8 @@ static PyObject* js_exception_filename(PyObject* self, void*) {
 }
 
 static PyObject* js_exception_line(PyObject* self, void*) {
-    JsExceptionState* state = state_of(self);
+    ExceptionStateRef ref(self);
+    JsExceptionState* state = state_of(ref);
     if (state == nullptr) return nullptr;
     ExecutionScope execution((context_c*)state->py_context, self);
     if (!execution) return nullptr;
@@ -57,7 +59,8 @@ static PyObject* js_exception_line(PyObject* self, void*) {
 }
 
 static PyObject* js_exception_column(PyObject* self, void*) {
-    JsExceptionState* state = state_of(self);
+    ExceptionStateRef ref(self);
+    JsExceptionState* state = state_of(ref);
     if (state == nullptr) return nullptr;
     ExecutionScope execution((context_c*)state->py_context, self);
     if (!execution) return nullptr;
@@ -67,7 +70,8 @@ static PyObject* js_exception_column(PyObject* self, void*) {
 }
 
 static PyObject* js_exception_original(PyObject* self, void*) {
-    JsExceptionState* state = state_of(self);
+    ExceptionStateRef ref(self);
+    JsExceptionState* state = state_of(ref);
     if (!state) return nullptr;
     auto* owner = (context_c*)state->py_context;
     ExecutionScope execution(owner, self);
@@ -105,11 +109,16 @@ namespace
 constexpr const char* kExceptionStateAttribute = "_pyv8_exception_state";
 PyTypeObject* exception_state_type = nullptr;
 
-int clear_exception_state(JsExceptionState* state)
+JsExceptionState* state_data(PyObject* object) {
+    return static_cast<JsExceptionState*>(PyObject_GetTypeData(object, exception_state_type));
+}
+
+int clear_exception_state(PyObject* object)
 {
+    auto* state = state_data(object);
     std::optional<IsolateLockScope> lock;
     if (state->isolate_state) lock.emplace(state->isolate_state);
-    context_unregister_handle((context_c*)state->py_context, (PyObject*)state);
+    context_unregister_handle((context_c*)state->py_context, object);
     state->exception.Reset();
     state->message.Reset();
     state->isolate_state = nullptr;
@@ -118,32 +127,32 @@ int clear_exception_state(JsExceptionState* state)
     return 0;
 }
 
-int traverse_exception_state(JsExceptionState* state, visitproc visit, void* arg) {
+int traverse_exception_state(PyObject* object, visitproc visit, void* arg) {
+    auto* state = static_cast<JsExceptionState*>(type_data_during_gc(object, exception_state_type));
     Py_VISIT(state->py_context);
     Py_VISIT(state->py_isolate);
     return 0;
 }
-void release_exception_state(JsExceptionState* state) {
-    PyObject_GC_UnTrack(state);
-    clear_exception_state(state);
-    TP_FREE_ABI3(exception_state_type, state);
+void release_exception_state(PyObject* object) {
+    PyObject_GC_UnTrack(object);
+    clear_exception_state(object);
+    TP_FREE_ABI3(exception_state_type, object);
 }
 }
 
-JsExceptionState*
-js_exception_get_state(PyObject* exception)
+ExceptionStateRef::ExceptionStateRef(PyObject* exception)
+    : owner_(PyObject_GetAttrString(exception, kExceptionStateAttribute)) {}
+
+JsExceptionState* ExceptionStateRef::get() const
 {
-    PyObject* capsule = PyObject_GetAttrString(exception, kExceptionStateAttribute);
+    PyObject* capsule = owner_.get();
     if (capsule == nullptr)
         return nullptr;
     if (!PyObject_TypeCheck(capsule, exception_state_type)) {
-        Py_DECREF(capsule);
         PyErr_SetString(PyExc_TypeError, "invalid JavaScript exception state");
         return nullptr;
     }
-    JsExceptionState* state = (JsExceptionState*)capsule;
-    Py_DECREF((PyObject*)capsule);
-    return state;
+    return state_data(capsule);
 }
 
 int
@@ -153,7 +162,7 @@ js_exception_type_init()
         {Py_tp_dealloc, (void*)PythonBoundary<release_exception_state>::call},
         {Py_tp_clear, (void*)PythonBoundary<clear_exception_state>::call},
         {Py_tp_traverse, (void*)PythonBoundary<traverse_exception_state>::call}, {0, nullptr}};
-    PyType_Spec state_spec = {"pyv8c.pyv8.ExceptionState", sizeof(JsExceptionState), 0,
+    PyType_Spec state_spec = {"pyv8c.pyv8.ExceptionState", -static_cast<int>(sizeof(JsExceptionState)), 0,
                              Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC, state_slots};
     exception_state_type = (PyTypeObject*)PyType_FromSpec(&state_spec);
     if (!exception_state_type) return -1;
@@ -282,12 +291,13 @@ js_exception_new(Local<Value> exception, Local<Message> message)
     if (self == NULL)
         return NULL;
 
-    JsExceptionState* state = (JsExceptionState*)PyType_GenericAlloc(exception_state_type, 0);
-    if (state == nullptr) {
+    PyObject* capsule = PyType_GenericAlloc(exception_state_type, 0);
+    if (capsule == nullptr) {
         Py_DECREF((PyObject*)self);
         PyErr_NoMemory();
         return NULL;
     }
+    auto* state = state_data(capsule);
     state->isolate_state = isolate_state;
     state->exception.Set(isolate_state, isolate, exception);
     state->message.Set(isolate_state, isolate, message);
@@ -298,14 +308,13 @@ js_exception_new(Local<Value> exception, Local<Message> message)
             state->py_context = (PyObject*)context_from_v8(context);
             Py_INCREF(state->py_context);
             context_c* py_context = (context_c*)state->py_context;
-            context_register_handle(py_context, (PyObject*)state, (int (*)(PyObject*))clear_exception_state);
-            if (py_context->py_isolate != nullptr) {
-                state->py_isolate = py_context->py_isolate;
+            context_register_handle(py_context, capsule, clear_exception_state);
+            if (py_context->data()->py_isolate != nullptr) {
+                state->py_isolate = py_context->data()->py_isolate;
                 Py_INCREF(state->py_isolate);
             }
         }
     }
-    PyObject* capsule = (PyObject*)state;
     if (PyObject_SetAttrString(self, kExceptionStateAttribute, capsule) < 0) {
         Py_DECREF((PyObject*)capsule);
         Py_DECREF((PyObject*)self);

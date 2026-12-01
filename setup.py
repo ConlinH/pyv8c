@@ -1,8 +1,6 @@
 """Build the single pyv8c distribution from the browser and native sources."""
 from pathlib import Path
-import os
 import sys
-import sysconfig
 
 from setuptools import find_packages, setup
 from setuptools_rust import Binding, RustExtension
@@ -10,7 +8,7 @@ from setuptools_rust import Binding, RustExtension
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'pyv8'))
-from build_support import BuildV8, ListV8Versions, PyV8BuildExt, ext_modules
+from build_support import FREE_THREADED, TARGET_ABI3T, BuildV8, ListV8Versions, PyV8BuildExt, ext_modules
 
 setup(
     packages=find_packages(where='pyv8c', include=['pyv8c', 'pyv8c.*']),
@@ -22,12 +20,11 @@ setup(
     ext_modules=ext_modules,
     rust_extensions=[RustExtension(
         'pyv8c._native._native', path='pyv8c/native/Cargo.toml',
-        binding=Binding.PyO3, py_limited_api=True, args=['--locked'],
-        env={**os.environ,
-             'PYV8C_PYTHON_INCLUDE': sysconfig.get_path('include'),
-             'PYV8C_PYTHON_PLATINCLUDE': sysconfig.get_path('platinclude')},
+        binding=Binding.PyO3, py_limited_api=TARGET_ABI3T or not FREE_THREADED,
+        features=(['pyo3/abi3t-py315'] if TARGET_ABI3T else
+                  [] if FREE_THREADED else ['pyo3/abi3-py312']), args=['--locked'],
     )],
     cmdclass={'build_ext': PyV8BuildExt, 'build_v8': BuildV8,
               'list_v8_versions': ListV8Versions},
-    options={'bdist_wheel': {'py_limited_api': 'cp312'}},
+    options={} if FREE_THREADED or TARGET_ABI3T else {'bdist_wheel': {'py_limited_api': 'cp312'}},
 )

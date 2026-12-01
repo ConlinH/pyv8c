@@ -14,8 +14,8 @@ PyObject* context_set_code_generation_handler(context_c* self, PyObject* handler
     if (!execution) return nullptr;
     PyObject* replacement = handler == Py_None ? nullptr : handler;
     Py_XINCREF(replacement);
-    PyObject* previous = self->code_generation_handler;
-    self->code_generation_handler = replacement;
+    PyObject* previous = self->data()->code_generation_handler;
+    self->data()->code_generation_handler = replacement;
     execution.context()->AllowCodeGenerationFromStrings(replacement == nullptr);
     Py_XDECREF(previous);
     Py_RETURN_NONE;
@@ -28,7 +28,7 @@ v8::ModifyCodeGenerationFromStringsResult context_modify_code_generation(
     try {
         auto* owner = context_from_v8(context);
         if (!context_is_active(owner)) return answer;
-        if (owner->code_generation_handler == nullptr) {
+        if (owner->data()->code_generation_handler == nullptr) {
             if (source->IsObject() && source.As<v8::Object>()->IsCodeLike(v8::Isolate::GetCurrent())) {
                 v8::Local<v8::String> text;
                 if (!source->ToString(context).ToLocal(&text)) return answer;
@@ -37,7 +37,7 @@ v8::ModifyCodeGenerationFromStringsResult context_modify_code_generation(
             answer.codegen_allowed = true;
             return answer;
         }
-        PyObject* handler = owner->code_generation_handler;
+        PyObject* handler = owner->data()->code_generation_handler;
         Py_INCREF(handler);
         PyOwnedRef keep_handler(handler);
         PyOwnedRef input(py_from_js(source, context));

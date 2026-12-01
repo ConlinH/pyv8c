@@ -6,8 +6,8 @@
 #include "handle_resource.h"
 #include "v8_handle_slot.h"
 
-typedef struct {
-    PyObject_HEAD
+using py_class = PyObject;
+struct ClassData {
     IsolateState* isolate_state;
     PyObject *cls;
     PyObject *idl_spec;
@@ -29,17 +29,21 @@ typedef struct {
     V8HandleSlot<v8::FunctionTemplate> templ;
     // The iterator an interface with an iteration source hands out; empty otherwise.
     V8HandleSlot<v8::FunctionTemplate> iterator_templ;
-} py_class;
+};
+
+extern PyTypeObject* py_class_type;
+inline ClassData* class_data(const py_class* object) {
+    return static_cast<ClassData*>(PyObject_GetTypeData(const_cast<py_class*>(object), py_class_type));
+}
 
 // Only IDL interface instances need cross-realm wrapper identity. Namespaces,
 // error wrappers, and plain Python classes stay owned by the realm that built them.
 inline bool py_class_shares_wrapper(const py_class* self)
 {
-    return self->idl_spec != nullptr && !self->to_obj && !self->error_class;
+    return class_data(self)->idl_spec != nullptr && !class_data(self)->to_obj && !class_data(self)->error_class;
 }
 
 int py_class_type_init();
-extern PyTypeObject* py_class_type;
 
 PyObject* py_class_new(PyObject* cls, context_c *py_ctx, bool shared = false);
 // Release the persistent V8 handles a shared template holds, so the isolate can close

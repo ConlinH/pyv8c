@@ -27,7 +27,7 @@ enum { kPairReceiverField = 0, kPairKindField = 1, kPairSourceField = 2, kPairFi
 
 static bool pair_iterable(const py_class* self)
 {
-    return self->idl_spec != nullptr && ((IdlSpec*)self->idl_spec)->iteration_kind >= kIterationPair;
+    return class_data(self)->idl_spec != nullptr && (idl_data<IdlSpec>(class_data(self)->idl_spec))->iteration_kind >= kIterationPair;
 }
 
 static void pair_illegal_invocation(Isolate* isolate)
@@ -51,15 +51,15 @@ static Local<Object> create_iteration_source(py_class* self, Local<Object> recei
 {
     auto* isolate = v8_compat::context_isolate(context);
     if (receiver->InternalFieldCount() < 2 ||
-        receiver->GetInternalField(0) != self->isolate_state->v8_string(V8StringId::PythonObjectMagic)) {
+        receiver->GetInternalField(0) != class_data(self)->isolate_state->v8_string(V8StringId::PythonObjectMagic)) {
         pair_illegal_invocation(isolate); return {};
     }
     PyObject* instance = IsolateState::python_object(receiver);
     if (instance == nullptr) { js_throw_py(); return {}; }
-    const int matches = PyObject_IsInstance(instance, self->cls);
+    const int matches = PyObject_IsInstance(instance, class_data(self)->cls);
     if (matches < 0) { js_throw_py(); return {}; }
     if (!matches) { pair_illegal_invocation(isolate); return {}; }
-    PyObject* callback = ((IdlSpec*)self->idl_spec)->iteration_source;
+    PyObject* callback = (idl_data<IdlSpec>(class_data(self)->idl_spec))->iteration_source;
     Py_XINCREF(callback);
     PyOwnedRef factory(callback);
     if (factory.get() == nullptr) { js_throw_py(); return {}; }
@@ -75,7 +75,7 @@ static Local<Object> create_iteration_source(py_class* self, Local<Object> recei
     templ->SetInternalFieldCount(2);
     Local<Object> holder;
     if (!templ->NewInstance(context).ToLocal(&holder)) return {};
-    if (!self->isolate_state->track_python_object(holder, source.get(), context_from_v8(context))) {
+    if (!class_data(self)->isolate_state->track_python_object(holder, source.get(), context_from_v8(context))) {
         js_throw_py(); return {};
     }
     return holder;
@@ -91,13 +91,13 @@ static void pair_iterator_next(const FunctionCallbackInfo<Value>& info)
     Local<Context> owner_context;
     if (!iterator->GetCreationContext().ToLocal(&owner_context) ||
         !context_check_callback(owner_context)) return;
-    PyObject* cached = context_registry_get(context_from_v8(owner_context), self->cls_name, REGISTRY_TEMPLATE);
+    PyObject* cached = context_registry_get(context_from_v8(owner_context), class_data(self)->cls_name, REGISTRY_TEMPLATE);
     if (cached == nullptr || !PyObject_TypeCheck(cached, py_class_type)) {
         pair_illegal_invocation(isolate); return;
     }
     auto* owner = (py_class*)cached;
-    if (owner->cls != self->cls || owner->iterator_templ.IsEmpty() ||
-        !owner->iterator_templ.Get(isolate)->HasInstance(iterator) ||
+    if (class_data(owner)->cls != class_data(self)->cls || class_data(owner)->iterator_templ.IsEmpty() ||
+        !class_data(owner)->iterator_templ.Get(isolate)->HasInstance(iterator) ||
         iterator->InternalFieldCount() != kPairFieldCount) {
         pair_illegal_invocation(isolate); return;
     }
@@ -135,17 +135,17 @@ static bool select_iteration_realm(py_class*& self, Local<Object> receiver, Loca
 {
     auto* isolate = v8_compat::context_isolate(context);
     if (receiver->InternalFieldCount() < 2 ||
-        receiver->GetInternalField(0) != self->isolate_state->v8_string(V8StringId::PythonObjectMagic)) {
+        receiver->GetInternalField(0) != class_data(self)->isolate_state->v8_string(V8StringId::PythonObjectMagic)) {
         pair_illegal_invocation(isolate); return false;
     }
     if (!receiver->GetCreationContext().ToLocal(&context) || !context_check_callback(context)) return false;
     auto* owner = context_from_v8(context);
-    PyObject* cached = context_registry_get(owner, self->cls_name, REGISTRY_TEMPLATE);
+    PyObject* cached = context_registry_get(owner, class_data(self)->cls_name, REGISTRY_TEMPLATE);
     if (cached == nullptr || !PyObject_TypeCheck(cached, py_class_type)) {
         pair_illegal_invocation(isolate); return false;
     }
     auto* target = (py_class*)cached;
-    if (target->cls != self->cls || target->iterator_templ.IsEmpty()) {
+    if (class_data(target)->cls != class_data(self)->cls || class_data(target)->iterator_templ.IsEmpty()) {
         pair_illegal_invocation(isolate); return false;
     }
     self = target;
@@ -160,7 +160,7 @@ static void pair_view(const FunctionCallbackInfo<Value>& info, PairIteratorKind 
     if (self == nullptr) { js_throw_py(); return; }
     if (!select_iteration_realm(self, info.This(), context)) return;
     Context::Scope receiver_realm(context);
-    Local<FunctionTemplate> iterator_template = self->iterator_templ.Get(isolate);
+    Local<FunctionTemplate> iterator_template = class_data(self)->iterator_templ.Get(isolate);
     if (iterator_template.IsEmpty()) { pair_illegal_invocation(isolate); return; }
     Local<Function> constructor;
     Local<Object> iterator;
@@ -196,7 +196,7 @@ static void pair_for_each(const FunctionCallbackInfo<Value>& info)
     Context::Scope receiver_realm(context);
     Local<Function> constructor;
     Local<Object> iterator;
-    if (!self->iterator_templ.Get(isolate)->GetFunction(context).ToLocal(&constructor) ||
+    if (!class_data(self)->iterator_templ.Get(isolate)->GetFunction(context).ToLocal(&constructor) ||
         !constructor->NewInstance(context).ToLocal(&iterator)) return;
     auto source = create_iteration_source(self, info.This(), context);
     if (source.IsEmpty()) return;
@@ -205,7 +205,7 @@ static void pair_for_each(const FunctionCallbackInfo<Value>& info)
     iterator->SetInternalField(kPairKindField, Int32::New(isolate, kPairEntries));
     Local<Function> next;
     auto next_template = FunctionTemplate::New(isolate, CallbackBoundary<pair_iterator_next>::call,
-        info.Data(), Signature::New(isolate, self->iterator_templ.Get(isolate)), 0, ConstructorBehavior::kThrow);
+        info.Data(), Signature::New(isolate, class_data(self)->iterator_templ.Get(isolate)), 0, ConstructorBehavior::kThrow);
     if (!next_template->GetFunction(context).ToLocal(&next)) return;
     Local<Value> this_arg = info.Length() > 1 ? info[1] : Undefined(isolate).As<Value>();
     for (;;) {
@@ -239,8 +239,8 @@ static Local<Object> prototype_object_of(Isolate* isolate, Local<Context> contex
 bool install_sync_iterable(Isolate* isolate, py_class* self, Local<External> js_self,
                            Local<FunctionTemplate> interface_template, Local<Signature> signature)
 {
-    if (self->idl_spec == nullptr) return true;
-    const auto& config = *(IdlSpec*)self->idl_spec;
+    if (class_data(self)->idl_spec == nullptr) return true;
+    const auto& config = *idl_data<IdlSpec>(class_data(self)->idl_spec);
     if (config.iteration_kind == kIterationIndexed) {
         const int64_t flag = config.array_methods;
         auto prototype = interface_template->PrototypeTemplate();
@@ -254,7 +254,7 @@ bool install_sync_iterable(Isolate* isolate, py_class* self, Local<External> js_
     (void)signature;
     if (!pair_iterable(self))
         return true;
-    const char* class_name = PyUnicode_AsUTF8_abi3(self->cls_name);
+    const char* class_name = PyUnicode_AsUTF8_abi3(class_data(self)->cls_name);
     if (class_name == nullptr)
         return false;
     std::string iterator_name(class_name);
@@ -280,26 +280,26 @@ bool install_sync_iterable(Isolate* isolate, py_class* self, Local<External> js_
     next->SetClassName(V8String(isolate, "next"));
     iterator->PrototypeTemplate()->Set(V8String(isolate, "next"), next, v8::None);
     iterator->InstanceTemplate()->SetInternalFieldCount(kPairFieldCount);
-    self->iterator_templ.Set(self->isolate_state, isolate, iterator);
+    class_data(self)->iterator_templ.Set(class_data(self)->isolate_state, isolate, iterator);
     return true;
 }
 
 void install_sync_iterator_prototype(py_class* self, Local<Context> context)
 {
-    if (!pair_iterable(self) || self->iterator_templ.IsEmpty())
+    if (!pair_iterable(self) || class_data(self)->iterator_templ.IsEmpty())
         return;
     Isolate* isolate = v8_compat::context_isolate(context);
     Local<Object> iterator_prototype =
-        prototype_object_of(isolate, context, self->iterator_templ.Get(isolate));
+        prototype_object_of(isolate, context, class_data(self)->iterator_templ.Get(isolate));
     if (!iterator_prototype.IsEmpty())
         properties_delete_constructor(iterator_prototype, context);
-    Local<Object> prototype = prototype_object_of(isolate, context, self->templ.Get(isolate));
+    Local<Object> prototype = prototype_object_of(isolate, context, class_data(self)->templ.Get(isolate));
     if (prototype.IsEmpty())
         return;
 
     // On the prototype object, not its template: a member left to a placeholder
     // has one there by now, and these are what the page must reach instead.
-    Local<External> anchor = self->isolate_state->callback_data(
+    Local<External> anchor = class_data(self)->isolate_state->callback_data(
         context_from_v8(context), (PyObject*)self);
     if (anchor.IsEmpty())
         return;
@@ -309,7 +309,7 @@ void install_sync_iterator_prototype(py_class* self, Local<Context> context)
         {"entries", CallbackBoundary<pair_iterator_entries>::call},
     };
     Local<Function> default_method;
-    const auto& config = *(IdlSpec*)self->idl_spec;
+    const auto& config = *idl_data<IdlSpec>(class_data(self)->idl_spec);
     for (const auto& view : views)
     {
         const int bit = std::string(view.name) == "keys" ? 4 : (std::string(view.name) == "values" ? 8 : 2);

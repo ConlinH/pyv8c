@@ -15,8 +15,7 @@ Browser 通过组合持有内部 Runtime。Runtime 只负责执行器、线程�
 调度和后台资源回收；不持有浏览器配置，不创建 Profile，不对外导出。
 浏览器配置、绑定、Profile 集合由 Browser 拥有。Worker 保持独立线程。
 
-所有公开 Browser/Profile/Page 操作在启动 Browser 的线程执行；异步操作还
-必须在同一事件循环执行。禁止跨线程直接调用，也禁止在 JS 栈中挂起等待。
+Browser 工厂、`run_profile()` 的提交和 Browser 关闭在启动 Browser 的事件循环执行。默认 Profile 和直接创建的 Profile 归该循环所有。`run_profile()` 的并行作业则在分配到的循环上操作其 Profile 和 Page。活句柄只能在所属线程使用，异步调用需使用所属循环。详见[并行 Profile](profile-execution.md)。
 宿主资源加载回调是同步协议，只交换 Python 请求/响应数据；在线程池内
 执行时不能调用 Page API。需要自行访问网络时显式使用 transport 请求/响应协议。
 

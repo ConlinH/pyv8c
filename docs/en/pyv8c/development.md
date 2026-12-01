@@ -16,11 +16,15 @@ python312 -m pip install -e ".[dev,reference]"
 python312 -c "import pyv8c; from pyv8c import pyv8; print(pyv8.__file__, pyv8c.__file__)"
 ```
 
-Before building, you must configure the V8 build directory; see the native project documentation. When using Python 3.15, first build the ABI3 wheel with Python 3.12 as described below.
+Before building, you must configure the V8 build directory; see the native project documentation. Python 3.15 and 3.15t default to abi3t for both `_pyv8` and `_native`. Set `PYV8_TARGET_ABI3T=0` on 3.15t for an interpreter-specific build.
 
 Before making changes, record the repository's working-tree state and preserve existing modifications. Verify the actually loaded native binary, interpreter, IDL, environment profile, and Chrome; after modifying C++, you must rebuild the extension in use and must not run Python tests only against the old binary.
 
 For core rules, see [Architecture](architecture.md): fixes go into the layer that actually owns the behavior and state, and Web APIs do not depend directly on Page controllers; caches state the owning instance, invalidation, and release conditions explicitly, and do not establish process-global mutable page state.
+
+## Experimental free-threaded build
+
+On Windows, build a version-specific wheel in a CPython 3.14t environment using the usual V8 and Skia inputs. Text shaping uses the HarfBuzz library shipped with Skia. Each worker thread owns its event loop, browser, and page handles. Run `python -m pytest -q pyv8/tests/test_gil_entry.py` to check concurrent initialization and the default GIL state in a fresh interpreter.
 
 ## Building from Source
 
@@ -195,7 +199,7 @@ Queries and stylesheet matching share `matches_group`; selector matching does no
 
 Regex matching uses offsets into the original input. One standard-library attribute tokenizer emits one decoded record per start tag; consumed records are retired and the completed token buffer is cleared. Blocking scripts retain unconsumed records; `document.write` keeps its insertion point. Node insertion, removal, shadow-root and parser-created state have explicit defaults, while subclass and instance hooks remain dynamic. Adoption, resource discovery, events and invalidation are not skipped.
 
-The C++ DOM code in `pyv8c/native/dom` links with the Rust audio code in `pyv8c/native/src/audio` to produce `pyv8c._native`. The extension uses the CPython 3.12 stable ABI and has no V8 link dependency. Project code uses `from pyv8c._native import audio, dom`. The DOM component initializes EventTarget/Node base fields and the live child view, and dispatches ordinary HTML tokens in batches of at most 1,024 during ordinary body construction of active documents. Constructors remain the original Python classes and every insertion still invalidates tree caches; custom setters, descriptors, setter changes during initialization and live views retain their behavior, and each insertion checks the parent's currently bound insertion and adoption methods. Only fresh, same-document nodes without insertion hooks or shadow trees use direct insertion; other nodes use normal tree operations. Scripts, event attributes, resources, templates, raw text and foreign namespaces remain semantic parser steps. Tokens retire and parser positions advance before constructors, and each batch observes operation control so timeouts, stops and signals remain effective.
+The Rust DOM implementation in `pyv8c/native/src/dom` builds into `pyv8c._native` alongside audio, layout and Canvas, without linking V8. Project code uses `from pyv8c._native import audio, dom`. The DOM component initializes EventTarget/Node base fields and the live child view, and dispatches ordinary HTML tokens in batches of at most 1,024 during ordinary body construction of active documents. Constructors remain the original Python classes and every insertion still invalidates tree caches; custom setters, descriptors, setter changes during initialization and live views retain their behavior, and each insertion checks the parent's currently bound insertion and adoption methods. Only fresh, same-document nodes without insertion hooks or shadow trees use direct insertion; other nodes use normal tree operations. Scripts, event attributes, resources, templates, raw text and foreign namespaces remain semantic parser steps. Tokens retire and parser positions advance before constructors, and each batch observes operation control so timeouts, stops and signals remain effective.
 
 Python tokenization remains and the tree builder is not a complete HTML5 parser; DOMParser and fragment construction follow the same semantic steps.
 

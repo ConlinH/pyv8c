@@ -11,13 +11,10 @@ requires-python = ">=3.12"
 # The source project is MIT; the wheel also incorporates V8 and other code.
 # Declare a distribution-wide SPDX expression only after auditing every linked input.
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party_licenses/*.txt"]
-# ``uharfbuzz`` shapes text and ``uniseg`` finds where lines may break; both are hard
-# dependencies, because a page's geometry is only right if the text is measured for real.
 dependencies = [
     "loguru>=0.7",
     "curl_cffi>=0.7",
     "websockets>=17",
-    "uharfbuzz>=0.56",
     "uniseg>=0.9",
     "tldextract>=5.3,<6",
     "idna>=3.6,<4",

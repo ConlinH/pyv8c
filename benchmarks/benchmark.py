@@ -480,7 +480,7 @@ def measurement_identity(native_build_record=None):
 
     from tools.dom_source import dom_source_sha256
 
-    dom_source_hash = dom_source_sha256(REPO / 'pyv8c/native/dom')
+    dom_source_hash = dom_source_sha256(REPO / 'pyv8c/native/src/dom')
     if dom.SOURCE_SHA256 != dom_source_hash:
         raise RuntimeError('rebuild _native before benchmarking: DOM source and binary differ')
     binary = Path(pyv8._pyv8.__file__)

@@ -26,7 +26,7 @@ static PyType_Slot js_promise_slots[] = {
 
 static PyType_Spec js_promise_spec = {
     "pyv8c.pyv8.JSPromise",
-    sizeof(js_promise),
+    0,
     0,
     Py_TPFLAGS_DEFAULT,
     js_promise_slots };
@@ -141,7 +141,7 @@ js_promise_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
 PyObject * 
 js_promise_repr(js_promise* self)
 {
-    if (!js_object_require_active(&self->base)) return nullptr;
+    if (!js_object_require_active(self)) return nullptr;
     static PyObject* promise_repr = NULL;
     if (promise_repr == NULL)
     {
@@ -165,11 +165,15 @@ PyTypeObject *js_promise_resolver_type = NULL;
 namespace
 {
 
+ResolverData* resolver_data(PyObject* object) {
+    return static_cast<ResolverData*>(PyObject_GetTypeData(object, js_promise_resolver_type));
+}
+
 //: The error every method answers once the realm has closed.
 const char* kRealmGone = "the realm this PromiseResolver belongs to is closed";
 
 //: A resolver in a realm that can still run, or NULL with that error set.
-bool resolver_context(js_promise_resolver* self, context_c** out)
+bool resolver_context(ResolverData* self, context_c** out)
 {
     context_c* py_ctx = (context_c*)self->py_context;
     if (py_ctx == nullptr || !context_is_active(py_ctx)) {
@@ -197,14 +201,16 @@ Local<Value> settle_value(PyObject* value, Local<Context> context)
 
 }
 
-static int js_promise_resolver_traverse(js_promise_resolver* self, visitproc visit, void* arg) {
+static int js_promise_resolver_traverse(PyObject* object, visitproc visit, void* arg) {
+    auto* self = static_cast<ResolverData*>(type_data_during_gc(object, js_promise_resolver_type));
     Py_VISIT(self->py_context);
     Py_VISIT(self->py_isolate);
     return 0;
 }
 
-int js_promise_resolver_clear(js_promise_resolver* self) {
-    IsolateCleanupScope cleanup(self->isolate_state, (PyObject*)self, (int (*)(PyObject*))js_promise_resolver_clear);
+int js_promise_resolver_clear(PyObject* object) {
+    auto* self = resolver_data(object);
+    IsolateCleanupScope cleanup(self->isolate_state, object, js_promise_resolver_clear);
     if (!cleanup.ready()) return 0;
     self->registration.detach();
     self->resolver.Reset();
@@ -235,7 +241,7 @@ static PyType_Slot js_promise_resolver_slots[] = {
 
 static PyType_Spec js_promise_resolver_spec = {
     "pyv8c.pyv8.PromiseResolver",
-    sizeof(js_promise_resolver),
+    -static_cast<int>(sizeof(ResolverData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
     js_promise_resolver_slots };
@@ -267,7 +273,7 @@ js_promise_resolver_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
     //: Unlike ``JSPromise`` this one enters the realm itself, so any thread may call it.
     ExecutionScope execution((context_c*)py_ctx);
     if (!execution) return nullptr;
-    auto* isolate_state = ((context_c*)py_ctx)->isolate_state;
+    auto* isolate_state = ((context_c*)py_ctx)->data()->isolate_state;
     auto* isolate = execution.isolate();
     auto context = execution.context();
     JS_TRY
@@ -278,25 +284,27 @@ js_promise_resolver_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         PyErr_SetString(PyExc_RuntimeError, "failed to create a JavaScript Promise resolver");
         return NULL;
     }
-    js_promise_resolver *self = (js_promise_resolver *)PyType_GenericAlloc(type, 0);
-    PyErr_PROPAGATE(self);
+    PyObject* object = PyType_GenericAlloc(type, 0);
+    PyErr_PROPAGATE(object);
+    auto* self = resolver_data(object);
     self->isolate_state = isolate_state;
     Py_INCREF(py_ctx);
     self->py_context = py_ctx;
-    PyObject* py_isolate = ((context_c*)py_ctx)->py_isolate;
+    PyObject* py_isolate = ((context_c*)py_ctx)->data()->py_isolate;
     if (py_isolate != nullptr) {
         Py_INCREF(py_isolate);
         self->py_isolate = py_isolate;
     }
-    self->registration.attach((context_c*)py_ctx, (PyObject*)self,
-                              (int (*)(PyObject*))js_promise_resolver_clear);
+    self->registration.attach((context_c*)py_ctx, object,
+                              js_promise_resolver_clear);
     self->resolver.Set(isolate_state, isolate, resolver);
-    return (PyObject*)self;
+    return object;
 }
 
 PyObject *
-js_promise_resolver_promise(js_promise_resolver* self, PyObject* unused)
+js_promise_resolver_promise(PyObject* object, PyObject* unused)
 {
+    auto* self = resolver_data(object);
     context_c* py_ctx;
     if (!resolver_context(self, &py_ctx)) return NULL;
     ExecutionScope execution(py_ctx);
@@ -319,8 +327,9 @@ js_promise_resolver_promise(js_promise_resolver* self, PyObject* unused)
 }
 
 PyObject *
-js_promise_resolver_resolve(js_promise_resolver* self, PyObject* value)
+js_promise_resolver_resolve(PyObject* object, PyObject* value)
 {
+    auto* self = resolver_data(object);
     context_c* py_ctx;
     if (!resolver_context(self, &py_ctx)) return NULL;
     ExecutionScope execution(py_ctx);
@@ -346,8 +355,9 @@ js_promise_resolver_resolve(js_promise_resolver* self, PyObject* value)
 }
 
 PyObject *
-js_promise_resolver_reject(js_promise_resolver* self, PyObject* value)
+js_promise_resolver_reject(PyObject* object, PyObject* value)
 {
+    auto* self = resolver_data(object);
     context_c* py_ctx;
     if (!resolver_context(self, &py_ctx)) return NULL;
     ExecutionScope execution(py_ctx);
@@ -373,18 +383,18 @@ js_promise_resolver_reject(js_promise_resolver* self, PyObject* value)
 }
 
 PyObject *
-js_promise_resolver_repr(js_promise_resolver* self)
+js_promise_resolver_repr(PyObject* object)
 {
-    return PyUnicode_FromString(self->resolver.IsEmpty() ? "<PromiseResolver closed>"
+    return PyUnicode_FromString(resolver_data(object)->resolver.IsEmpty() ? "<PromiseResolver closed>"
                                                          : "<PromiseResolver>");
 }
 
 void
-js_promise_resolver_dealloc(js_promise_resolver *self)
+js_promise_resolver_dealloc(PyObject* object)
 {
-    PyObject_GC_UnTrack(self);
-    js_promise_resolver_clear(self);
-    if (Py_REFCNT((PyObject*)self) != 0) return;
-    TP_FREE_ABI3(js_promise_resolver_type, self);
+    PyObject_GC_UnTrack(object);
+    js_promise_resolver_clear(object);
+    if (Py_REFCNT(object) != 0) return;
+    TP_FREE_ABI3(js_promise_resolver_type, object);
 }
 

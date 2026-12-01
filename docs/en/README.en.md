@@ -75,7 +75,7 @@ finally:
 
 Both source development and the wheel use the `pyv8c.pyv8` entry point. See the [development guide](pyv8c/development.md) for source build instructions.
 
-CPython 3.12 or newer with the GIL enabled is required, and a matching `pyv8` native extension must be importable. Free-threaded CPython is not supported.
+Use CPython 3.12 or newer with matching native extensions. On Windows, a single pair of abi3t extensions (`_pyv8.pyd` and `_native.pyd`) has been verified with CPython 3.15 and 3.15t. See the [development guide](pyv8c/development.md) for build details and the [parallel Profile guide (Chinese)](../pyv8c/profile-execution.md) for `execution_threads` and benchmark results.
 
 The repository contains `pyv8/` (V8 binding sources) and `pyv8c/` (browser framework sources). Run the following from the repository root with CPython 3.12:
 

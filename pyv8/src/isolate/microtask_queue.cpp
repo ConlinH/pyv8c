@@ -28,12 +28,24 @@ struct MicrotaskStorage {
 
 PyTypeObject* microtask_queue_type = nullptr;
 
+struct QueueData {
+    PyObject* py_isolate;
+    IsolateState* state;
+    MicrotaskStorage* storage;
+    unsigned long owner_thread;
+    Py_ssize_t contexts;
+};
+
+static QueueData* queue_data(PyObject* object) {
+    return static_cast<QueueData*>(PyObject_GetTypeData(object, microtask_queue_type));
+}
+
 bool microtask_queue_check(PyObject* object) {
     if (!object || object == Py_None) return true;
     if (!PyObject_TypeCheck(object, microtask_queue_type)) {
         PyErr_SetString(PyExc_TypeError, "microtask_queue must be a MicrotaskQueue"); return false;
     }
-    auto* self = (microtask_queue_c*)object;
+    auto* self = queue_data(object);
     if (!self->storage) {
         PyErr_SetString(PyExc_RuntimeError, "microtask queue is closed"); return false;
     }
@@ -46,15 +58,23 @@ bool microtask_queue_check(PyObject* object) {
 v8::MicrotaskQueue* microtask_queue_get(PyObject* object, IsolateState* state) {
     if (!object || object == Py_None) return nullptr;
     if (!microtask_queue_check(object)) return nullptr;
-    auto* self = (microtask_queue_c*)object;
+    auto* self = queue_data(object);
     if (self->state != state) {
         PyErr_SetString(PyExc_ValueError, "microtask queue belongs to another isolate"); return nullptr;
     }
     return self->storage->get();
 }
 
+IsolateState* microtask_queue_owner(PyObject* object) {
+    return queue_data(object)->state;
+}
+
+void microtask_queue_attach(PyObject* object) {
+    ++queue_data(object)->contexts;
+}
+
 void microtask_queue_detach(PyObject* object) {
-    if (object) --((microtask_queue_c*)object)->contexts;
+    if (object) --queue_data(object)->contexts;
 }
 
 static PyObject* queue_new(PyTypeObject* type, PyObject* args, PyObject* kwargs) {
@@ -66,7 +86,7 @@ static PyObject* queue_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
     IN_ISOLATE(state);
     PyOwnedRef result(PyType_GenericAlloc(type, 0));
     if (!result.get()) return nullptr;
-    auto* self = (microtask_queue_c*)result.get();
+    auto* self = queue_data(result.get());
     self->storage = new MicrotaskStorage(isolate);
     self->py_isolate = PyV8_NewRef(owner);
     self->state = state;
@@ -75,7 +95,7 @@ static PyObject* queue_new(PyTypeObject* type, PyObject* args, PyObject* kwargs)
     return PyV8_NewRef(result.get());
 }
 
-static void release_storage(microtask_queue_c* self) {
+static void release_storage(QueueData* self) {
     // The strong Isolate owner prevents disposal until the counted root is gone.
     if (self->storage) {
         IN_ISOLATE(self->state);
@@ -87,9 +107,10 @@ static void release_storage(microtask_queue_c* self) {
     Py_CLEAR(self->py_isolate);
 }
 
-static PyObject* queue_close(microtask_queue_c* self, PyObject*) {
+static PyObject* queue_close(PyObject* object, PyObject*) {
+    auto* self = queue_data(object);
     if (!self->storage) Py_RETURN_NONE;
-    if (!microtask_queue_check((PyObject*)self)) return nullptr;
+    if (!microtask_queue_check(object)) return nullptr;
     if (self->contexts) {
         PyErr_SetString(PyExc_RuntimeError, "microtask queue still has associated contexts"); return nullptr;
     }
@@ -98,9 +119,9 @@ static PyObject* queue_close(microtask_queue_c* self, PyObject*) {
 }
 
 
-static void queue_dealloc(microtask_queue_c* self) {
-    release_storage(self);
-    TP_FREE_ABI3(microtask_queue_type, self);
+static void queue_dealloc(PyObject* object) {
+    release_storage(queue_data(object));
+    TP_FREE_ABI3(microtask_queue_type, object);
 }
 static PyMethodDef methods[] = {
     {"checkpoint", (PyCFunction)PythonBoundary<microtask_queue_checkpoint>::call, METH_VARARGS|METH_KEYWORDS, nullptr},
@@ -111,7 +132,7 @@ int microtask_queue_type_init() {
     PyType_Slot slots[] = {{Py_tp_new, (void*)PythonBoundary<queue_new>::call},
                           {Py_tp_dealloc, (void*)queue_dealloc},
                           {Py_tp_methods, methods}, {0, nullptr}};
-    PyType_Spec spec = {"pyv8c.pyv8.MicrotaskQueue", sizeof(microtask_queue_c), 0, Py_TPFLAGS_DEFAULT, slots};
+    PyType_Spec spec = {"pyv8c.pyv8.MicrotaskQueue", -static_cast<int>(sizeof(QueueData)), 0, Py_TPFLAGS_DEFAULT, slots};
     microtask_queue_type = (PyTypeObject*)PyType_FromSpec(&spec);
     return microtask_queue_type ? 0 : -1;
 }

@@ -74,8 +74,8 @@ report_uncaught(IsolateState* state, Local<Message> message, Local<Value> data)
     if (context.IsEmpty())
         return;
     auto* owner = context_from_v8(context);
-    if (!context_is_active(owner) || owner->uncaught_handler == nullptr) return;
-    PyObject* handler = owner->uncaught_handler;
+    if (!context_is_active(owner) || owner->data()->uncaught_handler == nullptr) return;
+    PyObject* handler = owner->data()->uncaught_handler;
     Py_INCREF((PyObject*)handler);
     PyOwnedRef keep_handler(handler);
 
@@ -142,8 +142,8 @@ report_rejection(IsolateState* state, PromiseRejectMessage message)
     Local<Context> context;
     if (!message.GetPromise()->GetCreationContext().ToLocal(&context)) return;
     auto* owner = context_from_v8(context);
-    if (!context_is_active(owner) || owner->rejection_handler == nullptr) return;
-    PyObject* handler = owner->rejection_handler;
+    if (!context_is_active(owner) || owner->data()->rejection_handler == nullptr) return;
+    PyObject* handler = owner->data()->rejection_handler;
     Py_INCREF((PyObject*)handler);
     PyOwnedRef keep_handler(handler);
 
@@ -208,7 +208,7 @@ require_callable(PyObject* callback, const char* name)
 bool
 error_hooks_install(context_c* context, PyObject* on_uncaught, PyObject* on_rejection)
 {
-    auto* state = context->isolate_state;
+    auto* state = context->data()->isolate_state;
     if (!require_callable(on_uncaught, "on_uncaught"))
         return false;
     if (!require_callable(on_rejection, "on_rejection"))
@@ -217,10 +217,10 @@ error_hooks_install(context_c* context, PyObject* on_uncaught, PyObject* on_reje
     PyObject* rejection = on_rejection == Py_None ? nullptr : on_rejection;
     Py_XINCREF((PyObject*)uncaught);
     Py_XINCREF((PyObject*)rejection);
-    Py_CLEAR(context->uncaught_handler);
-    Py_CLEAR(context->rejection_handler);
-    context->uncaught_handler = uncaught;
-    context->rejection_handler = rejection;
+    Py_CLEAR(context->data()->uncaught_handler);
+    Py_CLEAR(context->data()->rejection_handler);
+    context->data()->uncaught_handler = uncaught;
+    context->data()->rejection_handler = rejection;
     if (state->error_hooks_installed())
         return true;
     // A second AddMessageListener would report every exception twice, so the
@@ -353,7 +353,7 @@ on_dynamic_import_microtask(Local<Data> data)
     context_c* owner = context_from_v8(context);
     PyObject* handler = nullptr;
     if (owner != nullptr && context_is_active(owner))
-        handler = owner->dynamic_import_handler;
+        handler = owner->data()->dynamic_import_handler;
     if (handler == nullptr)
     {
         reject_text(context, resolver, caught, "Not supported");
@@ -440,7 +440,7 @@ host_import_module_dynamically(Local<Context> context, Local<Data> host_defined_
         GILAcquireScope gil;
         context_c* owner = context_from_v8(context);
         if (owner != nullptr && context_is_active(owner))
-            handler = owner->dynamic_import_handler;
+            handler = owner->data()->dynamic_import_handler;
     }
     MicrotaskQueue* queue = context->GetMicrotaskQueue();
     if (handler == nullptr || queue == nullptr)

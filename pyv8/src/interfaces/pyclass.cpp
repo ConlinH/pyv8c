@@ -34,7 +34,7 @@ static PyObject* non_instance_members(PyObject* configs, bool attributes) {
     if (result == nullptr) return nullptr;
     for (Py_ssize_t i = 0; i < PyTuple_Size(configs); ++i) {
         PyObject* item = PyTuple_GetItem(configs, i);
-        int64_t location = attributes ? ((AttributeSpec*)item)->location : ((MethodSpec*)item)->location;
+        int64_t location = attributes ? (idl_data<AttributeSpec>(item))->location : (idl_data<MethodSpec>(item))->location;
         if (location != (int64_t)bindings::FlagLocation::kInstance && PyList_Append(result, item) < 0) {
             Py_DECREF(result);
             return nullptr;
@@ -46,22 +46,23 @@ static PyObject* non_instance_members(PyObject* configs, bool attributes) {
 }
 
 static int class_traverse(py_class* self, visitproc visit, void* arg) {
-    Py_VISIT(self->cls);
-    Py_VISIT(self->idl_spec);
-    Py_VISIT(self->cls_name);
-    Py_VISIT(self->operation_callback_data);
-    Py_VISIT(self->constructor_adapter);
+    auto* data = static_cast<ClassData*>(type_data_during_gc(self, py_class_type));
+    Py_VISIT(data->cls);
+    Py_VISIT(data->idl_spec);
+    Py_VISIT(data->cls_name);
+    Py_VISIT(data->operation_callback_data);
+    Py_VISIT(data->constructor_adapter);
     return 0;
 }
 
 static int class_clear(py_class* self) {
-    self->templ.Reset();
-    self->iterator_templ.Reset();
-    Py_CLEAR(self->cls);
-    Py_CLEAR(self->idl_spec);
-    Py_CLEAR(self->cls_name);
-    Py_CLEAR(self->operation_callback_data);
-    Py_CLEAR(self->constructor_adapter);
+    class_data(self)->templ.Reset();
+    class_data(self)->iterator_templ.Reset();
+    Py_CLEAR(class_data(self)->cls);
+    Py_CLEAR(class_data(self)->idl_spec);
+    Py_CLEAR(class_data(self)->cls_name);
+    Py_CLEAR(class_data(self)->operation_callback_data);
+    Py_CLEAR(class_data(self)->constructor_adapter);
     return 0;
 }
 
@@ -74,7 +75,7 @@ static PyType_Slot py_class_slots[] = {
 
 static PyType_Spec py_class_spec = {
     "pyv8c.pyv8.Class",
-    sizeof(py_class),
+    -static_cast<int>(sizeof(ClassData)),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
     py_class_slots };
@@ -105,7 +106,7 @@ static PyObject *cached_template(context_c *py_ctx, PyObject *cls, PyObject *nam
     PyObject *templ = context_registry_get(py_ctx, name, REGISTRY_TEMPLATE);
     if (templ == nullptr)
         return nullptr;
-    if (((py_class *)templ)->cls != cls)
+    if (class_data(templ)->cls != cls)
     {
         PyErr_Format(PyExc_ValueError,
                      "JavaScript class name '%U' is already registered in this Context", name);
@@ -116,7 +117,7 @@ static PyObject *cached_template(context_c *py_ctx, PyObject *cls, PyObject *nam
 
 PyObject *py_class_to_template(PyObject *cls, context_c *py_ctx)
 {
-    if (py_ctx->registry == NULL)
+    if (py_ctx->data()->registry == NULL)
     {
         PyErr_SetString(PyExc_RuntimeError, "context interface registry is unavailable");
         return NULL;
@@ -159,12 +160,12 @@ PyObject *py_class_to_template(PyObject *cls, context_c *py_ctx)
     // The factory above records what this realm's spec is; a realm-independent one
     // keeps a single template for the isolate, as Blink's one-per-world does, so a
     // V8 signature made from it accepts a same-origin receiver from any realm.
-    const bool shared = py_ctx->isolate_state != nullptr
-        && py_ctx->isolate_state->shared_templates_enabled()
+    const bool shared = py_ctx->data()->isolate_state != nullptr
+        && py_ctx->data()->isolate_state->shared_templates_enabled()
         && context_registry_get(py_ctx, name, REGISTRY_SHARED) == Py_True;
     if (shared)
     {
-        PyObject *existing = py_ctx->isolate_state->shared_interface(cls);
+        PyObject *existing = py_ctx->data()->isolate_state->shared_interface(cls);
         if (existing != nullptr)
         {
             PyObject *owned = owned_template(existing);
@@ -185,7 +186,7 @@ PyObject *py_class_to_template(PyObject *cls, context_c *py_ctx)
         return nullptr;
     }
     if (shared)
-        py_ctx->isolate_state->remember_shared_interface(cls, templ);
+        py_ctx->data()->isolate_state->remember_shared_interface(cls, templ);
     if (context_registry_set(py_ctx, name, REGISTRY_TEMPLATE, templ) < 0)
     {
         Py_DECREF((PyObject*)templ);
@@ -202,8 +203,8 @@ void py_class_release_handles(PyObject* templ)
     if (templ == nullptr)
         return;
     auto* self = (py_class*)templ;
-    self->templ.Reset();
-    self->iterator_templ.Reset();
+    class_data(self)->templ.Reset();
+    class_data(self)->iterator_templ.Reset();
 }
 
 int add_to_template(PyObject* cls, context_c* py_ctx, PyObject* member_name, PyObject* member_value, Local<FunctionTemplate> templ, Local<Signature> sig, const char* world);
@@ -212,7 +213,7 @@ int add_to_template(PyObject* cls, context_c* py_ctx, PyObject* member_name, PyO
 PyObject *
 py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 {
-    IsolateState* isolate_state = py_ctx->isolate_state;
+    IsolateState* isolate_state = py_ctx->data()->isolate_state;
     if (isolate_state == nullptr || !isolate_state->require_active())
         return NULL;
     IN_ISOLATE(isolate_state);
@@ -225,61 +226,61 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
     py_class *self = (py_class *) PyType_GenericAlloc(py_class_type, 0);
     PyErr_PROPAGATE(self);
 
-    self->isolate_state = isolate_state;
-    self->cls = NULL;
-    self->idl_spec = NULL;
-    self->cls_name = NULL;
-    self->operation_callback_data = NULL;
-    self->constructor_adapter = NULL;
-    self->parent = NULL;
-    self->constructor_behavior = 0;
-    self->unconstructable = 0;
-    self->has_constructor = 0;
-    self->to_obj = 0;
-    self->error_class = 0;
-    self->iterator_prototype = 0;
-    self->shares_parent_prototype = 0;
-    self->templ.Reset();
+    class_data(self)->isolate_state = isolate_state;
+    class_data(self)->cls = NULL;
+    class_data(self)->idl_spec = NULL;
+    class_data(self)->cls_name = NULL;
+    class_data(self)->operation_callback_data = NULL;
+    class_data(self)->constructor_adapter = NULL;
+    class_data(self)->parent = NULL;
+    class_data(self)->constructor_behavior = 0;
+    class_data(self)->unconstructable = 0;
+    class_data(self)->has_constructor = 0;
+    class_data(self)->to_obj = 0;
+    class_data(self)->error_class = 0;
+    class_data(self)->iterator_prototype = 0;
+    class_data(self)->shares_parent_prototype = 0;
+    class_data(self)->templ.Reset();
 
-    self->operation_callback_data = PyList_New(0);
-    if (self->operation_callback_data == NULL) {
+    class_data(self)->operation_callback_data = PyList_New(0);
+    if (class_data(self)->operation_callback_data == NULL) {
         Py_DECREF((PyObject*)self);
         return NULL;
     }
 
     Py_INCREF((PyObject*)cls);
-    self->cls = cls;
-    self->cls_name = PyObject_GetAttrString(cls, "__name__");
-    if (self->cls_name == NULL) {
+    class_data(self)->cls = cls;
+    class_data(self)->cls_name = PyObject_GetAttrString(cls, "__name__");
+    if (class_data(self)->cls_name == NULL) {
         Py_DECREF((PyObject*)self);
         return NULL;
     }
 
-    PyObject* registered = context_registry_get(py_ctx, self->cls_name, REGISTRY_SPEC);
+    PyObject* registered = context_registry_get(py_ctx, class_data(self)->cls_name, REGISTRY_SPEC);
     if (registered != nullptr) Py_INCREF((PyObject*)registered);
     else if (!PyErr_Occurred()) registered = idl_spec_for(cls);
     if (registered != nullptr) {
-        self->idl_spec = idl_spec_resolve(registered, cls);
+        class_data(self)->idl_spec = idl_spec_resolve(registered, cls);
         Py_DECREF((PyObject*)registered);
     }
     if (PyErr_Occurred()) { Py_DECREF((PyObject*)self); return nullptr; }
     IdlSpec defaults;
-    const IdlSpec& config = self->idl_spec == nullptr ? defaults : *(IdlSpec*)self->idl_spec;
+    const IdlSpec& config = class_data(self)->idl_spec == nullptr ? defaults : *idl_data<IdlSpec>(class_data(self)->idl_spec);
     Local<External> js_self = shared
         ? isolate_state->shared_callback_data((PyObject*)self)
         : isolate_state->callback_data(py_ctx, (PyObject*)self);
     if (js_self.IsEmpty()) { Py_DECREF((PyObject*)self); return nullptr; }
     int templ_length = (int)config.length;
-    self->constructor_behavior = (int)config.constructor_behavior;
-    self->shares_parent_prototype = config.shares_parent_prototype != 0;
-    self->unconstructable = config.unconstructable;
-    self->constructor_adapter = config.constructor_adapter;
-    Py_XINCREF(self->constructor_adapter);
+    class_data(self)->constructor_behavior = (int)config.constructor_behavior;
+    class_data(self)->shares_parent_prototype = config.shares_parent_prototype != 0;
+    class_data(self)->unconstructable = config.unconstructable;
+    class_data(self)->constructor_adapter = config.constructor_adapter;
+    Py_XINCREF(class_data(self)->constructor_adapter);
 
     Local<FunctionTemplate> templ = FunctionTemplate::New(isolate, CallbackBoundary<py_class_construct_callback>::call, js_self,
             Local<Signature>(), templ_length, ConstructorBehavior::kAllow);
 
-    const char* world = PyUnicode_AsUTF8_abi3(self->cls_name);
+    const char* world = PyUnicode_AsUTF8_abi3(class_data(self)->cls_name);
     if (world == NULL) {
         Py_DECREF((PyObject*)self);
         return NULL;
@@ -297,7 +298,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 
     Local<Signature> sig = Signature::New(isolate, templ);
 
-    if (self->idl_spec == nullptr) {
+    if (class_data(self)->idl_spec == nullptr) {
         PyObject* class_dict = PyObject_GetAttrString(cls, "__dict__");
         PyObject* items = class_dict == nullptr ? nullptr : PyMapping_Items(class_dict);
         Py_XDECREF((PyObject*)class_dict);
@@ -306,7 +307,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
             PyObject* item = PyList_GetItem(items, index);
             if (PyUnicode_CompareWithASCIIString(PyTuple_GetItem(item, 0), "__call__") == 0) {
                 defaults.call = PyTuple_GetItem(item, 1);
-                if (PyList_Append(self->operation_callback_data, defaults.call) < 0) {
+                if (PyList_Append(class_data(self)->operation_callback_data, defaults.call) < 0) {
                     Py_DECREF((PyObject*)items);
                     Py_DECREF((PyObject*)self);
                     return nullptr;
@@ -323,14 +324,14 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 
     if (config.attributes != NULL)
     {
-        PyObject* members = config.global_this && py_ctx->ordered_global
+        PyObject* members = config.global_this && py_ctx->data()->ordered_global
             ? non_instance_members(config.attributes, true) : PyV8_NewRef(config.attributes);
         if (members == nullptr) { Py_DECREF((PyObject*)self); return nullptr; }
         if (!bindings::InstallAttributes(
                 isolate, world, templ, sig,
                 cls,
                 members,
-                self->operation_callback_data, py_ctx, shared)) {
+                class_data(self)->operation_callback_data, py_ctx, shared)) {
             Py_DECREF(members);
             Py_DECREF((PyObject*)self);
             return NULL;
@@ -340,14 +341,14 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         
     if (config.methods != NULL)
     {
-        PyObject* members = config.global_this && py_ctx->ordered_global
+        PyObject* members = config.global_this && py_ctx->data()->ordered_global
             ? non_instance_members(config.methods, false) : PyV8_NewRef(config.methods);
         if (members == nullptr) { Py_DECREF((PyObject*)self); return nullptr; }
         if (!bindings::InstallOperations(
                 isolate, world, templ, sig,
                 cls,
                 members,
-                self->operation_callback_data, py_ctx, shared)) {
+                class_data(self)->operation_callback_data, py_ctx, shared)) {
             Py_DECREF(members);
             Py_DECREF((PyObject*)self);
             return NULL;
@@ -377,7 +378,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         PyObject* data = args != nullptr && kwargs != nullptr ? PyObject_Call((PyObject*)method_spec_type, args, kwargs) : nullptr;
         Py_XDECREF((PyObject*)args);
         Py_XDECREF((PyObject*)kwargs);
-        if (data == nullptr || PyList_Append(self->operation_callback_data, data) < 0) {
+        if (data == nullptr || PyList_Append(class_data(self)->operation_callback_data, data) < 0) {
             Py_XDECREF((PyObject*)data);
             Py_DECREF((PyObject*)self);
             return nullptr;
@@ -415,10 +416,10 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 
     if (config.has_constructor != 0)
     {
-        self->has_constructor = (int)config.has_constructor;
+        class_data(self)->has_constructor = (int)config.has_constructor;
     }
 
-    if ((py_ctx->traceable|| config.name_get) && !config.named_properties_object)
+    if ((py_ctx->data()->traceable|| config.name_get) && !config.named_properties_object)
     {
         auto handler_flags = v8::PropertyHandlerFlags::kNone;
         if (config.named_properties_non_masking)
@@ -431,11 +432,11 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         }
         NamedPropertyHandlerConfiguration callbacks(
             CallbackBoundary<named_getter>::call,
-            (py_ctx->traceable|| config.name_get) ? CallbackBoundary<named_setter>::call : nullptr,
+            (py_ctx->data()->traceable|| config.name_get) ? CallbackBoundary<named_setter>::call : nullptr,
             // The query callback answers ``in`` and other existence probes, so a
             // traced context installs it to observe them.  Declining leaves the
             // engine's own lookup in charge, exactly like the getter above.
-            (py_ctx->traceable || config.name_query) ? CallbackBoundary<named_query>::call : nullptr,
+            (py_ctx->data()->traceable || config.name_query) ? CallbackBoundary<named_query>::call : nullptr,
             config.name_del ? CallbackBoundary<named_deleter>::call : nullptr,
             config.name_enum ? CallbackBoundary<named_enumerator>::call : nullptr,
             CallbackBoundary<named_definer>::call,
@@ -445,7 +446,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         templ->InstanceTemplate()->SetHandler(callbacks);
     }
 
-    if ((py_ctx->traceable|| config.index_get) && !config.named_properties_object)
+    if ((py_ctx->data()->traceable|| config.index_get) && !config.named_properties_object)
     {
         auto handler_flags = v8::PropertyHandlerFlags::kNone;
         if (config.undetectable) {
@@ -453,8 +454,8 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         }
         IndexedPropertyHandlerConfiguration callbacks(
             CallbackBoundary<indexed_getter>::call,
-            (py_ctx->traceable|| config.index_get) ? CallbackBoundary<indexed_setter>::call : nullptr,
-            (py_ctx->traceable || config.index_query) ? CallbackBoundary<indexed_query>::call : nullptr,
+            (py_ctx->data()->traceable|| config.index_get) ? CallbackBoundary<indexed_setter>::call : nullptr,
+            (py_ctx->data()->traceable || config.index_query) ? CallbackBoundary<indexed_query>::call : nullptr,
             config.index_del ? CallbackBoundary<indexed_deleter>::call : nullptr,
             config.index_enum ? CallbackBoundary<indexed_enumerator>::call : nullptr,
             CallbackBoundary<indexed_definer>::call,
@@ -528,7 +529,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
     const bool error_class =
         last_base == PyExc_Exception || last_base == PyExc_BaseException
         || error_family::family_name((PyTypeObject*)cls) != nullptr;
-    self->error_class = error_class ? 1 : 0;
+    class_data(self)->error_class = error_class ? 1 : 0;
 
     if (error_class) {
         Local<FunctionTemplate> intrinsic = FunctionTemplate::New(
@@ -543,8 +544,8 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
             Py_DECREF((PyObject*)self);
             return NULL;
         }
-        templ->Inherit(superclass_templ->templ.Get(isolate));
-        self->parent = (PyObject*)superclass_templ;
+        templ->Inherit(class_data(superclass_templ)->templ.Get(isolate));
+        class_data(self)->parent = (PyObject*)superclass_templ;
         Py_DECREF((PyObject*)superclass_templ);
     }
 
@@ -552,7 +553,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
     {
         // A namespace is a plain object in Chrome, not a constructor: Blink builds it from an
         // ObjectTemplate and tags the object itself (SetupIDLNamespaceTemplate).
-        self->to_obj = 1;
+        class_data(self)->to_obj = 1;
         templ->Set(Symbol::GetToStringTag(isolate), v8_tag, PropertyAttribute(v8::ReadOnly | v8::DontEnum));
     }
     else if (config.definition_kind == kWrapperTypeNoPrototype)
@@ -560,16 +561,16 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
         // A callback interface answers ``typeof X === 'function'`` with no ``prototype``: its
         // object is a function whose prototype V8 never makes, which is what Blink does for
         // ``callback interface`` in SetupIDLCallbackInterfaceTemplate.
-        self->to_obj = 0;
+        class_data(self)->to_obj = 0;
         templ->RemovePrototype();
         templ->SetClassName(v8_name);
     }
     else
     {
-        self->to_obj = 0;
+        class_data(self)->to_obj = 0;
         // A legacy factory's ``prototype`` is the interface's own object, so it must stay
         // writable until py_class_get_constructor points it there.
-        if (!self->shares_parent_prototype)
+        if (!class_data(self)->shares_parent_prototype)
             templ->ReadOnlyPrototype();
         templ->SetClassName(v8_name);
         templ->PrototypeTemplate()->Set(Symbol::GetToStringTag(isolate), v8_tag, PropertyAttribute(v8::ReadOnly | v8::DontEnum));
@@ -577,7 +578,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 
     templ->InstanceTemplate()->SetInternalFieldCount(OBJECT_INTERNAL_FIELDS);
 
-    self->templ.Set(isolate_state, isolate, templ);
+    class_data(self)->templ.Set(isolate_state, isolate, templ);
     return (PyObject *) self;
 }
                                                        
@@ -586,7 +587,7 @@ py_class_new(PyObject *cls, context_c * py_ctx, bool shared)
 int 
 add_to_template(PyObject *cls, context_c* py_ctx, PyObject *member_name, PyObject *member_value, Local<FunctionTemplate> templ, Local<Signature> sig, const char* world)
 {
-    Isolate* isolate = py_ctx->isolate_state->isolate();
+    Isolate* isolate = py_ctx->data()->isolate_state->isolate();
     HandleScope hs(isolate);
     Local<Context> no_ctx;
     // An AccessorSignature here would break property access on the global object.
@@ -713,7 +714,7 @@ py_class_namespace_object(Local<Context> context, py_class* self, Local<Function
             return Local<Value>();
         }
     }
-    const char* world = PyUnicode_AsUTF8_abi3(self->cls_name);
+    const char* world = PyUnicode_AsUTF8_abi3(class_data(self)->cls_name);
     if (world == NULL) {
         return Local<Value>();
     }
@@ -734,8 +735,8 @@ py_class_namespace_object(Local<Context> context, py_class* self, Local<Function
 // dependent members after the constructor. Preserve their original descriptors.
 static bool install_object_member_order(Local<Context> context, py_class* self,
                                         Local<Function> function) {
-    if (self->idl_spec == nullptr) return true;
-    PyObject* members = ((IdlSpec*)self->idl_spec)->prototype_late_members;
+    if (class_data(self)->idl_spec == nullptr) return true;
+    PyObject* members = (idl_data<IdlSpec>(class_data(self)->idl_spec))->prototype_late_members;
     if (members == nullptr || PyTuple_Size(members) == 0) return true;
     Isolate* isolate = v8_compat::context_isolate(context);
     Local<Value> prototype_value;
@@ -800,7 +801,7 @@ Local<Value>
 py_class_get_constructor(Local<Context> context, py_class* self, py_class* parent)
 {
     Isolate* isolate = v8_compat::context_isolate(context);
-    if (self->isolate_state == nullptr || self->isolate_state->isolate() != isolate) {
+    if (class_data(self)->isolate_state == nullptr || class_data(self)->isolate_state->isolate() != isolate) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value belongs to another isolate; use pyv8.transfer() to copy it");
         return Local<Value>();
     }
@@ -808,12 +809,12 @@ py_class_get_constructor(Local<Context> context, py_class* self, py_class* paren
     delete_constructor(self, context);
     Local<Function> js_parent;
     if (parent != NULL) {
-        bool skip_inherit = parent->idl_spec != nullptr && ((IdlSpec*)parent->idl_spec)->skip_inherit;
+        bool skip_inherit = class_data(parent)->idl_spec != nullptr && (idl_data<IdlSpec>(class_data(parent)->idl_spec))->skip_inherit;
         if (skip_inherit)
-            parent = (py_class *)parent->parent;
+            parent = (py_class *)class_data(parent)->parent;
 
         if (parent != NULL) {
-            Local<Value> parent_value = py_class_get_constructor(context, parent, (py_class*)parent->parent);
+            Local<Value> parent_value = py_class_get_constructor(context, parent, (py_class*)class_data(parent)->parent);
             if (parent_value.IsEmpty()) {
                 return Local<Value>();
             }
@@ -824,11 +825,12 @@ py_class_get_constructor(Local<Context> context, py_class* self, py_class* paren
         }
     }
     Local<Function> function;
-    if (!without_gil([&] { return self->templ.Get(isolate)->GetFunction(context).ToLocal(&function); })) {
+    auto function_template = class_data(self)->templ.Get(isolate);
+    if (!without_gil([&] { return function_template->GetFunction(context).ToLocal(&function); })) {
         PyErr_SetString(PyExc_RuntimeError, "failed to instantiate JavaScript class template");
         return Local<Value>();
     }
-    if (self->to_obj) {
+    if (class_data(self)->to_obj) {
         return py_class_namespace_object(context, self, function);
     }
     if (!install_object_member_order(context, self, function)) {
@@ -838,7 +840,7 @@ py_class_get_constructor(Local<Context> context, py_class* self, py_class* paren
     // A legacy factory shares its interface's prototype object: Option.prototype IS
     // HTMLOptionElement.prototype, the way Blink installs ``Option``/``Image``/``Audio``
     // (CreateLegacyFactoryFunctionFunction in generated_code_helper.cc).
-    if (self->shares_parent_prototype && !js_parent.IsEmpty()) {
+    if (class_data(self)->shares_parent_prototype && !js_parent.IsEmpty()) {
         Local<Value> parent_prototype;
         if (!js_parent->Get(context, V8String(isolate, "prototype")).ToLocal(&parent_prototype) ||
             !parent_prototype->IsObject()) {
@@ -861,7 +863,7 @@ py_class_get_constructor(Local<Context> context, py_class* self, py_class* paren
             return Local<Value>();
         }
     }
-    Local<Value> class_name = js_from_py(self->cls_name, context);
+    Local<Value> class_name = js_from_py(class_data(self)->cls_name, context);
     if (PyErr_Occurred()) {
         return Local<Value>();
     }
@@ -892,7 +894,7 @@ Local<Object>
 py_class_create_js_object(py_class *self, PyObject *py_object, Local<Context> context)
 {
     Isolate* isolate = v8_compat::context_isolate(context);
-    if (self->isolate_state == nullptr || self->isolate_state->isolate() != isolate) {
+    if (class_data(self)->isolate_state == nullptr || class_data(self)->isolate_state->isolate() != isolate) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value belongs to another isolate; use pyv8.transfer() to copy it");
         return Local<Object>();
     }
@@ -900,21 +902,22 @@ py_class_create_js_object(py_class *self, PyObject *py_object, Local<Context> co
     context_c* owner_context = context_from_v8(context);
     Local<Object> object = owner_context == nullptr
         ? Local<Object>()
-        : self->isolate_state->cached_js_object(owner_context, py_object);
+        : class_data(self)->isolate_state->cached_js_object(owner_context, py_object);
     if (!object.IsEmpty()) {
         return hs.Escape(object);
     }
+    auto function_template = class_data(self)->templ.Get(isolate);
     if (!without_gil([&] {
-            return self->templ.Get(isolate)->InstanceTemplate()->NewInstance(context).ToLocal(&object);
+            return function_template->InstanceTemplate()->NewInstance(context).ToLocal(&object);
         })) {
         PyErr_SetString(PyExc_RuntimeError, "failed to instantiate JavaScript object template");
         return Local<Object>();
     }
     delete_constructor(self, context);
-    if (self->idl_spec != nullptr && ((IdlSpec*)self->idl_spec)->prototype_late_members != nullptr &&
-        PyTuple_Size(((IdlSpec*)self->idl_spec)->prototype_late_members) > 0) {
+    if (class_data(self)->idl_spec != nullptr && (idl_data<IdlSpec>(class_data(self)->idl_spec))->prototype_late_members != nullptr &&
+        PyTuple_Size((idl_data<IdlSpec>(class_data(self)->idl_spec))->prototype_late_members) > 0) {
         Local<Function> function;
-        if (!without_gil([&] { return self->templ.Get(isolate)->GetFunction(context).ToLocal(&function); }) ||
+        if (!without_gil([&] { return function_template->GetFunction(context).ToLocal(&function); }) ||
             !install_object_member_order(context, self, function)) {
             if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "failed to order instance prototype members");
             return Local<Object>();
@@ -924,7 +927,7 @@ py_class_create_js_object(py_class *self, PyObject *py_object, Local<Context> co
                                  py_class_shares_wrapper(self))) {
         return Local<Object>();
     }
-    if (self->error_class) {
+    if (class_data(self)->error_class) {
         // An error the host makes for a realm carries a stack; a page's own ``new X()``
         // does not, which is what Chromium leaves on ``new DOMException()``.  An error
         // rebuilt from the wire asks for none, as the reader Chromium uses builds one.
@@ -939,9 +942,9 @@ void
 delete_constructor(py_class* self, Local<Context> context)
 {
     Isolate* isolate = v8_compat::context_isolate(context);
-    if (!self->has_constructor) {
-        self->has_constructor = 1;
-        v8::Local<v8::FunctionTemplate> interface_template = self->templ.Get(isolate);
+    if (!class_data(self)->has_constructor) {
+        class_data(self)->has_constructor = 1;
+        v8::Local<v8::FunctionTemplate> interface_template = class_data(self)->templ.Get(isolate);
         v8::Local<v8::Function> function;
         if (without_gil([&] { return interface_template->GetFunction(context).ToLocal(&function); })) {
             v8::Local<v8::Value> prototype_value;
@@ -954,12 +957,12 @@ delete_constructor(py_class* self, Local<Context> context)
 
     // An iteration source needs the prototype object, which the constructor guard
     // above does not always reach; finished before a page can look at either.
-    if (self->iterator_prototype == 0) {
-        self->iterator_prototype = 1;
+    if (class_data(self)->iterator_prototype == 0) {
+        class_data(self)->iterator_prototype = 1;
         install_sync_iterator_prototype(self, context);
     }
 
-    if (self->parent != NULL) {
-        delete_constructor((py_class*)self->parent, context);
+    if (class_data(self)->parent != NULL) {
+        delete_constructor((py_class*)class_data(self)->parent, context);
     }
 }

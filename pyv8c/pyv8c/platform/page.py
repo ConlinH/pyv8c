@@ -131,7 +131,7 @@ class Page:
 
     def __init__(self, profile, url="about:blank", *, trace=None, trace_scripts=None,
                  environment=None, parent=None, origin=None):
-        self._runtime = profile.browser._runtime
+        self._runtime = profile._runtime
         self._runtime.check_owner()
         self.profile = profile
         self.parent_page = parent

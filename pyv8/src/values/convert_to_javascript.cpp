@@ -408,7 +408,7 @@ js_from_py_impl(PyObject *value,
             PyErr_SetString(PyExc_RuntimeError, "V8 context is closed");
             return Local<Value>();
         }
-        py_function *templ = (py_function *)py_function_to_template(value, owner);
+        PyObject *templ = py_function_to_template(value, owner);
         if (templ == NULL)
         {
             return Local<Value>();
@@ -439,7 +439,7 @@ js_from_py_impl(PyObject *value,
         // A namespace comes back as an object and a callback interface as a function with no
         // prototype: py_class_get_constructor is what knows which, and it does it in place.
         Local<Value> interface_object =
-            py_class_get_constructor(context, templ, (py_class *)templ->parent);
+            py_class_get_constructor(context, templ, (py_class *)class_data(templ)->parent);
         if (interface_object.IsEmpty())
         {
             return Local<Value>();
@@ -448,8 +448,8 @@ js_from_py_impl(PyObject *value,
     }
     if (PyObject_TypeCheck(value, js_object_type))
     {
-        js_object *py_value = (js_object *)value;
-        if (!js_object_require_active(py_value)) return Local<Value>();
+        auto* py_value = object_data(value);
+        if (!js_object_require_active(value)) return Local<Value>();
         if (py_value->isolate_state == nullptr || py_value->isolate_state->isolate() != isolate)
         {
             PyErr_SetString(PyExc_RuntimeError, "JavaScript value belongs to another isolate; use pyv8.transfer() to copy it");
@@ -461,7 +461,7 @@ js_from_py_impl(PyObject *value,
 
     if (PyObject_TypeCheck(value, js_value_type))
     {
-        js_value* py_value = (js_value*)value;
+        auto* py_value = value_data(value);
         if (py_value->value.IsEmpty()) {
             PyErr_SetString(PyExc_RuntimeError, "V8 value context is closed");
             return Local<Value>();
@@ -482,7 +482,7 @@ js_from_py_impl(PyObject *value,
         PyErr_SetString(PyExc_RuntimeError, "Python objects require a V8 context");
         return Local<Value>();
     }
-    if (ctx_c->py_global != NULL && Py_TYPE((PyObject*)value) == Py_TYPE(ctx_c->py_global))
+    if (ctx_c->data()->py_global != NULL && Py_TYPE((PyObject*)value) == Py_TYPE(ctx_c->data()->py_global))
     {
         PyObject *ctx = PyObject_GetAttrString(value, "_ctx");
         if (ctx == NULL)
@@ -493,13 +493,13 @@ js_from_py_impl(PyObject *value,
         }
 
         context_c* source_context = (context_c*)ctx;
-        if (source_context->isolate_state == nullptr || source_context->isolate_state->isolate() != isolate)
+        if (source_context->data()->isolate_state == nullptr || source_context->data()->isolate_state->isolate() != isolate)
         {
             Py_DECREF((PyObject*)ctx);
             PyErr_SetString(PyExc_RuntimeError, "JavaScript value belongs to another isolate; use pyv8.transfer() to copy it");
             return Local<Value>();
         }
-        auto js_content = source_context->js_context.Get(isolate);
+        auto js_content = source_context->data()->js_context.Get(isolate);
         Py_DECREF((PyObject*)ctx);
         return js_content->Global();
     }

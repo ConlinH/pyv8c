@@ -48,7 +48,7 @@ asyncio.run(main())
 查询和即时状态读取保持同步。`run_until_idle` 只等待可运行任务排空，不代表远期
 计时器、网络或业务完成。Page 不暴露 Runtime 对象。
 
-Page 和 iframe 的 V8 isolate 固定在应用线程，Worker 使用独立线程。
+Page 和 iframe 的 V8 Isolate 固定在所属 Profile 的线程。直接创建的 Profile 使用应用线程，并行 `run_profile()` 作业使用分配到的线程。Worker 使用独立线程。详见[并行 Profile](profile-execution.md)。
 跨线程直接操作 Page 会报错；内部 I/O、Worker 和 Inspector 使用队列交付结果。
 每个同步 Browser 只驱动自己的循环；多个异步 Browser 可在同一 asyncio 循环中并发，
 生命周期相互独立。JS 活句柄仅在所属线程和文档内有效。同步 Python 回调和持续计算会占住该线程；通过 await 交还调度权。

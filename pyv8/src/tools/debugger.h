@@ -2,12 +2,6 @@
 #define DEBUGGER_H
 #include <Python.h>
 #include "context.h"
-struct DebuggerState;
-typedef struct _debugger {
-    PyObject_HEAD
-    context_c* context;
-    DebuggerState* state;
-} debugger_c;
 extern PyTypeObject* debugger_type;
 int debugger_type_init();
 PyObject* context_enable_console(context_c*, PyObject*);

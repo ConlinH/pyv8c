@@ -19,6 +19,13 @@ from setuptools import Command, Extension, setup
 from setuptools.command.build_ext import build_ext
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+FREE_THREADED = bool(sysconfig.get_config_var('Py_GIL_DISABLED'))
+_abi_override = os.environ.get('PYV8_TARGET_ABI3T')
+if _abi_override not in (None, '0', '1'):
+    raise ValueError('PYV8_TARGET_ABI3T must be 0 or 1')
+TARGET_ABI3T = sys.version_info >= (3, 15) if _abi_override is None else _abi_override == '1'
+if TARGET_ABI3T and sys.version_info < (3, 15):
+    raise RuntimeError('Building abi3t requires Python 3.15 or newer headers')
 ABI3_MINIMUM_PYTHON = (3, 12)
 ABI3_BUILD_OVERRIDE = 'PYV8_ALLOW_NEWER_ABI3_BUILD'
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -111,6 +118,11 @@ def _snapshot_link_inputs(output_dir):
 
 class PyV8BuildExt(build_ext):
     """Build the extension against a selected local or managed V8 version."""
+
+    def get_export_symbols(self, ext):
+        if TARGET_ABI3T and ext.name == 'pyv8c.pyv8._pyv8':
+            return ['PyModExport__pyv8']
+        return super().get_export_symbols(ext)
 
     user_options = build_ext.user_options + [
         ('v8-version=', None, 'V8 Git tag to use'),
@@ -243,6 +255,7 @@ class PyV8BuildExt(build_ext):
             'v8_library_sha256': file_sha256(config.library_file),
             'snapshot_ninja_sha256': file_sha256(ninja) if ninja.is_file() else None,
             'link_inputs_sha256': {str(path): file_sha256(path) for path in link_inputs},
+            'target_abi3t': TARGET_ABI3T,
             'python_abi': sysconfig.get_config_var('SOABI'),
             'compile_args': extra_compile_args,
             'link_args': extra_link_args,
@@ -333,7 +346,7 @@ class PyV8BuildExt(build_ext):
 
     def run(self):
         build_python = sys.version_info[:2]
-        if (build_python != ABI3_MINIMUM_PYTHON and
+        if (not TARGET_ABI3T and not FREE_THREADED and build_python != ABI3_MINIMUM_PYTHON and
                 os.environ.get(ABI3_BUILD_OVERRIDE) != '1'):
             required = '.'.join(map(str, ABI3_MINIMUM_PYTHON))
             actual = '.'.join(map(str, build_python))
@@ -341,11 +354,6 @@ class PyV8BuildExt(build_ext):
                 f'pyv8 abi3 wheels must be built with Python {required} '
                 f'headers (current build interpreter is {actual}); '
                 f'set {ABI3_BUILD_OVERRIDE}=1 only for local non-release builds'
-            )
-        if sysconfig.get_config_var('Py_GIL_DISABLED'):
-            raise RuntimeError(
-                'pyv8 does not support free-threaded CPython builds; '
-                'use a GIL-enabled CPython interpreter'
             )
         try:
             config = self._configuration()
@@ -521,8 +529,10 @@ ext_modules = [
         libraries=libraries,
         extra_compile_args=extra_compile_args,
         extra_link_args=extra_link_args,
-        define_macros=[('Py_LIMITED_API', '0x030C0000')],
-        py_limited_api=True,
+        define_macros=([('Py_TARGET_ABI3T', '0x030F0000')] if TARGET_ABI3T else
+                       [('Py_GIL_DISABLED', '1')] if FREE_THREADED else
+                       [('Py_LIMITED_API', '0x030C0000')]),
+        py_limited_api=TARGET_ABI3T or not FREE_THREADED,
         language='c++'
     )
 ]

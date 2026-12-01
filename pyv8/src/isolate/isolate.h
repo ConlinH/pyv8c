@@ -5,12 +5,6 @@
 
 #include "runtime.h"
 
-typedef struct
-{
-    PyObject_HEAD
-    IsolateState* state;
-} isolate_c;
-
 extern PyTypeObject* isolate_type;
 
 int isolate_type_init();

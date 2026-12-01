@@ -22,9 +22,9 @@ using namespace v8;
 PyObject *
 context_registry_get(context_c *self, PyObject *name, int slot)
 {
-    if (self->registry == NULL || !PyUnicode_Check(name))
+    if (self->data()->registry == NULL || !PyUnicode_Check(name))
         return NULL;
-    PyObject* entry = PyDict_GetItemWithError(self->registry, name);
+    PyObject* entry = PyDict_GetItemWithError(self->data()->registry, name);
     if (entry == NULL)
         return NULL;
     return PyList_GetItem(entry, slot);
@@ -33,7 +33,7 @@ context_registry_get(context_c *self, PyObject *name, int slot)
 int
 context_registry_set(context_c *self, PyObject *name, int slot, PyObject *value)
 {
-    if (self->registry == NULL) {
+    if (self->data()->registry == NULL) {
         PyErr_SetString(PyExc_RuntimeError, "V8 context is no longer active");
         return -1;
     }
@@ -41,7 +41,7 @@ context_registry_set(context_c *self, PyObject *name, int slot, PyObject *value)
         PyErr_SetString(PyExc_TypeError, "an interface name must be a string");
         return -1;
     }
-    PyObject* entry = PyDict_GetItemWithError(self->registry, name);
+    PyObject* entry = PyDict_GetItemWithError(self->data()->registry, name);
     bool created = false;
     if (entry == NULL)
     {
@@ -51,7 +51,7 @@ context_registry_set(context_c *self, PyObject *name, int slot, PyObject *value)
         if (entry == NULL)
             return -1;
         created = true;
-        if (PyDict_SetItem(self->registry, name, entry) < 0) {
+        if (PyDict_SetItem(self->data()->registry, name, entry) < 0) {
             Py_DECREF((PyObject*)entry);
             return -1;
         }
@@ -77,9 +77,9 @@ name_state(context_c *self, PyObject *name, long value)
 bool
 context_registry_askable(context_c *self, PyObject *name)
 {
-    if (self->lazy_factory == NULL || self->registry == NULL || !PyUnicode_Check(name))
+    if (self->data()->lazy_factory == NULL || self->data()->registry == NULL || !PyUnicode_Check(name))
         return false;
-    PyObject* entry = PyDict_GetItemWithError(self->registry, name);
+    PyObject* entry = PyDict_GetItemWithError(self->data()->registry, name);
     if (entry == NULL)
         return !PyErr_Occurred();
     PyObject* state = PyList_GetItem(entry, REGISTRY_STATE);
@@ -131,7 +131,7 @@ context_ask_factory(context_c *self, PyObject *name)
 {
     if (name_state(self, name, REGISTRY_RESOLVING) < 0)
         return NULL;
-    PyObject* answer = PyObject_CallFunctionObjArgs(self->lazy_factory, name, NULL);
+    PyObject* answer = PyObject_CallFunctionObjArgs(self->data()->lazy_factory, name, NULL);
     if (answer == NULL) {
         name_state(self, name, REGISTRY_IDLE);
         return NULL;
@@ -211,7 +211,7 @@ context_expose(context_c *self, PyObject *args, PyObject *kwargs)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Object> global = context->Global();
 
     args = PySequence_Fast(args, "sequence required");
@@ -311,7 +311,7 @@ context_define_global(context_c *self, PyObject *args, PyObject *kwargs)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Object> global = context->Global();
     Local<Value> js_name = js_from_py(name, context);
     Local<Value> js_value = js_from_py(value, context);
@@ -332,7 +332,7 @@ context_install(context_c *self, PyObject *names)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Object> global = context->Global();
 
     PyObject* sequence = PySequence_Fast(names, "install requires a sequence of interface names");
@@ -378,8 +378,8 @@ static PyObject* ordered_global_member(IdlSpec* spec, bool attribute, PyObject* 
     if (group == nullptr) return nullptr;
     for (Py_ssize_t j = 0; j < PyTuple_Size(group); ++j) {
         PyObject* item = PyTuple_GetItem(group, j);
-        PyObject* member_name = attribute ? ((AttributeSpec*)item)->name : ((MethodSpec*)item)->name;
-        int64_t location = attribute ? ((AttributeSpec*)item)->location : ((MethodSpec*)item)->location;
+        PyObject* member_name = attribute ? (idl_data<AttributeSpec>(item))->name : (idl_data<MethodSpec>(item))->name;
+        int64_t location = attribute ? (idl_data<AttributeSpec>(item))->location : (idl_data<MethodSpec>(item))->location;
         if (location == (int64_t)bindings::FlagLocation::kInstance &&
             PyUnicode_Compare(member_name, name) == 0)
             return item;
@@ -392,12 +392,12 @@ static PyObject* ordered_global_member(IdlSpec* spec, bool attribute, PyObject* 
 PyObject *
 context_install_ordered(context_c *self, PyObject *items)
 {
-    if (!self->ordered_global) {
+    if (!self->data()->ordered_global) {
         PyErr_SetString(PyExc_RuntimeError, "install_ordered requires ordered_global=True");
         return nullptr;
     }
-    py_class* klass = self->global_template == nullptr ? nullptr : (py_class*)self->global_template;
-    if (klass == nullptr || klass->idl_spec == nullptr) {
+    py_class* klass = self->data()->global_template == nullptr ? nullptr : (py_class*)self->data()->global_template;
+    if (klass == nullptr || class_data(klass)->idl_spec == nullptr) {
         PyErr_SetString(PyExc_RuntimeError, "ordered global requires an IDL global template");
         return nullptr;
     }
@@ -405,10 +405,10 @@ context_install_ordered(context_c *self, PyObject *items)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Object> global = v8_compat::global_template_object(context);
-    IdlSpec* spec = (IdlSpec*)klass->idl_spec;
-    const char* world = klass->cls_name == nullptr ? "" : PyUnicode_AsUTF8_abi3(klass->cls_name);
+    IdlSpec* spec = idl_data<IdlSpec>(class_data(klass)->idl_spec);
+    const char* world = class_data(klass)->cls_name == nullptr ? "" : PyUnicode_AsUTF8_abi3(class_data(klass)->cls_name);
     if (world == nullptr) return nullptr;
     PyObject* sequence = PySequence_Tuple(items);
     if (sequence == nullptr) return nullptr;
@@ -572,12 +572,12 @@ context_install_ordered(context_c *self, PyObject *items)
             }
             PyObject* one = PyTuple_Pack(1, found);
             if (one == nullptr) { Py_DECREF(sequence); return nullptr; }
-            Local<Signature> signature = Signature::New(isolate, klass->templ.Get(isolate));
+            Local<Signature> signature = Signature::New(isolate, class_data(klass)->templ.Get(isolate));
             bool ok = attribute
-                ? bindings::InstallAttributes(isolate, world, context, global, signature, klass->cls, one,
-                                              klass->operation_callback_data, self, false)
-                : bindings::InstallOperations(isolate, world, context, global, signature, klass->cls, one,
-                                              klass->operation_callback_data, self, false);
+                ? bindings::InstallAttributes(isolate, world, context, global, signature, class_data(klass)->cls, one,
+                                              class_data(klass)->operation_callback_data, self, false)
+                : bindings::InstallOperations(isolate, world, context, global, signature, class_data(klass)->cls, one,
+                                              class_data(klass)->operation_callback_data, self, false);
             Py_DECREF(one);
             if (!ok) { Py_DECREF(sequence); return nullptr; }
         }
@@ -594,7 +594,7 @@ context_hide_global(context_c *self, PyObject *name)
     ExecutionScope execution(self);
     if (!execution) return nullptr;
     auto* isolate = execution.isolate();
-    Local<Context> context = self->js_context.Get(isolate);
+    Local<Context> context = self->data()->js_context.Get(isolate);
     Local<Value> js_name = js_from_py(name, context);
     if (js_name.IsEmpty() || PyErr_Occurred()) return nullptr;
     if (!js_name->IsString()) {
@@ -632,7 +632,7 @@ v8::Local<v8::Function> context_own_constructor(v8::Local<v8::Context> context, 
     if (interface_template == nullptr)
         return Local<Function>();
     auto* klass = (py_class*)interface_template;
-    Local<Value> interface = py_class_get_constructor(context, klass, (py_class*)klass->parent);
+    Local<Value> interface = py_class_get_constructor(context, klass, (py_class*)class_data(klass)->parent);
     if (interface.IsEmpty() || !interface->IsFunction())
     {
         PyErr_Clear();

@@ -80,7 +80,7 @@ namespace bindings {
         Py_XDECREF((PyObject*)name);
         py_class* klass = (py_class*)py_cls;
         Local<Value> interface_object =
-            py_class_get_constructor(context, klass, (py_class*)klass->parent);
+            py_class_get_constructor(context, klass, (py_class*)class_data(klass)->parent);
         Py_XDECREF(alias_template);
         if (!interface_object.IsEmpty()) {
             info.GetReturnValue().Set(interface_object);
@@ -318,7 +318,7 @@ namespace bindings {
                 Py_DECREF((PyObject*)resolved);
                 return false;
             }
-            auto* spec = (AttributeSpec*)resolved;
+            auto* spec = idl_data<AttributeSpec>(resolved);
             AttributeConfig config;
             config.name = PyUnicode_AsUTF8_abi3(spec->name);
             config.location = (unsigned)spec->location;
@@ -328,8 +328,8 @@ namespace bindings {
             config.cross_origin_check_for_set = (unsigned)spec->cross_origin_set_check;
             config.v8_side_effect = (unsigned)spec->side_effect;
             config.get_method = shared
-                ? owner->isolate_state->shared_callback_data(resolved)
-                : owner->isolate_state->callback_data(owner, resolved);
+                ? owner->data()->isolate_state->shared_callback_data(resolved)
+                : owner->data()->isolate_state->callback_data(owner, resolved);
             if (config.get_method.IsEmpty()) { Py_DECREF(resolved); return false; }
             config.callback_for_get = CallbackBoundary<py_attribute_for_get>::call;
             if (spec->setter != nullptr) {
@@ -355,7 +355,7 @@ namespace bindings {
             PyObject* resolved = idl_spec_resolve(PyTuple_GetItem(configs, index), cls);
             if (resolved == nullptr) return false;
             if (!RetainCallbackData(callback_data_owner, resolved)) { Py_DECREF((PyObject*)resolved); return false; }
-            auto* spec = (AttributeSpec*)resolved;
+            auto* spec = idl_data<AttributeSpec>(resolved);
             AttributeConfig config;
             config.name = PyUnicode_AsUTF8_abi3(spec->name);
             config.location = (unsigned)spec->location;
@@ -365,8 +365,8 @@ namespace bindings {
             config.cross_origin_check_for_set = (unsigned)spec->cross_origin_set_check;
             config.v8_side_effect = (unsigned)spec->side_effect;
             config.get_method = shared
-                ? owner->isolate_state->shared_callback_data(resolved)
-                : owner->isolate_state->callback_data(owner, resolved);
+                ? owner->data()->isolate_state->shared_callback_data(resolved)
+                : owner->data()->isolate_state->callback_data(owner, resolved);
             if (config.get_method.IsEmpty()) { Py_DECREF(resolved); return false; }
             config.callback_for_get = CallbackBoundary<py_attribute_for_get>::call;
             if (spec->setter != nullptr) {
@@ -457,7 +457,7 @@ namespace bindings {
                 Py_DECREF((PyObject*)resolved);
                 return false;
             }
-            auto* spec = (MethodSpec*)resolved;
+            auto* spec = idl_data<MethodSpec>(resolved);
             OperationConfig config;
             config.name = PyUnicode_AsUTF8_abi3(spec->name);
             config.length = (unsigned)spec->length;
@@ -467,8 +467,8 @@ namespace bindings {
             config.cross_origin_check = (unsigned)spec->cross_origin_check;
             config.v8_side_effect = (unsigned)spec->side_effect;
             config.callback_data = shared
-                ? owner->isolate_state->shared_callback_data(resolved)
-                : owner->isolate_state->callback_data(owner, resolved);
+                ? owner->data()->isolate_state->shared_callback_data(resolved)
+                : owner->data()->isolate_state->callback_data(owner, resolved);
             if (config.callback_data.IsEmpty()) { Py_DECREF(resolved); return false; }
             config.callback = CallbackBoundary<py_class_method_callback>::call;
             bool valid = config.name != nullptr;
@@ -488,7 +488,7 @@ namespace bindings {
             PyObject* resolved = idl_spec_resolve(PyTuple_GetItem(configs, index), cls);
             if (resolved == nullptr) return false;
             if (!RetainCallbackData(callback_data_owner, resolved)) { Py_DECREF((PyObject*)resolved); return false; }
-            auto* spec = (MethodSpec*)resolved;
+            auto* spec = idl_data<MethodSpec>(resolved);
             OperationConfig config;
             config.name = PyUnicode_AsUTF8_abi3(spec->name);
             config.length = (unsigned)spec->length;
@@ -498,8 +498,8 @@ namespace bindings {
             config.cross_origin_check = (unsigned)spec->cross_origin_check;
             config.v8_side_effect = (unsigned)spec->side_effect;
             config.callback_data = shared
-                ? owner->isolate_state->shared_callback_data(resolved)
-                : owner->isolate_state->callback_data(owner, resolved);
+                ? owner->data()->isolate_state->shared_callback_data(resolved)
+                : owner->data()->isolate_state->callback_data(owner, resolved);
             if (config.callback_data.IsEmpty()) { Py_DECREF(resolved); return false; }
             config.callback = CallbackBoundary<py_class_method_callback>::call;
             bool valid = config.name != nullptr;
@@ -542,7 +542,7 @@ namespace bindings {
         v8::Local<v8::FunctionTemplate> interface_template, v8::Local<v8::Signature> signature, PyObject* configs) {
         if (configs == nullptr) return true;
         for (Py_ssize_t index = 0; index < PyTuple_Size(configs); ++index) {
-            auto* spec = (ConstantSpec*)PyTuple_GetItem(configs, index);
+            auto* spec = idl_data<ConstantSpec>(PyTuple_GetItem(configs, index));
             ConstantValueConfig config;
             config.name = PyUnicode_AsUTF8_abi3(spec->name);
             config.value = spec->value;

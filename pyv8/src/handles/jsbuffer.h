@@ -15,12 +15,15 @@
 //: (v8-array-buffer.h:379-387: the embedder manages the storage through that pointer and
 //: no other way).  Chromium models the same relationship in ArrayBufferContents, whose only
 //: member is that shared pointer (array_buffer_contents.h:175).
-typedef struct {
-    js_object base;
+using js_buffer = js_object;
+struct BufferData {
     std::shared_ptr<v8::BackingStore>* store;
-} js_buffer;
+};
 
 extern PyTypeObject* js_buffer_type;
+inline BufferData* buffer_data(js_buffer* object) {
+    return static_cast<BufferData*>(PyObject_GetTypeData((PyObject*)object, js_buffer_type));
+}
 int js_buffer_type_init();
 
 //: ``value.buffer_view()``: the buffer object above, or a TypeError when the value is

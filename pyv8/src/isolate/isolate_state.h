@@ -18,6 +18,7 @@
 #include "watchdog.h"
 
 #include <cstddef>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,16 +43,17 @@ private:
     friend class IsolateLockScope;
     std::thread::id owner_thread_;
     std::recursive_mutex entry_mutex;
-    unsigned entry_depth = 0;
-    unsigned entry_users = 0; // GIL protected; includes threads waiting for entry.
+    std::atomic<unsigned> entry_depth{0};
+    std::atomic<unsigned> entry_users{0}; // Includes threads waiting for entry.
     PyObject* python_owner = nullptr; // borrowed from the Python Isolate owner
     std::vector<PyObject*> inspector_waiters;
+    std::mutex deferred_mutex;
     context_c* pending_context_closes = nullptr;
     struct PendingCleanup {
         PyObject* object;
         int (*clear)(PyObject*);
     };
-    // GIL protected: a collector must never wait for an executing isolate.
+    // A collector can enqueue work without taking the isolate entry mutex.
     std::vector<PendingCleanup> pending_cleanups;
 public:
     void defer_cleanup(PyObject* object, int (*clear)(PyObject*));
@@ -122,7 +124,7 @@ public:
     static PyObject* python_object(v8::Local<v8::Object> object);
     PyObject* python_object_if_owned(v8::Local<v8::Object> object);
     static void restore_python_exception(v8::Local<v8::Object> object);
-    int traverse_context_owners(context_c* context, visitproc visit, void* arg);
+    int traverse_context_owners(struct ContextResources* resources, visitproc visit, void* arg);
     void release_context_owners(context_c* context);
     struct CallbackData {
         IsolateState* state;

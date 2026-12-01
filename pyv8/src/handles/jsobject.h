@@ -8,18 +8,21 @@
 
 class IsolateState;
 
-typedef struct {
-    PyObject_HEAD
+using js_object = PyObject;
+struct ObjectData {
     IsolateState* isolate_state;
     V8HandleSlot<v8::Object> object;
     PyObject* py_context;
     PyObject* py_isolate;
     HandleRegistration registration;
     DeferredPythonRelease deferred_release;
-    bool weak_owned;
-} js_object;
+    PyObject* weak_owner;
+};
 
 extern PyTypeObject* js_object_type;
+inline ObjectData* object_data(const js_object* object) {
+    return static_cast<ObjectData*>(PyObject_GetTypeData(const_cast<js_object*>(object), js_object_type));
+}
 int js_object_type_init();
 
 js_object *js_object_new(v8::Local<v8::Object> object, v8::Local<v8::Context> context);

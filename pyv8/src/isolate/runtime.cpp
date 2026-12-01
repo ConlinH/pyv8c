@@ -7,9 +7,33 @@
 #include "isolate.h"
 #include "serialization.h"
 
+#include <mutex>
 #include <new>
 
+static std::mutex isolate_registry_mutex;
 RuntimeManager runtime_manager;
+
+namespace {
+#if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)
+// ICU lookup may re-enter Python on the initializing thread. A contending
+// caller must detach so that initialization can reacquire Python's GIL.
+std::mutex runtime_start_mutex;
+thread_local unsigned runtime_lock_depth = 0;
+class RuntimeStartGuard {
+public:
+    RuntimeStartGuard() {
+        if (!runtime_lock_depth && !runtime_start_mutex.try_lock())
+            without_gil([] { runtime_start_mutex.lock(); });
+        ++runtime_lock_depth;
+    }
+    ~RuntimeStartGuard() {
+        if (--runtime_lock_depth == 0) runtime_start_mutex.unlock();
+    }
+};
+#else
+struct RuntimeStartGuard {};
+#endif
+}
 
 IsolateState* select_isolate(IsolateSelection policy, PyObject* owner) {
     switch (policy) {
@@ -41,6 +65,7 @@ RuntimeManager::~RuntimeManager()
 bool
 RuntimeManager::configure(PyObject* icu, PyObject* params)
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     if (is_initialized())
     {
         PyErr_SetString(
@@ -73,6 +98,7 @@ RuntimeManager::configure(PyObject* icu, PyObject* params)
 void
 RuntimeManager::set_default_icu_path(PyObject* path)
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     PyObject* previous = default_icu_path_;
     Py_XINCREF(path);
     default_icu_path_ = path;
@@ -88,6 +114,7 @@ RuntimeManager::pending_icu_path() const
 bool
 RuntimeManager::initialize(PyObject* icu, PyObject* params)
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     if (is_initialized())
         return false;
     if (!platform_.initialize(icu, params))
@@ -112,12 +139,14 @@ RuntimeManager::initialize(PyObject* icu, PyObject* params)
 bool
 RuntimeManager::is_initialized() const
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     return default_isolate_ != nullptr && default_isolate_->is_active();
 }
 
 bool
 RuntimeManager::ensure_initialized()
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     if (is_initialized())
         return true;
     if (platform_.is_disposed())
@@ -125,9 +154,7 @@ RuntimeManager::ensure_initialized()
         PyErr_SetString(PyExc_RuntimeError, "V8 has been shut down");
         return false;
     }
-    // Startup runs with the GIL held -- every entry point here is reached through a
-    // Python call -- so this flag only has to catch a start that is already under
-    // way, not to serialize two threads.
+    // A Python callback during startup may enter initialization recursively.
     if (initializing_)
     {
         PyErr_SetString(PyExc_RuntimeError, "V8 initialization is already in progress");
@@ -142,6 +169,7 @@ RuntimeManager::ensure_initialized()
 IsolateState*
 RuntimeManager::create_isolate(bool thread_bound)
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     if (!ensure_initialized())
         return nullptr;
 
@@ -158,6 +186,7 @@ RuntimeManager::create_isolate(bool thread_bound)
     }
     try
     {
+        std::lock_guard lock(isolate_registry_mutex);
         custom_isolates_.insert(state);
     }
     catch (const std::bad_alloc&)
@@ -179,12 +208,17 @@ RuntimeManager::destroy_isolate(IsolateState* state, bool report_error)
             PyErr_SetString(PyExc_RuntimeError, "the default isolate is owned by shutdown_v8()");
         return false;
     }
-    auto item = custom_isolates_.find(state);
-    if (item == custom_isolates_.end())
-        return false;
+    {
+        std::lock_guard lock(isolate_registry_mutex);
+        if (!custom_isolates_.count(state))
+            return false;
+    }
     if (!state->shutdown(report_error))
         return false;
-    custom_isolates_.erase(item);
+    {
+        std::lock_guard lock(isolate_registry_mutex);
+        custom_isolates_.erase(state);
+    }
     delete state;
     return true;
 }
@@ -198,17 +232,23 @@ RuntimeManager::find_isolate(v8::Isolate* isolate) const
 bool
 RuntimeManager::shutdown(bool report_error)
 {
+    [[maybe_unused]] RuntimeStartGuard guard;
     // Never starts V8: a runtime that was never used has nothing to shut down, and
     // shutdown_v8() must not be the call that brings it up.
     if (!is_initialized())
         return false;
-    if (!custom_isolates_.empty())
+    size_t active;
+    {
+        std::lock_guard lock(isolate_registry_mutex);
+        active = custom_isolates_.size();
+    }
+    if (active != 0)
     {
         if (report_error)
         {
             PyErr_Format(PyExc_RuntimeError,
                          "cannot shut down V8 while %zu custom isolate(s) are active",
-                         custom_isolates_.size());
+                         active);
         }
         return false;
     }

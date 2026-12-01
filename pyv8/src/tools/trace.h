@@ -15,10 +15,10 @@ namespace trace {
 class TraceSilence {
 public:
     explicit TraceSilence(context_c* owner) : owner(owner) {
-        if (owner != nullptr) ++owner->trace_depth;
+        if (owner != nullptr) ++owner->data()->trace_depth;
     }
     ~TraceSilence() {
-        if (owner != nullptr) --owner->trace_depth;
+        if (owner != nullptr) --owner->data()->trace_depth;
     }
     TraceSilence(const TraceSilence&) = delete;
     TraceSilence& operator=(const TraceSilence&) = delete;
@@ -80,12 +80,12 @@ public:
         }
         PyObject* py_value = arguments == nullptr ? nullptr : trace_value(value, context);
         PyObject* py_error = py_value == nullptr ? nullptr : trace_value(error, context);
-        if (name != nullptr && py_error != nullptr && owner->trace_callback != nullptr) {
+        if (name != nullptr && py_error != nullptr && owner->data()->trace_callback != nullptr) {
             PyObject* result = PyObject_CallFunctionObjArgs(
-                owner->trace_callback, PyTuple_GetItem(owner->trace_event_names, kind),
+                owner->data()->trace_callback, PyTuple_GetItem(owner->data()->trace_event_names, kind),
                 receiver == nullptr ? Py_None : receiver, name, arguments, py_value, py_error,
                 info != nullptr && info->IsConstructCall() ? Py_True : Py_False,
-                owner->trace_context_type, nullptr);
+                owner->data()->trace_context_type, nullptr);
             Py_XDECREF((PyObject*)result);
         }
         Py_XDECREF((PyObject*)arguments);

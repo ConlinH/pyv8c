@@ -98,6 +98,8 @@ Worker 使用同一资源目录中的 ResourceRequestSession，冻结资源配�
 
 ## 调度与关闭
 
+Browser 在应用循环接收作业。并行 Profile 作业线程各自持有事件循环和 Runtime，作业中的页面与 iframe 在该线程执行。Profile 关闭后可复用执行线程。详见[并行 Profile](profile-execution.md)。
+
 普通任务和宿主命令进入类型化任务源，控制入口只处理关闭、终止和 Inspector 唤醒。每次选择一个可运行任务；微任务在合法脚本/回调清理边界检查，任务结束提供兜底检查点。细节见[任务调度](task-scheduling.md)。
 
 异步资源回到 owner 后执行响应处理，交付前验证取消状态及所有者身份。导航采用异步推进，宿主同步 API 等待 Future；owner 不嵌套泵事件循环等待自身结果。

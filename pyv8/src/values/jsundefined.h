@@ -8,11 +8,6 @@
 extern PyTypeObject* js_undefined_type;
 extern PyObject* js_undefined_object;
 
-typedef struct
-{
-    PyObject_HEAD
-} js_undefined;
-
 int js_undefined_type_init();
 
 PyObject* js_undefined_repr(PyObject* self);

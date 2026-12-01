@@ -8,11 +8,6 @@
 extern PyTypeObject* js_null_type;
 extern PyObject* js_null_object;
 
-typedef struct
-{
-    PyObject_HEAD
-} js_null;
-
 int js_null_type_init();
 
 PyObject* js_null_repr(PyObject* self);

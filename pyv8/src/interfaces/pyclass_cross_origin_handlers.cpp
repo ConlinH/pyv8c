@@ -129,7 +129,7 @@ void cross_origin_failed_access(
     if (!holder->GetCreationContext().ToLocal(&accessed_context))
         return;
     context_c* accessed_ctx_c = context_from_v8(accessed_context);
-    if (accessed_ctx_c == nullptr || accessed_ctx_c->py_global == nullptr)
+    if (accessed_ctx_c == nullptr || accessed_ctx_c->data()->py_global == nullptr)
         return;
 
     Isolate* isolate = v8_compat::context_isolate(accessed_context);
@@ -140,7 +140,7 @@ void cross_origin_failed_access(
         return;
     context_c* accessing_ctx_c = context_from_v8(accessing_context);
 
-    PyObject* interviewee = accessed_ctx_c->py_global;
+    PyObject* interviewee = accessed_ctx_c->data()->py_global;
     PyObject* denied = PyObject_GetAttrString(interviewee, "__v8_cross_origin_denied__");
     if (denied == nullptr) {
         PyErr_Clear();
@@ -148,7 +148,7 @@ void cross_origin_failed_access(
     }
     PyObject* argv[] = {
         interviewee,
-        accessing_ctx_c != nullptr ? accessing_ctx_c->py_global : Py_None};
+        accessing_ctx_c != nullptr ? accessing_ctx_c->data()->py_global : Py_None};
     PyObject* value = call_handler(denied, argv, 2);
     Py_DECREF((PyObject*)denied);
     if (value == nullptr) {
@@ -166,18 +166,18 @@ bool cross_origin_access_check(
     v8::Local<v8::Object> accessed_object,
     v8::Local<v8::Value> unused_data) {
     context_c* accessing_ctx_c = context_from_v8(accessing_context);
-    if (accessing_ctx_c == nullptr || accessing_ctx_c->py_global == nullptr)
+    if (accessing_ctx_c == nullptr || accessing_ctx_c->data()->py_global == nullptr)
         return false;
-    PyObject* accessor = accessing_ctx_c->py_global;
+    PyObject* accessor = accessing_ctx_c->data()->py_global;
 
     Local<Context> accessed_context;
     if (!accessed_object->GetCreationContext().ToLocal(&accessed_context))
         return false;
 
     context_c* interviewee_ctx_c = context_from_v8(accessed_context);
-    if (interviewee_ctx_c == nullptr || interviewee_ctx_c->py_global == nullptr)
+    if (interviewee_ctx_c == nullptr || interviewee_ctx_c->data()->py_global == nullptr)
         return false;
-    PyObject* interviewee = interviewee_ctx_c->py_global;
+    PyObject* interviewee = interviewee_ctx_c->data()->py_global;
     PyObject* checker = py_class_handler(
         interviewee, HandlerId::CrossOriginCheck, interviewee_ctx_c);
     if (checker == nullptr) {
