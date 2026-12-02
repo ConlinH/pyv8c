@@ -1,6 +1,8 @@
 import gc
 import weakref
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -23,6 +25,19 @@ def test_generated_classes_are_stable_per_bindings_and_isolated_between_bindings
     first = bindings.class_for("AbsoluteOrientationSensor")
     assert bindings.class_for("AbsoluteOrientationSensor") is first
     assert other.class_for("AbsoluteOrientationSensor") is not first
+
+
+def test_concurrent_first_lookup_publishes_one_class(bindings):
+    start = Barrier(8)
+
+    def lookup():
+        start.wait(timeout=10)
+        return bindings.class_for("AbsoluteOrientationSensor")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(lookup) for _ in range(8)]
+        classes = [future.result() for future in futures]
+    assert all(cls is bindings.class_for("AbsoluteOrientationSensor") for cls in classes)
 
 
 def test_an_unconfigured_bindings_keeps_no_override_table(bindings):

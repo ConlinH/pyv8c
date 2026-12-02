@@ -11,6 +11,7 @@ extern PyTypeObject* py_function_type;
 int py_function_type_init();
 
 PyObject *py_function_new(PyObject *func, context_c* owner);
+void py_function_release_handle(PyObject* function);
 
 // Returns a reference of its own; the realm's cache keeps the template alive.
 PyObject *py_function_to_template(PyObject *func, context_c* owner);

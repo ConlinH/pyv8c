@@ -2,14 +2,14 @@ mod css;
 mod text;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use taffy::*;
 
 use self::css::{get, layout_style, number, pixels};
-use self::text::{FontSet, Metrics, TextCache};
+use self::text::{FontSet, Measured, Metrics, TextCache};
 
 type Key = u64;
 // Parent zero marks the root. Slots are ordered within their composed parent.
@@ -29,6 +29,8 @@ const MAX_LAYOUT_DEPTH: usize = 1024;
 
 struct Node {
     row: Row,
+    measured: OnceLock<Box<Measured>>,
+    strut: OnceLock<Metrics>,
     style: Style,
     calculations: Vec<Box<css::Calculation>>,
     children: Vec<NodeId>,
@@ -55,12 +57,27 @@ impl Node {
         Self {
             style,
             calculations,
+            measured: OnceLock::new(),
+            strut: OnceLock::new(),
             row,
             children: Vec::new(),
             cache: Cache::new(),
             cache_context: None,
             layout: Layout::new(),
         }
+    }
+
+    // Measurements depend on the immutable row and the document root font.
+    // Wrapping is evaluated by Measured::layout for each available width.
+    fn measured_text(&self, cache: &mut TextCache, root: f32, value: &str) -> &Measured {
+        self.measured
+            .get_or_init(|| Box::new(cache.measure(value, &self.row.5, &self.row.7, root)))
+    }
+
+    fn line_strut(&self, cache: &mut TextCache, root: f32) -> Metrics {
+        *self
+            .strut
+            .get_or_init(|| cache.measure(" ", &self.row.5, &self.row.7, root).strut())
     }
 
     fn absolute(&self) -> bool {
@@ -423,6 +440,9 @@ pub(crate) struct LayoutDocument {
     viewport: (f32, f32),
     version: u64,
     text: TextCache,
+    // Optional wall-clock nanoseconds: row conversion, apply + layout (including
+    // text measurement), text measurement alone, geometry publication.
+    timings: Option<[u128; 4]>,
     geometry_metadata: Option<Arc<GeometryMetadata>>,
 }
 
@@ -435,11 +455,18 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pymethods]
 impl LayoutDocument {
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (*, profile=false))]
+    fn new(profile: bool) -> Self {
         Self {
+            timings: profile.then_some([0; 4]),
             root_font: 16.0,
             ..Self::default()
         }
+    }
+
+    #[getter]
+    fn last_solve_ns(&self) -> Option<[u128; 4]> {
+        self.timings
     }
 
     fn solve(
@@ -447,10 +474,17 @@ impl LayoutDocument {
         py: Python<'_>,
         base: u64,
         viewport: (f32, f32),
-        rows: Vec<Row>,
-        removed: Vec<Key>,
+        rows: &Bound<'_, PyAny>,
+        removed: &Bound<'_, PyAny>,
         replace: bool,
     ) -> PyResult<DocumentGeometry> {
+        let start = self.timings.map(|_| std::time::Instant::now());
+        let rows = rows.extract()?;
+        let removed = removed.extract()?;
+        if let Some(start) = start {
+            self.timings = Some([start.elapsed().as_nanos(), 0, 0, 0]);
+            self.text.measure_ns = Some(0);
+        }
         py.detach(|| self.apply_and_solve(base, viewport, rows, removed, replace))
             .map_err(PyValueError::new_err)
     }
@@ -567,6 +601,7 @@ impl LayoutDocument {
         replace: bool,
         topology: Option<(Key, usize)>,
     ) -> DocumentGeometry {
+        let start = self.timings.map(|_| std::time::Instant::now());
         let (root, depth) = topology.unwrap_or((self.root, self.depth));
         let mut reformat = topology.is_some();
         let mut refresh_metadata = false;
@@ -645,6 +680,8 @@ impl LayoutDocument {
                 );
                 node.style = replacement;
                 node.calculations = calculations;
+                node.measured.take();
+                node.strut.take();
                 node.cache.clear();
             }
         }
@@ -676,7 +713,14 @@ impl LayoutDocument {
             compute_root_layout(self, VIEWPORT_CONTAINER.into(), available);
         }
         self.version += 1;
-        self.geometry()
+        let publish = start.map(|_| std::time::Instant::now());
+        let geometry = self.geometry();
+        if let (Some(times), Some(start), Some(publish)) = (&mut self.timings, start, publish) {
+            times[1] = (publish - start).as_nanos();
+            times[2] = self.text.measure_ns.unwrap_or_default();
+            times[3] = publish.elapsed().as_nanos();
+        }
+        geometry
     }
 
     fn mark_dirty(&mut self, mut key: Key) {
@@ -1068,9 +1112,7 @@ impl LayoutDocument {
         let mut output =
             compute_leaf_layout(input, &node.style, css::resolve_calc, |known, available| {
                 if let Some(value) = &node.row.4 {
-                    let measured =
-                        self.text
-                            .measure(value, &node.row.5, &node.row.7, self.root_font);
+                    let measured = node.measured_text(&mut self.text, self.root_font, value);
                     let value = measured.layout(
                         known
                             .width
@@ -1101,10 +1143,7 @@ impl LayoutDocument {
         let align = get(&node.row.5, "text-align").to_owned();
         let rtl = get(&node.row.5, "direction") == "rtl";
         let wraps = !matches!(get(&node.row.5, "white-space"), "nowrap" | "pre");
-        let strut = self
-            .text
-            .measure(" ", &node.row.5, &node.row.7, self.root_font)
-            .strut();
+        let strut = node.line_strut(&mut self.text, self.root_font);
         let parent_width = input.parent_size.width.unwrap_or(0.0);
         let use_parent_height =
             Key::from(id) >= ANONYMOUS || get(&node.row.5, "display") == "inline";
@@ -1246,9 +1285,8 @@ impl LayoutDocument {
                         "pre" | "pre-wrap" | "pre-line" | "break-spaces"
                     )
                 {
-                    width += self
-                        .text
-                        .measure(value, &node.row.5, &node.row.7, self.root_font)
+                    width += node
+                        .measured_text(&mut self.text, self.root_font, value)
                         .untrimmed_width();
                     continue;
                 }
@@ -1288,10 +1326,7 @@ impl LayoutDocument {
             if width > 0.0 && line.wraps && width + outer_width > limit || forced_break {
                 if forced_break && ascent + descent == 0.0 {
                     let node = &self.nodes[&id.into()];
-                    let strut = self
-                        .text
-                        .measure(" ", &node.row.5, &node.row.7, self.root_font)
-                        .strut();
+                    let strut = node.line_strut(&mut self.text, self.root_font);
                     ascent = strut.baseline;
                     descent = strut.size.height - ascent;
                 }

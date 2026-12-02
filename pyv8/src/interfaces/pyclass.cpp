@@ -198,6 +198,23 @@ PyObject *py_class_to_template(PyObject *cls, context_c *py_ctx)
     Py_DECREF((PyObject*)name);
     return installed;
 }
+void release_context_templates(context_c* self)
+{
+    // Python may retain a template wrapper after close (including in a GC
+    // snapshot). Only the isolate's shared class cache owns longer-lived roots.
+    PyObject* entry;
+    Py_ssize_t pos = 0;
+    auto* data = self->data();
+    while (data->registry && PyDict_Next(data->registry, &pos, nullptr, &entry)) {
+        auto* templ = PyList_GetItem(entry, REGISTRY_TEMPLATE);
+        if (templ && data->isolate_state->shared_interface(class_data(templ)->cls) != templ)
+            py_class_release_handles(templ);
+    }
+    pos = 0;
+    while (data->function_template_cache && PyDict_Next(data->function_template_cache, &pos, nullptr, &entry))
+        py_function_release_handle(entry);
+}
+
 void py_class_release_handles(PyObject* templ)
 {
     if (templ == nullptr)

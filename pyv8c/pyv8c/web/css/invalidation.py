@@ -3,7 +3,7 @@
 from .cascade import rules_for
 
 
-def retain_after_attribute_edit(document, element, old_version, layout, partial):
+def retain_after_attribute_edit(document, element, old_version, layout, partial, attribute):
     """Return styles still valid after a scalar edit in the current DOM tree."""
     version = (old_version, document.style_version)
     styles = {}
@@ -17,9 +17,13 @@ def retain_after_attribute_edit(document, element, old_version, layout, partial)
     # Ancestor matching and inherited values can propagate through an entire
     # subtree, including descendants of a shadow host. Sibling combinators
     # can also affect later siblings and whatever inherits from them.
+    rules = rules_for(element)
+    if attribute == 'class' and rules.class_edit_local:
+        styles.pop(element, None)
+        return ((old_version + 1, version[1]), styles) if styles else None
     pending = [element]
     parent = element.parentNode
-    if parent is not None and rules_for(element).has_sibling_dependencies:
+    if parent is not None and rules.has_sibling_dependencies:
         for sibling in reversed(parent._children):
             if sibling is element:
                 break

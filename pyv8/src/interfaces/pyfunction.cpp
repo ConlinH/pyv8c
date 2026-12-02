@@ -28,6 +28,10 @@ static FunctionData* function_data(PyObject* object) {
     return static_cast<FunctionData*>(PyObject_GetTypeData(object, py_function_type));
 }
 
+void py_function_release_handle(PyObject* object) {
+    function_data(object)->js_template.Reset();
+}
+
 static int function_traverse(PyObject* object, visitproc visit, void* arg) {
     auto* self = static_cast<FunctionData*>(type_data_during_gc(object, py_function_type));
     Py_VISIT(self->function);
@@ -152,6 +156,10 @@ py_template_to_function(PyObject* object, Local<Context> context)
     auto* self = function_data(object);
     Isolate* isolate = v8_compat::context_isolate(context);
     IsolateState* isolate_state = runtime_manager.find_isolate(isolate);
+    if (self->js_template.IsEmpty()) {
+        PyErr_SetString(PyExc_RuntimeError, "function template belongs to a closed context");
+        return {};
+    }
     if (self->isolate_state != isolate_state) {
         PyErr_SetString(PyExc_RuntimeError, "JavaScript value belongs to another isolate; use pyv8.transfer() to copy it");
         return Local<Function>();

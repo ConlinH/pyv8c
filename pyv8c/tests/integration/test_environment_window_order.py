@@ -154,3 +154,23 @@ async def test_iframe_uses_same_order(monkeypatch):
 async def test_invalid_observation_is_rejected(value):
     with pytest.raises(ValueError, match="own_order"):
         Profile("test", own_order=value)
+
+async def test_order_check_reuses_only_identical_successful_observations(monkeypatch):
+    async with Browser(real_network=False) as browser:
+        bindings = browser.bindings
+        names = ("alpha", "beta")
+        seen = []
+
+        def compare(target, actual, managed):
+            seen.append((actual, managed))
+            if actual == names[::-1]:
+                raise ValueError("unexpected order")
+
+        monkeypatch.setattr(bindings, "_compare_window_order", compare)
+        bindings.check_window_order(list(names), iter(names))
+        bindings.check_window_order(names, names)
+        bindings.check_window_order(names, ())
+        for _ in range(2):
+            with pytest.raises(ValueError, match="unexpected order"):
+                bindings.check_window_order(names[::-1])
+        assert seen == [(names, names), (names, ()), (names[::-1], ()), (names[::-1], ())]

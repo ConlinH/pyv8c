@@ -59,6 +59,21 @@ def test_the_two_handle_counts_are_visible_and_fall_with_the_realm():
     assert isolate.close()
 
 
+def test_gc_snapshot_does_not_extend_closed_realm_template_handles():
+    isolate = pyv8.Isolate(thread_bound=True)
+    context = isolate.context(Window)
+    context.expose(helper=lambda: 5)
+    assert context.exec_js('helper()') == 5
+    # A profiler can retain the realm's internal wrappers past explicit close.
+    wrappers = [obj for obj in gc.get_objects()
+                if type(obj).__module__ == 'pyv8c.pyv8'
+                and type(obj).__name__ in ('Class', 'Function')]
+    context.close()
+    assert {type(obj).__name__ for obj in wrappers} == {'Class', 'Function'}
+    assert isolate.live_v8_handles == 0
+    assert isolate.close()
+
+
 def test_a_host_object_pair_is_released_with_its_realm():
     isolate = pyv8.Isolate()
     context = isolate.context(Window)

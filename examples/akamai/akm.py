@@ -2,12 +2,19 @@
 import asyncio
 import time
 import sys
+from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'pyv8c'))
+
+print(111)
 from loguru import logger
+print(222)
 from pyv8c.async_api import Browser
+print(333)
 
-logger.remove()
-logger.add(sys.stdout, level='INFO')
+# logger.remove()
+# logger.add(sys.stdout, level='INFO')
 
 # URL = "https://www.bestbuy.com"
 # URL = "https://www.koreanair.com"
@@ -16,7 +23,7 @@ URL = "https://www.radissonhotels.com/zh-cn/"
 # PROXY = "http://127.0.0.1:7890"
 PROXY = None
 
-
+print(222)
 def intercept(url, request):
     if request.get("resource_type") in {"image", "style"}:
         return False
@@ -40,7 +47,6 @@ async def wait_for_cookie(browser_ctx, page, url, seconds=30):
 
 async def main():
     st = time.time()
-
     async with Browser(
         # trace=True, traceable=True,
         resource_interceptor=intercept,

@@ -69,6 +69,7 @@ struct Shaped {
 
 #[derive(Default)]
 pub struct TextCache {
+    pub(super) measure_ns: Option<u128>,
     runs: HashMap<ShapeKey, Arc<Shaped>>,
     order: VecDeque<ShapeKey>,
 }
@@ -323,6 +324,7 @@ impl TextCache {
         faces: &FontSet,
         root: f32,
     ) -> Measured {
+        let measure_start = self.measure_ns.map(|_| std::time::Instant::now());
         let size = font_size(style, root);
         let weight = match get(style, "font-weight") {
             "bold" | "bolder" => 700.0,
@@ -445,6 +447,9 @@ impl TextCache {
                 }
             })
             .collect();
+        if let (Some(ns), Some(start)) = (&mut self.measure_ns, measure_start) {
+            *ns += start.elapsed().as_nanos();
+        }
         Measured {
             parts,
             height,

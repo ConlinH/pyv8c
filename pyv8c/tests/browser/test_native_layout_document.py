@@ -260,3 +260,62 @@ async def test_deep_document_solves_on_initial_read_and_after_mutation(page):
         target.style.width = '35px';
         return [before.width, target.offsetWidth];
     })()''') == [25, 35]
+
+@pytest.mark.parametrize(("rule", "expected"), [
+    ("", [60, "rgb(0, 0, 0)"]),
+    ("main.narrow section { width: 30px }", [30, "rgb(0, 0, 0)"]),
+    ("main[class=narrow] { color: red }", [60, "rgb(255, 0, 0)"]),
+    ("main:is(.narrow) section { width: 40px }", [40, "rgb(0, 0, 0)"]),
+])
+async def test_class_edit_updates_descendant_style_and_geometry(page, rule, expected):
+    await page.set_content(f"""<style>main {{width:120px}} main.narrow {{width:60px}}
+        {rule}</style><main><section></section></main>""")
+    assert page.evaluate("document.querySelector('section').offsetWidth") == 120
+    assert page.evaluate("""document.querySelector('main').className = 'narrow';
+        const child = document.querySelector('section');
+        [child.offsetWidth, getComputedStyle(child).color]""") == expected
+
+
+def test_native_solve_clock_is_opt_in():
+    root = (1, 0, 0, 'html', None, {}, None, [])
+    assert LayoutDocument().last_solve_ns is None
+    engine = LayoutDocument(profile=True)
+    result = engine.solve(0, (100, 100), [root], [], True)
+    convert, layout, text, publish = engine.last_solve_ns
+    assert result.version == 1
+    assert convert > 0 and publish > 0 and layout >= text >= 0
+
+async def test_width_class_edit_reuses_descendant_style(page):
+    await page.set_content('<style>main.small {width:60px}</style><main><section></section></main>')
+
+    def child_style():
+        _, styles = layout_snapshot(page.document)
+        return styles[page.document.fn_querySelector('section')]
+
+    before = page.executor.call(child_style)
+    page.evaluate("document.querySelector('main').className = 'small'")
+    assert page.executor.call(child_style) is before
+    assert page.evaluate("document.querySelector('section').offsetWidth") == 60
+
+async def test_cached_text_rewraps_and_tracks_new_measurement_inputs(page):
+    await page.set_content("""<style>
+        html { font-size: 10px }
+        main { width: 400px; font: 16px Arial; line-height: 2rem }
+        </style><main>word word word word word</main>""")
+    heights = page.evaluate("""(() => {
+        const main = document.querySelector('main');
+        const height = () => main.getBoundingClientRect().height;
+        const wide = height();
+        main.style.width = '45px';
+        const narrow = height();
+        main.style.whiteSpace = 'nowrap';
+        const nowrap = height();
+        document.documentElement.style.fontSize = '20px';
+        const resized = height();
+        main.style.whiteSpace = 'normal';
+        main.firstChild.data = 'x';
+        return [wide, narrow, nowrap, resized, height()];
+    })()""")
+    assert heights[0] == heights[2] == 20
+    assert heights[1] > heights[0]
+    assert heights[3:] == [40, 40]

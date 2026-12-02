@@ -42,6 +42,14 @@ _TEXT_PROPERTIES = frozenset((
 ))
 
 
+def _layout_properties(style, text):
+    if text:
+        return {name: value for name, value in style.items() if name in _TEXT_PROPERTIES}
+    return {name: value for name, value in style.items()
+            if name in _PROPERTIES or name in _PREFIXES or name.startswith(
+                ('margin-', 'padding-', 'border-', 'flex-', 'grid-'))}
+
+
 def _style_of(element, rules, cache):
     if element in cache:
         return cache[element]
@@ -246,12 +254,7 @@ class DocumentLayout:
         if element is None:
             element = parent
         style = _style_of(element, rules, styles)
-        if isinstance(node, Text):
-            props = {name: value for name, value in style.items() if name in _TEXT_PROPERTIES}
-        else:
-            props = {name: value for name, value in style.items()
-                     if name in _PROPERTIES or name in _PREFIXES or name.startswith(
-                         ('margin-', 'padding-', 'border-', 'flex-', 'grid-'))}
+        props = _layout_properties(style, isinstance(node, Text))
         tag = getattr(node, 'localName', '')
         text = node.nodeValue if isinstance(node, Text) else None
         if not isinstance(node, Text):

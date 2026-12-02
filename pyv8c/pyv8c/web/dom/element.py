@@ -56,7 +56,7 @@ class _AttributeMap(dict):
     def _changed(self, key):
         affects_stylesheet = (self._owner.localName in ("style", "link")
                               and key in ("rel", "href", "media", "disabled"))
-        self._owner._invalidate_layout(style_attribute_edit=not affects_stylesheet)
+        self._owner._invalidate_layout(edited_attribute=None if affects_stylesheet else key)
         self._owner._invalidate_selector_attributes(key)
         if affects_stylesheet:
             document = self._owner.ownerDocument

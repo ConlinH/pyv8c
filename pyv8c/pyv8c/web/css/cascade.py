@@ -150,6 +150,21 @@ def _where_attribute_anchors(simple):
     return ()
 
 
+_BOX_DIMENSIONS = frozenset(('width', 'height', 'min-width', 'max-width', 'min-height', 'max-height'))
+
+
+def _class_edit_stays_local(compounds, declarations):
+    for index, part in enumerate(compounds):
+        if part.pseudos:
+            return False
+        if part.classes or any(attr == 'class' for attr, _, _ in part.attrs):
+            if index != len(compounds) - 1:
+                return False
+            if any(name not in _BOX_DIMENSIONS for name, _, _ in declarations):
+                return False
+    return True
+
+
 class StyleRules:
     """A tree's rules indexed by required terms of each rightmost compound.
 
@@ -158,17 +173,22 @@ class StyleRules:
     """
 
     __slots__ = ('_entries', '_buckets', '_attribute_buckets', '_universal',
-                 'has_sibling_dependencies')
+                 'has_sibling_dependencies', 'class_edit_local')
 
     def __init__(self, entries):
         self._entries = tuple(entries)
         self.has_sibling_dependencies = False
+        # A class edit can reuse descendant styles when every class-sensitive
+        # selector changes only the subject's non-inherited box dimensions.
+        self.class_edit_local = True
         buckets, attribute_buckets, universal = {}, {}, set()
-        for position, (selectors, _declarations, _counts) in enumerate(self._entries):
+        for position, (selectors, declarations, _counts) in enumerate(self._entries):
             for group in selectors:
                 if not self.has_sibling_dependencies:
                     self.has_sibling_dependencies = _selector_has_siblings(group)
                 compounds, _relations = group
+                if self.class_edit_local:
+                    self.class_edit_local = _class_edit_stays_local(compounds, declarations)
                 simple = compounds[-1]
                 if simple.ids:
                     key = ('id', simple.ids[0])
@@ -233,8 +253,10 @@ def _cascade(element, rules, cache=None):
             values['font-family'] = f'"{family}"' if ' ' in family else family
     parent_size = 16.0
     if parent is not None:
-        parent_rules = rules if parent.root_node() is element.root_node() else rules_for(parent)
-        inherited = _cascade(parent, parent_rules, cache)
+        inherited = cache.get(parent) if cache is not None else None
+        if inherited is None:
+            parent_rules = rules if parent.root_node() is element.root_node() else rules_for(parent)
+            inherited = _cascade(parent, parent_rules, cache)
         # Inherit every inherited property, not only those with an initial value here.
         values.update({
             name: inherited.get(name, values.get(name, ""))

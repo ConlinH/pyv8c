@@ -50,6 +50,7 @@ class Bindings:
         #: Reported mismatches, so each difference warns once.
         self._mismatches = set()
         self._order_mismatches = set()
+        self._last_checked_window = None
         self._unimplemented_iteration_sources: set[str] = set()
         self.staged_interfaces = runtime.catalog.skeleton()
         self._validated = False
@@ -82,6 +83,17 @@ class Bindings:
                     self._order_mismatches.add(message)
                     logger.warning("pyv8c: {}", message)
             return
+        # The installed names are still read from each new Realm. Reuse the
+        # diagnostic only for identical observations under this Browser's plan.
+        actual, managed_names = tuple(actual), tuple(managed_names)
+        observation = (target, actual, managed_names, self.baseline_mismatch,
+                       self.idl.metadata.get("chromium_version"), self.idl.order_profile.browser)
+        if self._last_checked_window == observation:
+            return
+        self._compare_window_order(target, actual, managed_names)
+        self._last_checked_window = observation
+
+    def _compare_window_order(self, target, actual, managed_names):
         plan = self.plan("Window")
         members = {member.name for location, member in self.idl.own_members("Window")
                    if location == "instance"}

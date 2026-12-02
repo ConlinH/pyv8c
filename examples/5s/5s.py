@@ -27,7 +27,6 @@ from pyv8c.async_api import Browser
 # URL = "https://simple.ripley.com.pe/"
 URL = 'https://steamdb.info/login/'
 
-DEFAULT_PROXY = 'http://127.0.0.1:6696'
 CHECKBOX = 'input[type="checkbox"]'
 
 
@@ -41,7 +40,7 @@ def trim_resources(url, request):
             return False
 
 
-async def run(*, proxy=DEFAULT_PROXY, timeout=120):
+async def run(*, proxy=None, timeout=120):
     started = time.monotonic()
     deadline = started + timeout
     logger.info('开始挑战，打开 {}（代理：{}）', URL, proxy or '直连')
@@ -81,17 +80,16 @@ async def run(*, proxy=DEFAULT_PROXY, timeout=120):
 
 async def main():
     parser = argparse.ArgumentParser(description='在 pyv8c 中执行 SteamDB 挑战并验收。')
-    parser.add_argument('--proxy', default=DEFAULT_PROXY, help='代理地址；传 none 表示直连')
+    parser.add_argument('--proxy', default=None, help='代理地址例：http://127.0.0.1:7890')
     parser.add_argument('--timeout', type=float, default=120)
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('--timeout 必须为正数')
-    proxy = None if args.proxy.lower() in {'none', ''} else args.proxy
 
     logger.remove()
     logger.add(sys.stdout, level='INFO')
     try:
-        result = await run(proxy=proxy, timeout=args.timeout)
+        result = await run(proxy=args.proxy, timeout=args.timeout)
     except Exception as error:
         logger.exception('挑战失败：{}: {}', type(error).__name__, error)
         return 1

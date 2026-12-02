@@ -342,7 +342,7 @@ class Node(EventTarget):
             if index is not None and not index.change(self, old, new):
                 root.__dict__.pop('_id_index')
 
-    def _invalidate_layout(self, *, style_attribute_edit=False):
+    def _invalidate_layout(self, *, edited_attribute=None):
         document = self if self.nodeType == Node.DOCUMENT_NODE else self.ownerDocument
         if document is None:
             return
@@ -353,14 +353,14 @@ class Node(EventTarget):
         document.layout_version = version + 1
         layout_engine = document.__dict__.get('_native_layout_document')
         if layout_engine is not None:
-            layout_engine.invalidate(self, version, style_attribute_edit)
+            layout_engine.invalidate(self, version, edited_attribute is not None)
         cached = document._layout_snapshot
         partial = getattr(document, "_computed_style_snapshot", None)
-        if style_attribute_edit and (cached is not None or partial is not None):
+        if edited_attribute is not None and (cached is not None or partial is not None):
             from ..css.invalidation import retain_after_attribute_edit
 
             document._computed_style_snapshot = retain_after_attribute_edit(
-                document, self, version, cached, partial,
+                document, self, version, cached, partial, edited_attribute,
             )
         elif partial is not None:
             document._computed_style_snapshot = None

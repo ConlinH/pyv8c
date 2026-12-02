@@ -30,34 +30,42 @@ impl<'a, 'p> Tree<'a, 'p> {
         if self.fragment && self.stack.len() == 1 {
             return Ok(true);
         }
-        let tag = self.parent()?.getattr("localName")?;
+        let tag = self
+            .parent()?
+            .getattr(pyo3::intern!(self.stack.py(), "localName"))?;
         Ok(self.classes.contains(&tag)? || tag.eq("body")?)
     }
     fn class(&self, tag: &Obj<'p>) -> PyResult<Option<Obj<'p>>> {
         let Some(c) = self.classes.get_item(tag)? else {
             return Ok(None);
         };
-        let init = c.getattr("__init__")?;
-        let hook = c.getattr("_on_tree_inserted")?;
+        let init = c.getattr(pyo3::intern!(self.stack.py(), "__init__"))?;
+        let hook = c.getattr(pyo3::intern!(self.stack.py(), "_on_tree_inserted"))?;
         Ok((init.is(self.init) && hook.is_none()).then_some(c))
     }
     fn ordinary_method(&self, m: &Obj<'p>, parent: &Obj<'p>, i: usize) -> PyResult<bool> {
         Ok(m.get_type().is(&self.methods.get_item(2)?)
-            && m.getattr("__func__")?.is(&self.methods.get_item(i)?)
-            && m.getattr("__self__")?.is(parent))
+            && m.getattr(pyo3::intern!(self.stack.py(), "__func__"))?
+                .is(&self.methods.get_item(i)?)
+            && m.getattr(pyo3::intern!(self.stack.py(), "__self__"))?
+                .is(parent))
     }
     fn append(&self, n: &Obj<'p>) -> PyResult<()> {
         let p = self.parent()?;
-        let insert = p.getattr("append_child")?;
+        let insert = p.getattr(pyo3::intern!(self.stack.py(), "append_child"))?;
         if self.ordinary_method(&insert, &p, 0)?
-            && self.ordinary_method(&p.getattr("_adopt_child")?, &p, 1)?
+            && self.ordinary_method(
+                &p.getattr(pyo3::intern!(self.stack.py(), "_adopt_child"))?,
+                &p,
+                1,
+            )?
         {
-            let old = n.getattr("parentNode")?;
-            let children = n.getattr("_children")?;
-            let hook = n.getattr("_on_tree_inserted")?;
-            let shadow = n.getattr("_shadow_root")?;
-            let ns = n.getattr("_services")?;
-            let ps = p.getattr("_services")?;
+            let old = n.getattr(pyo3::intern!(self.stack.py(), "parentNode"))?;
+            let children = n.getattr(pyo3::intern!(self.stack.py(), "_children"))?;
+            let hook = n.getattr(pyo3::intern!(self.stack.py(), "_on_tree_inserted"))?;
+            let shadow = n.getattr(pyo3::intern!(self.stack.py(), "_shadow_root"))?;
+            let ns = n.getattr(pyo3::intern!(self.stack.py(), "_services"))?;
+            let ps = p.getattr(pyo3::intern!(self.stack.py(), "_services"))?;
             if old.is_none()
                 && (children.cast::<PyList>().is_ok_and(|l| l.is_empty())
                     || children.cast_exact::<PyTuple>().is_ok_and(|t| t.is_empty()))
@@ -65,8 +73,8 @@ impl<'a, 'p> Tree<'a, 'p> {
                 && shadow.is_none()
                 && ns.is(&ps)
             {
-                p.call_method0("_invalidate_tree")?;
-                let children = p.getattr("_children")?;
+                p.call_method0(pyo3::intern!(self.stack.py(), "_invalidate_tree"))?;
+                let children = p.getattr(pyo3::intern!(self.stack.py(), "_children"))?;
                 let children = children
                     .cast::<PyList>()
                     .map_err(|_| PyTypeError::new_err("DOM children must be a list"))?;
@@ -85,7 +93,12 @@ impl<'a, 'p> Tree<'a, 'p> {
         closed: &Obj<'p>,
     ) -> PyResult<()> {
         if let Some(close) = self.closers.get_item(tag)? {
-            while self.stack.len() > 1 && close.contains(self.parent()?.getattr("localName")?)? {
+            while self.stack.len() > 1
+                && close.contains(
+                    self.parent()?
+                        .getattr(pyo3::intern!(self.stack.py(), "localName"))?,
+                )?
+            {
                 self.stack.del_item(self.stack.len() - 1)?;
             }
         }
@@ -98,7 +111,13 @@ impl<'a, 'p> Tree<'a, 'p> {
         self.append(&n)?;
         let closed = closed.is_truthy()?;
         let void = self.voids.contains(tag)?;
-        if !closed && !void && (self.fragment || !n.getattr("parentNode")?.is_none()) {
+        if !closed
+            && !void
+            && (self.fragment
+                || !n
+                    .getattr(pyo3::intern!(self.stack.py(), "parentNode"))?
+                    .is_none())
+        {
             self.stack.append(n)?;
         }
         Ok(())

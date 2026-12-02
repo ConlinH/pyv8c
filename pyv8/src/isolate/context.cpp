@@ -787,6 +787,7 @@ context_finish_close(context_c *self)
             self->data()->js_context.Get(self->data()->isolate_state->isolate())->SetMicrotaskQueue(nullptr);
         microtask_queue_detach(self->data()->microtask_queue);
     }
+    release_context_templates(self);
     self->data()->js_context.Reset();
     delete self->data()->trace_source_filter;
     self->data()->trace_source_filter = nullptr;

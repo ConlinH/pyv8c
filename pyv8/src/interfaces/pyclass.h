@@ -48,6 +48,7 @@ int py_class_type_init();
 PyObject* py_class_new(PyObject* cls, context_c *py_ctx, bool shared = false);
 // Release the persistent V8 handles a shared template holds, so the isolate can close
 // even while the Python object is still referenced by realm registries.
+void release_context_templates(context_c* self);
 void py_class_release_handles(PyObject* templ);
 void py_class_dealloc(py_class* self);
 // Returns a reference of its own; the realm's cache keeps the template alive.
