@@ -62,6 +62,38 @@ async def test_cross_origin_safe_members_and_identity(windows):
     assert child.evaluate('try { parent.document; } catch(e) { [e.name, e.code]; }') == ['SecurityError', 18]
 
 
+async def test_cross_origin_window_methods_keep_native_shape(windows):
+    """Methods reachable cross-origin are the native functions Chrome exposes.
+
+    The obfuscated Turnstile VM recognises ``parent.postMessage`` by its native
+    name and arity; a raw Python callback used to arrive as ``fn_postMessage``
+    with length 0 and writable/enumerable flags.
+    """
+    page, child = windows
+    methods = child.evaluate("""(() => {
+        const out = {};
+        for (const name of ['postMessage', 'close', 'focus', 'blur']) {
+            const fn = parent[name];
+            const d = Object.getOwnPropertyDescriptor(parent, name);
+            let construct = 'allowed';
+            try { new fn(); } catch (e) { construct = e.name; }
+            out[name] = [fn.name, fn.length, fn === parent[name],
+                         Function.prototype.toString.call(fn), construct,
+                         d.writable, d.enumerable, d.configurable];
+        }
+        return out;
+    })()""")
+    assert methods['postMessage'] == [
+        'postMessage', 1, True, 'function postMessage() { [native code] }',
+        'TypeError', False, False, True,
+    ]
+    for name in ('close', 'focus', 'blur'):
+        assert methods[name] == [
+            name, 0, True, f'function {name}() {{ [native code] }}',
+            'TypeError', False, False, True,
+        ]
+
+
 async def test_same_origin_reads_real_child_and_custom_properties(windows):
     page, child = windows
     (await child.set_content('<body id="child">hello</body>', url='http://a.test:80/child?x=1#part', wait_until="commit"))

@@ -19,10 +19,10 @@ class FrameResourceController:
             return
         page = getattr(getattr(services, "_page_realm", None), "page", None)
         if page is not None and not page.closed:
-            # Removal can happen while the parent realm executes; closing the
-            # child synchronously would wait on an executor that script can
-            # reach, so the teardown is dispatched after the parent turn.
-            page.tasks.post(page._retire)
+            # Stop the frame's work now, but keep its realm: a reference taken
+            # before removal still reads its document, navigator and location.
+            # The parent page retires the realm when it closes.
+            page._discard_frame()
 
     def dispatch_frame_completion(self, node, ok):
         """The events a frame's document load fires on the frame element."""
