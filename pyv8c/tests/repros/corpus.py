@@ -2106,6 +2106,40 @@ CASES = (
           expected=[True, True, True, "", "complete"],
       ),
     Repro(
+        name="a_removed_frame_keeps_its_saved_window_readable",
+        note="Removing a frame clears contentWindow/contentDocument, but a reference "
+             "taken before removal still reads its document, navigator and location; "
+             "the child realm's legacy 4-digit local Date forms still parse alike.",
+        html=EMPTY_PAGE,
+        script="""(() => {
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const old = frame.contentWindow;
+            old.document.body.innerHTML = '<p>old</p>';
+            const before = old.eval('1 + 2');
+            frame.remove();
+            const iso = new Date('999-12-01').getTime();
+            const local = new Date('12/1/999').getTime();
+            const out = [
+                frame.contentWindow === null,
+                frame.contentDocument === null,
+                old.document.body.innerHTML,
+                old.document.URL,
+                typeof old.navigator,
+                typeof old.location,
+                old.eval('1 + 2') === before,
+                !isNaN(iso),
+                iso === local,
+            ];
+            document.body.appendChild(frame);
+            out.push(frame.contentWindow !== old,
+                     frame.contentDocument.body.textContent);
+            return out;
+        })()""",
+        expected=[True, True, "<p>old</p>", "about:blank", "object", "object",
+                  True, True, True, True, ""],
+    ),
+    Repro(
         name="a_child_window_keeps_its_member_names",
         note="The same-origin child is a proxy here, so what it hands back has to be the "
              "child's own member: a Python callback reaches the page named fn_<member>.",

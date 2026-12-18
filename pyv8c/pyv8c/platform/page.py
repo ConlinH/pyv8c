@@ -158,6 +158,7 @@ class Page:
         self.trace_scripts = trace_scripts
         self.closed = False
         self._retiring = False
+        self._discarded = False
         self._resource_scope = ResourceScope()
         self._background = BackgroundWork()
         self._child_pages = set()
@@ -931,6 +932,60 @@ class Page:
                     # publishes the same owned completion task.
                     self._ensure_close_task()
 
+    def _cancel_pending_work(self, attempt):
+        """Stop the work a document still has queued, through *attempt*.
+
+        Shared by closing a page and discarding a removed frame: both must stop
+        timers, requests, animation frames and queued host calls, while close
+        goes on to release the realm itself.
+        """
+        attempt(self.services.task_services.cancel_animation_frames)
+        attempt(self.net._retire)
+        attempt(self.tasks.close)
+        attempt(self.executor.cancel_pending)
+        attempt(self.document_resources.reset)
+        attempt(self.document._invalidate_tree)
+        self.lifecycle.load_waiters.clear()
+
+    def _discard_frame(self):
+        """Stop a removed frame's browsing context while keeping its Window alive.
+
+        Removing an iframe ends its timers, animation frames, loads and nested
+        frames, but Chrome keeps a reference taken before removal readable:
+        its document, navigator and location still answer.  Closing the child
+        realm here left those reads on a closed V8 context, so the realm now
+        stays owned by the parent page and closes when the parent retires.
+        """
+        if self.closed or self._retiring or self._discarded:
+            return
+        self._discarded = True
+        element = getattr(self.window, "_frame_element", None)
+        if element is not None and getattr(element, "_child_services", None) is self.services:
+            element._child_services = None
+        # Chrome fires no unload events for a removed frame; skip them when the
+        # parent later closes the realm that stayed behind.
+        self._unload_dispatched = True
+
+        def attempt(callback, *args):
+            try:
+                callback(*args)
+                return True
+            except control_exceptions():
+                raise
+            except BaseException as exc:
+                logger.warning("frame discard failed: {}: {}", type(exc).__name__, exc)
+                return False
+
+        for frame in tuple(self._owned.frames):
+            attempt(frame._discard_frame)
+        for worker in tuple(self._owned.workers):
+            if attempt(worker.fn_terminate):
+                self.services.worker_services.discard_worker(worker)
+            else:
+                self._owned.track("workers", worker)
+        attempt(self.services.websocket_services.retire)
+        self._cancel_pending_work(attempt)
+
     def _close_owner(self):
         if self.closed:
             return
@@ -965,14 +1020,8 @@ class Page:
         angle = self.services.graphics_backend
         if angle is not None:
             attempt(angle.close_page, self.services)
-        attempt(self.services.task_services.cancel_animation_frames)
-        attempt(self.net._retire)
-        attempt(self.tasks.close)
-        attempt(self.executor.cancel_pending)
-        attempt(self.document_resources.reset)
-        attempt(self.document._invalidate_tree)
+        self._cancel_pending_work(attempt)
         self.realm.rejections.close()
-        self.lifecycle.load_waiters.clear()
         for frame in self._owned.drain("frames"):
             if attempt(frame._retire):
                 self.services.context_services.discard_frame(frame)

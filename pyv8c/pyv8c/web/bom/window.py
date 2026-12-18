@@ -51,10 +51,13 @@ from .utils import deny_cross_origin, window_secure_context
 __all__ = ["BarProp", "Window", "WindowProperties"]
 
 
+#: Cross-origin WindowProxy methods: native function arities, as Chrome reports them.
+_CROSS_ORIGIN_METHOD_LENGTHS = {"close": 0, "focus": 0, "blur": 0, "postMessage": 1}
+
 #: The names a cross-origin caller may reach; the window's own access check answers.
 _PROXY_SAFE_NAMES = frozenset((
     "window", "self", "top", "parent", "opener", "frames", "length", "closed",
-    "location", "close", "focus", "blur", "postMessage",
+    "location", *_CROSS_ORIGIN_METHOD_LENGTHS,
 ))
 
 
@@ -402,7 +405,7 @@ class Window(_SchedulingMixin, WindowProperties):
         if name == "opener": return self.get_opener()
         if name == "length": return self.get_length()
         if name == "closed": return self.get_closed()
-        if name in ("close", "focus", "blur", "postMessage"):
+        if name in _CROSS_ORIGIN_METHOD_LENGTHS:
             return getattr(self, "fn_" + name)
         if name == "then": return pyv8.Undefined
         return None
@@ -430,7 +433,11 @@ class Window(_SchedulingMixin, WindowProperties):
 
     def __v8_cross_origin_name_query__(self, name):
         if isinstance(name, str) and name in _PROXY_SAFE_NAMES:
-            return pyv8.V8Attribute.kNone
+            # Chrome exposes these as non-enumerable; methods are also read-only.
+            attributes = pyv8.V8Attribute.DontEnum
+            if name in _CROSS_ORIGIN_METHOD_LENGTHS:
+                attributes |= pyv8.V8Attribute.ReadOnly
+            return attributes
         deny_cross_origin()
 
     def __v8_cross_origin_name_del__(self, name):
@@ -896,3 +903,10 @@ class Window(_SchedulingMixin, WindowProperties):
         from ...foundation.tasks import TaskSource
         self._services.realm_services.post_task(deliver, TaskSource.POSTED_MESSAGE,
                                                 label='Window.postMessage', document_bound=True)
+
+#: Give the four methods exposed across origins the native function name and
+#: arity Chrome gives them.  pyv8 reads this when it turns the bound Python
+#: method into a JS function for a cross-origin caller.
+for _name, _length in _CROSS_ORIGIN_METHOD_LENGTHS.items():
+    getattr(Window, "fn_" + _name).__v8_idl_spec__ = pyv8.IdlSpec(name=_name, length=_length)
+del _name, _length
