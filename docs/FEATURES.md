@@ -16,6 +16,8 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块�
 
 `querySelectorAll()` 返回静态 NodeList；`childNodes`、`children`、`getElementsBy*` 返回会跟随树及相关属性变化的集合。支持 `:scope` 及常用选择器。input、textarea、select、option、button、fieldset、optgroup 支持已接入的值和状态字段，状态选择器与表单状态一致。
 
+`document.all` 是可直接调用的实时 `HTMLAllCollection`。它有独立原型，`typeof document.all` 返回 `"undefined"`，布尔值为假，与 `null` 宽松相等，与 `undefined` 严格不等。直接调用和 `item()` 优先按数组索引查询，`namedItem()` 始终按名称查询。多个元素命中同一名称时，返回实时 `HTMLCollection`。查无结果时，方法返回 `null`，属性访问得到 `undefined`。
+
 这些功能不包含完整表单校验与交互、自定义元素升级、Shadow DOM 或全部 DOM API。
 
 ## 事件、观察者与时间

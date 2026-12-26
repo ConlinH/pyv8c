@@ -32,7 +32,8 @@ struct PropertyPolicy {
 struct Interface {
   Id name, parent, first, count, slot, flags, length, prototype_flags;
   Shape shape;
-  Id deferred, error_prototype, named_non_masking;
+  Id call_slot;
+  std::uint8_t deferred, error_prototype, named_non_masking, undetectable;
   PropertyPolicy indexed, named;
 };
 struct Member {
@@ -60,7 +61,7 @@ struct Parameter {
   enum Kind : Id {
     Text, Boolean, Node, NodeOrText, Index, NullToEmpty,
     Number, Sequence, Record, Dictionary, Union, Enumeration, ArrayBuffer, View, Native,
-    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString
+    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString, ArrayIndexOrText
   } kind;
   enum Flag : Id { Optional = 1, Nullable = 2, Variadic = 4, SkipNull = 8, Resizable = 16, Missing = 32, ShortOverload = 64, External = 128,
                    FiniteFloat = 256, FiniteDouble = 512, Permissive = 1024 };
@@ -93,7 +94,9 @@ struct Reply {
   const Field* fields;
   std::size_t count;
 };
-static_assert(sizeof(View) == 64 && sizeof(Interface) == 60 && offsetof(Interface, named) == 54 && sizeof(Member) == 36 && sizeof(Slot) == 32 && offsetof(Slot, input) == 30);
+static_assert(sizeof(View) == 64 && sizeof(Interface) == 56 && offsetof(Interface, call_slot) == 36 &&
+              offsetof(Interface, named) == 50 && sizeof(Member) == 36 && sizeof(Slot) == 32 &&
+              offsetof(Slot, input) == 30);
 static_assert(sizeof(Parameter) == 16 && offsetof(View, parameters) == 48);
 static_assert(sizeof(Reply) == 40 && sizeof(Arg) == 16 && sizeof(Field) == 24);
 struct ServiceInput {

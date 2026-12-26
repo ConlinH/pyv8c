@@ -455,6 +455,56 @@ PROBE_DOM = """(() => {
 })()"""
 
 
+PROBE_DOCUMENT_ALL = """(() => {
+  const doc = document.implementation.createHTMLDocument('test'), all = doc.all;
+  const error = f => { try { f(); } catch (e) { return e.name; } };
+  const proto = HTMLAllCollection.prototype;
+  const shape = [all === doc.all, typeof all, Boolean(all), all == null, all == undefined,
+    all === null, all === undefined, (all ?? 1) === all, Object.prototype.toString.call(all),
+    Object.getPrototypeOf(all) === proto, Object.getPrototypeOf(proto) === Object.prototype,
+    all instanceof HTMLAllCollection, all instanceof HTMLCollection, all instanceof Function,
+    all.constructor === HTMLAllCollection, Reflect.ownKeys(proto).map(String),
+    all[Symbol.iterator] === Array.prototype.values, all.item.length, all.namedItem.length,
+    error(() => new HTMLAllCollection()), error(() => new all(0)), error(() => all.namedItem()),
+    error(() => all.item.call(doc.children, 0)), error(() => all(Symbol()))];
+  const add = (tag, id, name) => {
+    const el = doc.createElement(tag);
+    el.id = id; el.setAttribute('name', name); doc.body.appendChild(el);
+    return el;
+  };
+  const first = add('input', 'group', 'group'), single = all.group === first;
+  const second = add('form', '01', 'group'), group = all.group;
+  const digit = add('div', '0', 'ignored'), conflict = add('div', 'item', 'ignored');
+  add('div', 'undefined', ''); const nullId = add('div', 'null', '');
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.id = 'vector'; svg.setAttribute('name', 'ignored'); doc.body.appendChild(svg);
+  const descriptor = key => {
+    const d = Object.getOwnPropertyDescriptor(all, key);
+    return d && [d.value === all[key], d.enumerable, d.configurable, d.writable];
+  };
+  let conversions = 0;
+  const lookup = [all.length, Array.from(all, n => n.localName), Object.keys(all),
+    Object.getOwnPropertyNames(all), descriptor('0'), descriptor('group'), descriptor('item'),
+    all() === null, all(undefined) === null, all(null) === nullId, all(0) === doc.documentElement,
+    all.item('0') === all[0], all.namedItem('0') === digit, all('01') === second,
+    all(all.length) === null, all[all.length] === undefined, all.absent === undefined,
+    all('absent') === null, all.namedItem('') === null, all.vector === svg, !('ignored' in all),
+    typeof all.item, all('item') === conflict, single, group instanceof HTMLCollection,
+    all.namedItem('group') === group, all.item('group') === group, all('group', 1) === group,
+    all({toString() { ++conversions; return 'group'; }}) === group, conversions];
+  const changes = [group.length, group[0] === first, group[1] === second];
+  doc.body.appendChild(first);
+  changes.push(group[0] === second, group[1] === first);
+  second.removeAttribute('name');
+  changes.push(group.length, all.group === first);
+  first.remove();
+  changes.push(group.length, all.group === undefined, all.namedItem('group') === null);
+  doc.body.appendChild(first); second.setAttribute('name', 'group');
+  changes.push(group.length, all.group === group);
+  return JSON.stringify({shape, lookup, changes});
+})()"""
+
+
 # Run before reflection materializes every interface on Window.
 PROBE_DEEP = """(() => {
   const desc = Object.getOwnPropertyDescriptor, proto = Object.getPrototypeOf;
@@ -1051,6 +1101,7 @@ def probe(page, url, reflection, deep_fixture=False):
         "text": text,
         "w0": json.loads(page.evaluate(PROBE_W0)),
         "dom": json.loads(page.evaluate(PROBE_DOM)),
+        "document_all": json.loads(page.evaluate(PROBE_DOCUMENT_ALL)),
         "interfaces": json.loads(page.evaluate(reflection)),
         "loading": probe_loading(page, url),
         "styles": probe_styles(page, url),

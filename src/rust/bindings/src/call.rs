@@ -42,8 +42,9 @@ struct Reply {
 const _: () = assert!(
     size_of::<View>() == 64
         && std::mem::offset_of!(View, parameters) == 48
-        && size_of::<Interface>() == 60
-        && std::mem::offset_of!(Interface, named) == 54
+        && size_of::<Interface>() == 56
+        && std::mem::offset_of!(Interface, call_slot) == 36
+        && std::mem::offset_of!(Interface, named) == 50
         && size_of::<Member>() == 36
         && size_of::<Slot>() == 32
         && std::mem::offset_of!(Slot, input) == 30
@@ -236,7 +237,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 15,
+            version: 16,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,

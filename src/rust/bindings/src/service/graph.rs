@@ -242,7 +242,10 @@ impl Session {
         }
         let handle = self.insert(c.object());
         let graph = &mut self.services.graph;
-        let kind = if matches!(c.filter, Filter::Children | Filter::ChildNodes) {
+        let kind = if matches!(
+            c.filter,
+            Filter::All | Filter::Children | Filter::ChildNodes
+        ) {
             Edge::SameObject
         } else {
             Edge::Retain

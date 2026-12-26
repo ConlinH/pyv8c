@@ -42,7 +42,7 @@ pub fn signature(interface: &str, key: &str, action: Action) -> Option<&'static 
         (
             "Document",
             "title" | "readyState" | "URL" | "documentURI" | "body" | "head" | "documentElement"
-            | "doctype" | "implementation" | "currentScript",
+            | "doctype" | "implementation" | "currentScript" | "all",
             Get,
         )
         | (
@@ -65,9 +65,10 @@ pub fn signature(interface: &str, key: &str, action: Action) -> Option<&'static 
             "id" | "className" | "tagName" | "localName" | "prefix" | "namespaceURI",
             Get,
         )
-        | ("HTMLCollection" | "NodeList", "length", Get) => &[],
+        | ("HTMLCollection" | "HTMLAllCollection" | "NodeList", "length", Get) => &[],
         ("HTMLCollection" | "NodeList", "item", Method) => &[Index],
-        ("HTMLCollection", "namedItem", Method) => &[String],
+        ("HTMLAllCollection", "item", Method) => &[OptionalIndexOrName],
+        ("HTMLCollection" | "HTMLAllCollection", "namedItem", Method) => &[String],
         ("Document" | "DocumentFragment", "getElementById", Method)
         | (
             "Document" | "Element" | "DocumentFragment",
@@ -315,6 +316,7 @@ impl Tree {
                     Ok(v) => node(v.first().copied()),
                 }
             }
+            "all" => live(Filter::All),
             "getElementsByName" => live(Filter::Name(text(0)?.into())),
             "getElementsByTagName" => live(Filter::Tag(text(0)?.into())),
             "getElementsByTagNameNS" => live(Filter::Namespace(

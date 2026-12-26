@@ -203,7 +203,10 @@ impl Session {
             // field can request a customized built-in element.
             tag::TEXT if param.kind == Union => Argument::Missing,
             tag::TEXT | tag::TEXT_FIELD
-                if matches!(param.kind, Text | NodeOrText | NullToEmpty | Union) =>
+                if matches!(
+                    param.kind,
+                    Text | NodeOrText | NullToEmpty | Union | ArrayIndexOrText
+                ) =>
             {
                 Argument::Text(if input.len == 0 {
                     String::new()
@@ -230,7 +233,9 @@ impl Session {
                 }
                 Argument::Node(*self.services.graph.nodes.get(&input.payload)?)
             }
-            tag::INDEX if param.kind == Index => Argument::Index(input.payload.try_into().ok()?),
+            tag::INDEX if matches!(param.kind, Index | ArrayIndexOrText) => {
+                Argument::Index(input.payload.try_into().ok()?)
+            }
             _ => return None,
         })
     }

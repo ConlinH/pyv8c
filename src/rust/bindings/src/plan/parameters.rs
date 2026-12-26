@@ -29,6 +29,7 @@ pub(crate) enum Conversion {
     AnyNull,
     Json,
     ByteString,
+    ArrayIndexOrText,
 }
 
 #[repr(C)]
@@ -87,6 +88,7 @@ fn matches_type(param: Param, ty: &Type) -> bool {
     match param {
         NullToEmpty | OptionalNullToEmpty => unreachable!(),
         Index | OptionalIndex => named(ty, "unsigned long"),
+        OptionalIndexOrName => named(ty, "any"),
         CanvasOptions => named(ty, "CanvasContextCreationAttributesModule"),
         CreationOptions => union(ty, &["DOMString", "ElementCreationOptions"]),
         ImportOptions => named(ty, "boolean") || union(ty, &["boolean", "ImportNodeOptions"]),
@@ -126,6 +128,7 @@ fn compatible(signature: &Signature, params: &[Param]) -> bool {
                 Param::OptionalBool
                 | Param::CanvasOptions
                 | Param::OptionalIndex
+                | Param::OptionalIndexOrName
                 | Param::OptionalNullableString
                 | Param::OptionalNullToEmpty
                 | Param::OptionalText
@@ -277,6 +280,7 @@ impl Builder<'_> {
             | Param::HtmlText => (Text, 0),
             Param::Index => (Index, 0),
             Param::OptionalIndex => (Index, OPTIONAL),
+            Param::OptionalIndexOrName => (ArrayIndexOrText, OPTIONAL),
             Param::Boolean => (Boolean, 0),
             Param::NullToEmpty => (NullToEmpty, 0),
             Param::OptionalNullToEmpty => (NullToEmpty, OPTIONAL),

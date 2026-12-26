@@ -94,6 +94,7 @@ Browser 选择并固定 IDL 包；BrowserEnvironment 是可共享默认值，Pro
 1. [core](../../src/rust/core/src/document.rs) 解析初始 HTML 并提交快照。[Tree](../../src/rust/web/src/tree/arena.rs) 挂载后持有节点和文档状态。树序来自父子边，节点身份是会话内的槽位和代次。移动或收养不改变身份。
 2. [树变更](../../src/rust/web/src/tree/mutation.rs)、[选择器](../../src/rust/web/src/tree/selector.rs)和[集合](../../src/rust/web/src/tree/collection.rs)共享这份状态。查询时直接借用树，不重新解析 HTML。静态列表保存身份，实时列表按需读取或刷新。
 3. [bindings](../../src/rust/bindings/src/service/graph.rs) 将已暴露节点和集合的可达关系交给 [V8](../../src/cpp/bridge/links.cpp)。连接树由文档保活；脱离子树可由任一仍可达的子孙或集合保活。弱句柄回收后释放对应关系，未暴露且无引用的根在一次变更结束时回收。跨 Realm 复用已有包装器，不在不同 Isolate 之间共享对象。
+4. `document.all` 复用实时集合和 `SameObject` 保活边。Rust 链接器根据可信接口和 IDL 的实例标记指定可调用槽与不可检测标记。V8 适配层在实例模板上设置调用处理器和 `MarkAsUndetectable()`，不额外持有对象。参数计划中的 `ArrayIndexOrText` 先尝试 V8 数组索引转换，未取得索引时再转字符串。转换可能重入 JS，须在借用 Rust 树之前完成。
 
 ## DOM 事件与变更通知
 

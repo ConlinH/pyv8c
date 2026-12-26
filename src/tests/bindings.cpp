@@ -106,6 +106,20 @@ void TestAdoptionAndGc(pyv8c::Realm& a, pyv8c::Realm& b, v8::Isolate* vm) {
   Check(b, "removal.removedNodes[0] instanceof foreignDOM.Element && delete globalThis.removal");
   vm->LowMemoryNotification();
   if (!watched.IsEmpty() || !removal.IsEmpty()) throw std::runtime_error("observer leaked a record");
+  Check(b, R"JS((() => {
+    const doc = globalThis.extraDoc = foreignDOM.document.implementation.createHTMLDocument();
+    const all = globalThis.extraAll = Object.getOwnPropertyDescriptor(Document.prototype, 'all').get.call(doc);
+    all.extra = 17;
+    return all === doc.all && all instanceof foreignDOM.HTMLAllCollection &&
+           !(all instanceof HTMLAllCollection) && all(0) === doc.documentElement &&
+           HTMLAllCollection.prototype.item.call(all, 0) === all[0];
+  })())JS");
+  auto all = watch("extraAll");
+  Check(b, "delete globalThis.extraAll");
+  vm->LowMemoryNotification();
+  Check(b, "extraDoc.all.extra === 17 && delete globalThis.extraDoc");
+  vm->LowMemoryNotification();
+  if (!all.IsEmpty()) throw std::runtime_error("unreachable document retained its collection");
   Check(a, R"JS((() => {
     const parent = document.body.appendChild(document.createElement('section'));
     const child = parent.appendChild(document.createElement('span'));
@@ -238,7 +252,7 @@ void TestNodeRealms(pyv8c::Bindings& bindings, pyv8c::Realm& a, pyv8c::Realm& b,
     a.context()->Global()->Set(a.context(), v8::String::NewFromUtf8Literal(vm, "convert"), convert).Check();
     Check(a, R"JS(convert() && convert('a', document.body, '', null, undefined,
                   {toString() { return document.contains(document.body) ? 'b' : ''; }}))JS");
-    Check(a, "globalThis.foreignDOM = {document, Node, Element, DOMException, NodeList, URL, URLSearchParams, File}; true");
+    Check(a, "globalThis.foreignDOM = {document, Node, Element, DOMException, NodeList, HTMLAllCollection, URL, URLSearchParams, File}; true");
     auto key = v8::String::NewFromUtf8Literal(vm, "foreignDOM");
     auto foreign = a.context()->Global()->Get(a.context(), key).ToLocalChecked();
     v8::Context::Scope second(b.context());

@@ -77,26 +77,16 @@ impl Clock {
         } else {
             (!event.message.is_empty()).then_some(event.message.as_str())
         };
-        let has_body = event.name == "web_api.trace"
-            || message.is_some_and(|value| !value.is_empty())
-            || !event.fields.is_empty();
-        let body_needs_leading_space = event.name == "web_api.trace" || message.is_some();
+        let has_message = event.name == "web_api.trace" || message.is_some();
         if color {
-            if has_body {
-                write!(out, "\x1b[0m - {level}")?;
-                if body_needs_leading_space {
-                    out.push(b' ');
-                }
-            } else {
-                write!(out, "\x1b[0m |")?;
-            }
-        } else if has_body {
-            out.extend_from_slice(b" -");
-            if body_needs_leading_space {
-                out.push(b' ');
-            }
-        } else {
-            out.extend_from_slice(b" |");
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        out.extend_from_slice(b" |");
+        if color && (has_message || !event.fields.is_empty()) {
+            out.extend_from_slice(level.as_bytes());
+        }
+        if has_message {
+            out.push(b' ');
         }
         if event.name == "web_api.trace" {
             write_trace(out, &event.fields)?;
@@ -275,7 +265,7 @@ mod tests {
         Clock::default().loguru(&mut text, &event, false).unwrap();
         let text = String::from_utf8(text).unwrap();
         assert!(text.contains(
-            r##" | INFO     | Thread-3 | network | pyv8c.network:request:86 - network.response count=3 language="zh-CN""##
+            r##" | INFO     | Thread-3 | network | pyv8c.network:request:86 | network.response count=3 language="zh-CN""##
         ));
         assert_eq!(text.as_bytes().last(), Some(&10));
     }

@@ -1012,14 +1012,14 @@ def check_logging():
         text = text_path.read_text(encoding="utf-8")
         assert " | INFO     | Thread-" in text
         assert " | app | __main__:check_logging:" in text
-        assert text.endswith(" - runtime ready pages=2\n")
+        assert text.endswith(" | runtime ready pages=2\n")
         with Browser(log=LogConfig(output=root / "stub.log", level="TRACE")) as browser:
             page = browser.new_page()
             page.evaluate("try { new AudioContext() } catch {}")
             assert browser.logs.flush() >= 1
         stub_text = (root / "stub.log").read_text(encoding="utf-8")
         assert " | WARNING  | Thread-" in stub_text
-        assert " | web_api | pyv8c.bindings:unimplemented:- - AudioContext.constructor" in stub_text
+        assert " | web_api | pyv8c.bindings:unimplemented:- | AudioContext.constructor" in stub_text
         assert "AudioContext.constructor" in stub_text
         with Browser(log=LogConfig(output=json_path, format="jsonl")) as browser:
             assert browser.logs is not None

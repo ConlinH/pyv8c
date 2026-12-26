@@ -151,7 +151,7 @@ pub(super) fn link(package: &IdlPackage, target: Realm) -> Result<Plan> {
     let plan = &mut builder.plan;
     for row in &mut plan.interfaces {
         let members = &plan.members[row.first as usize..][..row.count as usize];
-        row.deferred = u32::from(
+        row.deferred = u8::from(
             row.shape == 0
                 && !members.iter().any(|m| {
                     m.kind == Install::ArrayIntrinsic as u32
@@ -274,6 +274,7 @@ impl Builder<'_> {
             parent,
             first: self.plan.members.len().try_into()?,
             slot: ABSENT,
+            call_slot: ABSENT,
             ..Default::default()
         };
         // V8 templates inherit prototype properties, but not legacy own
@@ -311,7 +312,7 @@ impl Builder<'_> {
                     "missing mutable property handler"
                 );
             }
-            item.named_non_masking = u32::from(!self.plan.dom_rules.hidden_collection_names);
+            item.named_non_masking = u8::from(!self.plan.dom_rules.hidden_collection_names);
             item.named = PropertyPolicy::storage(true, self.plan.dom_rules.hidden_collection_names);
             item.indexed = PropertyPolicy::storage(false, false);
         }
@@ -322,6 +323,7 @@ impl Builder<'_> {
             definition.name.as_str(),
             "NodeList"
                 | "HTMLCollection"
+                | "HTMLAllCollection"
                 | "DOMRectList"
                 | "StyleSheetList"
                 | "CSSRuleList"
@@ -329,7 +331,7 @@ impl Builder<'_> {
         ) {
             let named = matches!(
                 definition.name.as_str(),
-                "HTMLCollection" | "CSSStyleDeclaration"
+                "HTMLCollection" | "HTMLAllCollection" | "CSSStyleDeclaration"
             );
             let has = |kind: &str| {
                 definition
@@ -342,6 +344,10 @@ impl Builder<'_> {
                 "missing collection handlers"
             );
             item.indexed = PropertyPolicy::collection(false, false);
+            if definition.name == "HTMLAllCollection" {
+                ensure!(has("undetectable"), "missing undetectable instance handler");
+                item.undetectable = 1;
+            }
             if definition.name == "CSSStyleDeclaration" {
                 ensure!(
                     definition.handlers.iter().any(|h| h.kind == "named"
@@ -408,15 +414,31 @@ impl Builder<'_> {
                 let Some(property) = row.property else {
                     continue;
                 };
-                self.member(definition, property, row)
+                let member = self
+                    .member(definition, property, row)
                     .with_context(|| format!("member {}", row.key))?;
+                if definition.name == "HTMLAllCollection"
+                    && row.key == "item"
+                    && property.site == Site::Prototype
+                {
+                    ensure!(
+                        property.install == Install::Method,
+                        "invalid instance call target"
+                    );
+                    item.call_slot = member.slot;
+                }
+                self.plan.members.push(member);
             }
         }
+        ensure!(
+            item.undetectable == 0 || item.call_slot != ABSENT,
+            "missing instance call target"
+        );
         item.count = u32::try_from(self.plan.members.len())? - item.first;
         self.plan.interfaces.push(item);
         Ok(())
     }
-    fn member(&mut self, owner: &Definition, p: &Property, row: &Row<'_>) -> Result<()> {
+    fn member(&mut self, owner: &Definition, p: &Property, row: &Row<'_>) -> Result<Member> {
         let declaration = p.member.map(|i| &owner.members[i]);
         ensure!(
             row.desc.flags == p.flags,
@@ -499,8 +521,7 @@ impl Builder<'_> {
         if member.slot != ABSENT {
             self.plan.slots[member.slot as usize].returns_promise = u16::from(p.promise);
         }
-        self.plan.members.push(member);
-        Ok(())
+        Ok(member)
     }
 
     fn slot(

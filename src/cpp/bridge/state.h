@@ -48,7 +48,8 @@ struct State {
   }
   static void Call(const Info&);
   bool IllegalCall(Id index, const Info& info) const {
-    return view.interfaces[view.slots[index].owner].slot == index && !info.IsConstructCall();
+    const auto& type = view.interfaces[view.slots[index].owner];
+    return info.IsConstructCall() ? type.call_slot == index : type.slot == index;
   }
   void Invoke(Id, const Info&);
   void Observe(Id, const Info&);

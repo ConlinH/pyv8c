@@ -12,8 +12,7 @@ void TypeError(v8::Isolate* vm, const char* message) {
 bool ServiceInputs::Read(State& state, const Info& info) {
   auto* vm = state.vm;
   const auto ctx = vm->GetCurrentContext();
-  // No Rust borrow may span a ToString or dictionary getter. Do not retry
-  // a conversion if it throws. V8 propagates the original thrown value.
+  // No Rust borrow may span a ToString or dictionary getter.
   for (Id i = 0; i < count_; ++i) {
     const auto& param = params_[std::min<size_t>(i, params_.size() - 1)];
     auto& arg = inputs_[i];
@@ -55,6 +54,17 @@ bool ServiceInputs::Read(State& state, const Info& info) {
           return false;
         }
         if (!set_string()) return false;
+        break;
+      }
+      case Parameter::ArrayIndexOrText: {
+        // The index probe and fallback string conversion are separately observable.
+        v8::Local<v8::Uint32> index;
+        if (value->ToArrayIndex(ctx).ToLocal(&index)) {
+          arg.tag = ServiceInput::Index;
+          arg.payload = index->Value();
+        } else if (vm->IsExecutionTerminating() || !set_string()) {
+          return false;
+        }
         break;
       }
       case Parameter::Index: {

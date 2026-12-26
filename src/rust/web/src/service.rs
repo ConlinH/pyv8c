@@ -37,6 +37,7 @@ pub enum Param {
     ImportOptions,
     OptionalBool,
     OptionalIndex,
+    OptionalIndexOrName,
     OptionalNullableString,
     OptionalNullToEmpty,
     DefaultFalse,

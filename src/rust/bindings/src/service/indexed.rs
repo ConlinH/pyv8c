@@ -54,14 +54,14 @@ fn get(
             ..Default::default()
         }
     } else if let Some(list) = state.graph.collections.get_mut(&handle) {
-        let id = match key {
-            Property::Index(i) => list.item(&state.tree, i),
+        let value = match key {
+            Property::Index(i) => list.item(&state.tree, i).map(Value::Node),
             Property::Name(name) => list.named(&state.tree, &String::from_utf16_lossy(name)),
         }?;
         if !read {
             return Some(());
         }
-        s.output(Value::Node(id))?
+        s.output(value)?
     } else if !read {
         return match key {
             Property::Index(i) => {
