@@ -816,6 +816,18 @@ def probe_styles(page, url):
 
 
 LOADING = {
+    "/foreign": b"""<!doctype html><title>foreign</title><iframe name="nested"></iframe>
+<script>
+  addEventListener('message', event => {
+    const check = f => { try { return f() } catch (e) { return e.name } };
+    if (event.data !== 'ping') return;
+    parent.postMessage([event.source === parent, parent === top, parent.frames === top,
+      top.parent === top, top[1] === window, frameElement === null, top.length,
+      check(() => top.document), check(() => top.location.href), check(() => top.name = 'x'),
+      check(() => Object.defineProperty(top, 'x', {value:1})), typeof top.postMessage,
+      check(() => Object.getOwnPropertyDescriptor(top, 'document'))], event.origin);
+  });
+</script>""",
     "/styles": STYLES,
     "/styles.css": b"html {color:purple}",
     "/loading": b"""<!doctype html><base href="/assets/">
@@ -893,6 +905,36 @@ PROBE_LOADING = """void (async () => {
   let blocked;
   try { frame.contentWindow.document } catch (e) { blocked = e.name }
   state.cross = [frame.contentWindow === proxy, frame.contentDocument === null, blocked];
+  const check = f => { try { return f() } catch (e) { return e.name } };
+  const loc = proxy.location;
+  const describe = object => Reflect.ownKeys(object).map(key => {
+    const d = Object.getOwnPropertyDescriptor(object, key);
+    return [String(key), d.enumerable, d.configurable, d.writable, d.get?.name, d.set?.name,
+      typeof d.value, typeof d.value === 'function' && [d.value.name, d.value.length, d.value === object[key]]];
+  });
+  state.remote = [proxy.window === proxy, proxy.frames === proxy, proxy.self === proxy,
+    proxy.parent === window, proxy.top === window, proxy.opener === null, proxy.closed,
+    proxy.length, proxy.nested === proxy[0], proxy[0].top === window,
+    Object.getPrototypeOf(proxy) === null, Object.keys(proxy), describe(proxy), describe(loc),
+    proxy.location === loc, proxy.postMessage === proxy.postMessage,
+    Object.getOwnPropertyDescriptor(proxy, 'top').get.call(proxy) === window,
+    check(() => proxy.name), check(() => loc.href), check(() => 'document' in proxy),
+    check(() => Reflect.set(proxy, 'name', 'other')), check(() => delete proxy.document),
+    check(() => proxy[1]), check(() => proxy[Symbol.iterator]), proxy.then === undefined,
+    check(() => Object.getOwnPropertyDescriptor(window, 'document').get.call(proxy))];
+  const response = new Promise(resolve => addEventListener('message', e => {
+    if (e.source === proxy) resolve([e.origin === peer, e.data]);
+  }, {once:true}));
+  proxy.postMessage('ping', peer);
+  state.up = await response;
+  await load(() => loc.replace('/assets/child'));
+  state.back = [frame.contentWindow === proxy, proxy.document === frame.contentDocument,
+    document.location === location, document.implementation.createHTMLDocument().location === null,
+    proxy.document.location === proxy.location, proxy.location instanceof proxy.Location,
+    proxy.location.href === document.baseURI + 'child', proxy.location !== loc, proxy.parent === window];
+  await load(() => {proxy.location.href = peer + '/foreign'});
+  state.replaced = [frame.contentWindow === proxy, frame.contentDocument === null,
+    check(() => proxy.document), check(() => proxy.location.href)];
   frame.remove();
   state.removed = [length, frames[1] === undefined, frame.contentWindow === null,
     frame.contentDocument === null, proxy.closed];
@@ -969,8 +1011,8 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
-        if path in LOADING or path == "/foreign":
-            body = LOADING.get(path, b"<title>foreign</title>")
+        if path in LOADING:
+            body = LOADING[path]
             self.send_response(200)
             types = {".js": "text/javascript", ".css": "text/css"}
             self.send_header("Content-Type", types.get(Path(path).suffix, "text/html"))

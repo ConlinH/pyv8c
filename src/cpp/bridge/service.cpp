@@ -183,7 +183,12 @@ void State::Service(Id index, const Info& info) {
     id = ctx->GetEmbedderData(base + slot.cache)->IsObject();
   }
   ServiceReply out{};
-  if (!bindings_service(session, index, id, global ? RealmId(ctx) : 0, args.data(), args.size(), &out))
+  Id caller = 0;
+  if (slot.access != Slot::Ordinary && supplied) {
+    auto incumbent = vm->GetIncumbentContext();
+    caller = RealmId(incumbent.IsEmpty() ? vm->GetCurrentContext() : incumbent);
+  }
+  if (!bindings_service(session, index, id, global ? RealmId(ctx) : 0, caller, args.data(), args.size(), &out))
     throw std::runtime_error("Service failed");
   // Consume all borrowed output, including links, before a nested script
   // can mutate the backing storage or detach the current Realm.
@@ -254,7 +259,7 @@ void State::ReturnService(const Info& info, const ServiceReply& out, v8::Local<v
     case ServiceReply::Bind:
       return;
     case ServiceReply::Throw: {
-      auto exception = Wrap(ctx, out.brand, out.handle);
+      auto exception = Wrap(vm->GetCurrentContext(), out.brand, out.handle);
       if (!exception.IsEmpty()) vm->ThrowException(exception);
       return;
     }

@@ -1,5 +1,6 @@
 //! Only Rust owns call targets. Names identify capabilities while linking;
 //! a V8 callback uses just a slot in this particular immutable plan.
+pub(crate) mod access;
 pub(crate) mod coverage;
 mod data;
 mod effects;
@@ -346,7 +347,7 @@ impl Builder<'_> {
             item.indexed = PropertyPolicy::collection(false, false);
             if definition.name == "HTMLAllCollection" {
                 ensure!(has("undetectable"), "missing undetectable instance handler");
-                item.undetectable = 1;
+                item.instance_flags |= access::UNDETECTABLE;
             }
             if definition.name == "CSSStyleDeclaration" {
                 ensure!(
@@ -431,10 +432,11 @@ impl Builder<'_> {
             }
         }
         ensure!(
-            item.undetectable == 0 || item.call_slot != ABSENT,
+            item.instance_flags & access::UNDETECTABLE == 0 || item.call_slot != ABSENT,
             "missing instance call target"
         );
         item.count = u32::try_from(self.plan.members.len())? - item.first;
+        self.link_access(definition, &mut item)?;
         self.plan.interfaces.push(item);
         Ok(())
     }
@@ -519,7 +521,7 @@ impl Builder<'_> {
         }
         // The IDL result contract is independent of native/placeholder/override dispatch.
         if member.slot != ABSENT {
-            self.plan.slots[member.slot as usize].returns_promise = u16::from(p.promise);
+            self.plan.slots[member.slot as usize].returns_promise = u8::from(p.promise);
         }
         Ok(member)
     }

@@ -33,7 +33,8 @@ struct Interface {
   Id name, parent, first, count, slot, flags, length, prototype_flags;
   Shape shape;
   Id call_slot;
-  std::uint8_t deferred, error_prototype, named_non_masking, undetectable;
+  enum Flag : std::uint8_t { Undetectable = 1, CheckAccess = 2 };
+  std::uint8_t deferred, error_prototype, named_non_masking, instance_flags;
   PropertyPolicy indexed, named;
 };
 struct Member {
@@ -51,7 +52,8 @@ struct Slot {
   // Service cache: 0 none, positive Context slot, absent private receiver value.
   Route route;
   Id first, count, required, cache;
-  std::uint16_t returns_promise;
+  std::uint8_t returns_promise;
+  enum Access : std::uint8_t { Ordinary, SameOrigin, CrossOrigin } access;
   ShapeIn input;
 };
 // Immutable Web IDL conversions. Slot.first/count select a contiguous argument list.
@@ -152,7 +154,16 @@ Id bindings_global_realm(const Session*, Id origin, Id slot) noexcept;
 Id bindings_origin_token(const Session*, Id realm) noexcept;
 Id bindings_child(const Session*, Id realm, Id index) noexcept;
 Id bindings_retire_child(const Session*, Id root) noexcept;
-bool bindings_remote(Session*, Id target, const std::uint16_t* name, size_t len, ServiceReply*) noexcept;
+struct RemoteProperty {
+  Id name;
+  enum SymbolKey : Id { StringKey, Tag, HasInstance, Spreadable, Unknown } symbol;
+  Id getter, setter, method, length, target, flags;
+};
+static_assert(sizeof(RemoteProperty) == 32 && offsetof(Slot, access) == 29);
+const RemoteProperty* bindings_remote_keys(const Session*, Id brand, std::size_t* count) noexcept;
+bool bindings_remote(const Session*, Id target, Id brand, Id operation, Id symbol,
+                     const std::uint16_t* name, size_t len, RemoteProperty*) noexcept;
+bool bindings_access_error(Session*, ServiceReply*) noexcept;
 // Queries (read=false) report exceptions without materializing the value.
 bool bindings_index(Session*, std::uint64_t, Id, bool read, ServiceReply*) noexcept;
 bool bindings_named(Session*, std::uint64_t, const std::uint16_t*, std::size_t, bool read, ServiceReply*) noexcept;
@@ -163,7 +174,7 @@ bool bindings_set_named(Session*, std::uint64_t, const std::uint16_t*, std::size
 bool bindings_keys(Session*, std::uint64_t, bool, ServiceReply*) noexcept;
 bool bindings_mount(Session*, Id realm, std::uint64_t global, const char*, size_t, ServiceReply*) noexcept;
 bool bindings_environment(Session*, const char*, size_t, const void*) noexcept;
-bool bindings_service(Session*, Id, std::uint64_t, Id, const ServiceInput*, size_t, ServiceReply*) noexcept;
+bool bindings_service(Session*, Id, std::uint64_t, Id, Id caller, const ServiceInput*, size_t, ServiceReply*) noexcept;
 using Wake = void (*)(void*);
 using LogSink = bool (*)(void*, std::uint8_t, const char*, std::size_t);
 Session* bindings_open(const std::uint8_t*, std::size_t, std::uint64_t, const char*, Wake, void*,

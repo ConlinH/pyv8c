@@ -96,6 +96,12 @@ Browser 选择并固定 IDL 包；BrowserEnvironment 是可共享默认值，Pro
 3. [bindings](../../src/rust/bindings/src/service/graph.rs) 将已暴露节点和集合的可达关系交给 [V8](../../src/cpp/bridge/links.cpp)。连接树由文档保活；脱离子树可由任一仍可达的子孙或集合保活。弱句柄回收后释放对应关系，未暴露且无引用的根在一次变更结束时回收。跨 Realm 复用已有包装器，不在不同 Isolate 之间共享对象。
 4. `document.all` 复用实时集合和 `SameObject` 保活边。Rust 链接器根据可信接口和 IDL 的实例标记指定可调用槽与不可检测标记。V8 适配层在实例模板上设置调用处理器和 `MarkAsUndetectable()`，不额外持有对象。参数计划中的 `ArrayIndexOrText` 先尝试 V8 数组索引转换，未取得索引时再转字符串。转换可能重入 JS，须在借用 Rust 树之前完成。
 
+## 跨源属性访问
+
+原有跨域拦截器仅接收字符串读取，无法表达 V8 的 Symbol、属性描述符、操作类型和访问器身份。Rust 将 IDL 访问检查标志与可信能力取交集，给出可见键、读写槽和拒绝结果。子窗口索引、名称、来源和导航资格仍取自 Rust 的活动文档树。跨域访问不能回退到目标对象的同名 JS 属性。
+
+C++ 根据 V8 的安全令牌和真实接收者执行访问检查，按只读计划创建调用方 Realm 的函数及描述符。函数模板由当前 Isolate 保存，函数实例由 Realm 缓存。Rust 按活动文档登记 Location 句柄，Window 与 Document 通过同一条 SameObject 引用共享包装器。导航复用 WindowProxy，旧 Location 不得操作替换后的文档。转换参数、执行 getter 或调用 JS 前结束 Rust 借用。
+
 ## DOM 事件与变更通知
 
 - [Rust 事件派发](../../src/rust/web/src/events.rs)复用 EventTarget。派发开始时冻结节点到根的路径，按捕获、目标和冒泡推进。监听器中移动节点只改变下一次派发的路径。[V8 适配器](../../src/cpp/bridge/effects.cpp)在当前调用内保活路径上的包装器，按 Rust 返回的步骤执行监听器。宿主顶层派发允许在监听器返回后执行微任务检查点；同步 dispatchEvent 保留外层 JS 栈，终止中跳过检查点。

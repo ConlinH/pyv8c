@@ -73,6 +73,14 @@ impl Object {
         Self::new("DOMImplementation", None, ())
     }
 
+    pub fn location(realm: u32) -> Self {
+        Self::new("Location", None, realm)
+    }
+
+    pub fn location_realm(&self) -> Option<u32> {
+        (self.interface() == "Location").then(|| self.data.downcast_ref::<u32>().copied())?
+    }
+
     /// A legal IDL constructor without a domain implementation. Its brand
     /// comes from the loaded archive, not a second static capability list.
     pub fn placeholder(interface: &str, event_target: bool) -> Self {

@@ -195,13 +195,35 @@ impl Builder<'_> {
                 // PutForwards writes the referenced attribute, not the
                 // readonly object. Only accept the trusted forwarding pair.
                 let forwarded = item.readonly == Some(true)
-                    && item.name == "style"
-                    && named(&item.result, "CSSStyleDeclaration")
-                    && item
-                        .extended_attributes
-                        .iter()
-                        .any(|a| a == "PutForwards=cssText")
-                    && params == [Param::String];
+                    && match item.name.as_str() {
+                        "style" => {
+                            named(&item.result, "CSSStyleDeclaration")
+                                && item
+                                    .extended_attributes
+                                    .iter()
+                                    .any(|a| a == "PutForwards=cssText")
+                                && params == [Param::String]
+                        }
+                        "location" => {
+                            let ty = &item.result;
+                            let location = match owner.name.as_str() {
+                                "Window" => named(ty, "Location"),
+                                name if crate::service::document_location(name, &item.name) => {
+                                    slot.access = super::access::Access::SameOrigin;
+                                    ty.kind == "nullable"
+                                        && ty.inner.as_deref().is_some_and(|t| named(t, "Location"))
+                                }
+                                _ => false,
+                            };
+                            location
+                                && item
+                                    .extended_attributes
+                                    .iter()
+                                    .any(|a| a == "PutForwards=href")
+                                && params == [Param::UsvString]
+                        }
+                        _ => false,
+                    };
                 ensure!(
                     forwarded
                         || (item.readonly == Some(false)

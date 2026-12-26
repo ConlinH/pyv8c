@@ -87,7 +87,7 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
                           log, log_data,
                           &view, error, sizeof(error));
   if (!session) throw std::runtime_error(error);
-  if (view.version != 16 || view.size != sizeof(View) || view.global >= view.count) {
+  if (view.version != 17 || view.size != sizeof(View) || view.global >= view.count) {
     bindings_close(session);
     throw std::runtime_error("Invalid IDL plan ABI");
   }
@@ -201,6 +201,11 @@ void State::Invoke(Id index, const Info& info) try {
     vm->ThrowException(v8::Exception::TypeError(v8::String::NewFromUtf8(vm, message).ToLocalChecked()));
   };
   if (IllegalCall(index, info)) return type_error("Illegal constructor");
+  if (slot.access == Slot::SameOrigin && receiver != ctx->Global()) {
+    v8::Local<v8::Context> owner;
+    if (receiver->GetCreationContext().ToLocal(&owner) &&
+        owner->GetSecurityToken() != ctx->GetSecurityToken()) return DenyAccess();
+  }
   if (!overrides.empty()) {
     auto entry = overrides.find(index);
     if (entry != overrides.end() && (entry->second.callback || !entry->second.fixed.empty()))
@@ -208,8 +213,10 @@ void State::Invoke(Id index, const Info& info) try {
   }
   switch (slot.route) {
     case Route::Global: {
-      const auto target = bindings_global_realm(session, RealmId(ctx), index);
-      auto realm = target == RealmId(ctx) ? ctx : FindContext(target);
+      auto source = ctx;
+      if (!GlobalReceiver(slot, receiver, source)) return type_error("Illegal invocation");
+      const auto target = bindings_global_realm(session, RealmId(source), index);
+      auto realm = target == RealmId(source) ? source : FindContext(target);
       if (realm.IsEmpty()) return info.GetReturnValue().SetNull();
       return info.GetReturnValue().Set(realm->Global());
     }

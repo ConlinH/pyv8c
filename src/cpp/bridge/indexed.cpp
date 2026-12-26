@@ -9,6 +9,7 @@ using Policy = PropertyPolicy;
 static_assert(static_cast<int>(ReadOnly) == Policy::ReadOnly && static_cast<int>(DontEnum) == Policy::DontEnum &&
               static_cast<int>(DontDelete) == Policy::DontDelete);
 
+}  // namespace
 State* Owner(Local<Object> holder, Local<Context>& ctx) {
   if (!holder->GetCreationContext().ToLocal(&ctx) ||
       ctx->GetNumberOfEmbedderDataFields() <= State::kState)
@@ -16,58 +17,6 @@ State* Owner(Local<Object> holder, Local<Context>& ctx) {
   auto data = ctx->GetEmbedderData(State::kState);
   if (!data->IsExternal()) return nullptr;  // installation not yet complete
   return static_cast<State*>(data.As<External>()->Value(kExternalPointerTypeTagDefault));
-}
-
-// V8 performs a token comparison before this slow path. Access policy and
-// the set of properties available after a failed check come from Rust.
-bool Access(Local<Context> caller, Local<Object> holder, Local<Value>) {
-  Local<Context> target;
-  return holder->GetCreationContext().ToLocal(&target) &&
-         caller->GetSecurityToken() == target->GetSecurityToken();
-}
-
-Intercepted Remote(Local<Name> key, const PropertyCallbackInfo<Value>& info) try {
-  Local<Context> target;
-  auto* state = Owner(info.Holder(), target);
-  if (!state || !key->IsString()) return Intercepted::kNo;
-  auto* vm = state->vm;
-  auto current = vm->GetCurrentContext();
-  Local<Context> caller;
-  if (Owner(current->Global(), caller) != state) return Intercepted::kNo;
-  String::Value name(vm, key);
-  ServiceReply out{};
-  if (!*name || !bindings_remote(state->session, state->RealmId(target), *name, name.length(), &out))
-    return Intercepted::kNo;
-  auto result = info.GetReturnValue();
-  switch (out.kind) {
-    case ServiceReply::Window: {
-      auto ctx = state->FindContext(static_cast<Id>(out.handle));
-      if (ctx.IsEmpty()) return Intercepted::kNo;
-      result.Set(ctx->Global());
-      break;
-    }
-    case ServiceReply::Boolean: result.Set(out.number != 0); break;
-    case ServiceReply::Number: result.Set(out.number); break;
-    case ServiceReply::Null: result.SetNull(); break;
-    case ServiceReply::Undefined: result.SetUndefined(); break;
-    case ServiceReply::Throw: {
-      auto error = state->Wrap(current, out.brand, out.handle);
-      if (!error.IsEmpty()) vm->ThrowException(error);
-      break;
-    }
-    default: return Intercepted::kNo;
-  }
-  return Intercepted::kYes;
-} catch (...) {
-  return Intercepted::kNo;
-}
-
-Intercepted RemoteIndex(std::uint32_t key, const PropertyCallbackInfo<Value>& info) {
-  auto* vm = info.GetIsolate();
-  Local<String> text;
-  if (!Integer::NewFromUnsigned(vm, key)->ToString(vm->GetCurrentContext()).ToLocal(&text))
-    return Intercepted::kYes;
-  return Remote(text, info);
 }
 
 Local<Object> Descriptor(Isolate* vm, Local<Value> value, Id flags) {
@@ -78,6 +27,7 @@ Local<Object> Descriptor(Isolate* vm, Local<Value> value, Id flags) {
   return Object::New(vm, Null(vm), names, values, std::size(names));
 }
 
+namespace {
 bool Thrown(State& state, Local<Context> ctx, const ServiceReply& reply) {
   if (reply.kind != ServiceReply::Throw) return false;
   auto error = state.Wrap(ctx, reply.brand, reply.handle);
@@ -297,14 +247,9 @@ bool State::GlobalReceiver(const Slot& slot, v8::Local<v8::Object> receiver,
   if (slot.owner != view.global) return false;
   v8::Local<v8::Context> target;
   if (Owner(receiver, target) != this || receiver != target->Global() ||
-      ctx->GetSecurityToken() != target->GetSecurityToken()) return false;
+      (slot.access != Slot::CrossOrigin && ctx->GetSecurityToken() != target->GetSecurityToken())) return false;
   ctx = target;
   return true;
-}
-
-void State::Protect(v8::Local<v8::ObjectTemplate> instance) {
-  instance->SetAccessCheckCallbackAndHandler(
-      Access, v8::NamedPropertyHandlerConfiguration(Remote), v8::IndexedPropertyHandlerConfiguration(RemoteIndex));
 }
 
 void State::AttachProperties(v8::Local<v8::ObjectTemplate> instance, Id brand) {

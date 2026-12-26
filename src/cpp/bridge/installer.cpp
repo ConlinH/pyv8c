@@ -59,8 +59,8 @@ struct Installation {
     instance->SetInternalFieldCount(2);
     if (row.call_slot != absent)
       instance->SetCallAsFunctionHandler(State::Call, Integer::NewFromUnsigned(vm, row.call_slot));
-    if (row.undetectable) instance->MarkAsUndetectable();
-    if (i == view.global && std::string_view(view.strings + row.name) == "Window") State::Protect(instance);
+    if (row.instance_flags & Interface::Undetectable) instance->MarkAsUndetectable();
+    if (row.instance_flags & Interface::CheckAccess) state.Protect(instance, i);
     if (row.indexed || (state.trace_probes && state.trace_probes[i]))
       state.AttachProperties(instance, i);
     for (const auto& m : state.Members(row)) {

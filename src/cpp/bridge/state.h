@@ -11,6 +11,9 @@
 
 namespace pyv8c::bridge {
 using Info = v8::FunctionCallbackInfo<v8::Value>;
+struct State;
+State* Owner(v8::Local<v8::Object>, v8::Local<v8::Context>&);
+v8::Local<v8::Object> Descriptor(v8::Isolate*, v8::Local<v8::Value>, Id);
 struct State {
   explicit State(v8::Isolate*, std::span<const std::uint8_t>, std::uint64_t worker_id,
                  const char* worker_url, Bindings::Wake, void* wake_data,
@@ -38,7 +41,9 @@ struct State {
   void ReleaseWrapper(std::uint64_t) noexcept;
   void CreateContext(v8::Local<v8::Context>, Id replace);
   Result RunLoad(Id origin, bool nested);
-  static void Protect(v8::Local<v8::ObjectTemplate>);
+  void Protect(v8::Local<v8::ObjectTemplate>, Id);
+  void DenyAccess();
+  std::unordered_map<Id, v8::Global<v8::FunctionTemplate>> remote_templates;
   v8::Local<v8::String> Text(Id offset) const {
     return v8::String::NewFromUtf8(vm, view.strings + offset, v8::NewStringType::kInternalized)
         .ToLocalChecked();

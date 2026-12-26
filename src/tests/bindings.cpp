@@ -66,9 +66,18 @@ void TestAdoptionAndGc(pyv8c::Realm& a, pyv8c::Realm& b, v8::Isolate* vm) {
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', '');
     document.body.appendChild(frame);
-    try { return frame.contentWindow.document; }
-    catch (e) { return e instanceof DOMException && e.name === 'SecurityError'; }
-    finally { frame.remove(); }
+    const child = frame.contentWindow, loc = child.location;
+    const denied = fn => {
+      try { fn(); } catch (e) { return e instanceof DOMException && e.name === 'SecurityError'; }
+      return false;
+    };
+    const ok = child.parent === window && child.top === window && child.self === child &&
+      child.postMessage === child.postMessage && child.location === loc &&
+      denied(() => child.document) && denied(() => loc.href) &&
+      denied(() => Reflect.deleteProperty(child, 'top')) &&
+      denied(() => Object.getOwnPropertyDescriptor(window, 'document').get.call(child));
+    frame.remove();
+    return ok && child.closed;
   })())JS");
   // A foreign URL retains its live list. A cloned file belongs to the
   // receiving Realm, without rooting the source wrapper or the foreign URL.

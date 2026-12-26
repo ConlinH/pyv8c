@@ -45,6 +45,7 @@ enum Phase {
 }
 struct Document {
     node: NodeId,
+    location: Option<u64>,
     parent: Option<(Realm, NodeId)>,
     root: Realm,
     token: Realm,
@@ -175,6 +176,7 @@ impl Services {
             realm,
             Document {
                 node,
+                location: None,
                 parent,
                 root,
                 token,

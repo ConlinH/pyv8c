@@ -8,6 +8,10 @@ HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚�
 
 iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口代理身份及同源访问检查。移除或替换会使旧文档的任务和请求失效。每棵页面树最多 1,000 个 iframe、嵌套 32 层。
 
+跨源父子窗口可以读取 `window`、`self`、`frames`、`top`、`parent`、`length`、`closed`、`opener`，按索引或 iframe 名称访问子窗口，并通过 `postMessage` 通信。跨源 `contentDocument` 和 `frameElement` 返回 `null`。访问目标窗口的 `document`、`name` 或读取 `location.href` 会抛出 `SecurityError`。属性查询、描述符和枚举遵循独立的跨源访问规则。
+
+父窗口可用 `child.location = url`、`child.location.href = url` 或 `child.location.replace(url)` 导航后代 iframe，支持 HTTP(S)，相对地址按发起文档解析。同一活动文档的 `window.location` 和 `document.location` 指向同一对象，离线文档的 `location` 为 `null`。替换文档后，已保存的窗口代理按新来源检查权限，旧 Location 不能导航新文档。尚未实现顶层脚本导航、用户激活授权、会话历史和独立浏览器窗口管理。嵌入窗口上的 `focus()`、`blur()` 和 `close()` 不会切换系统焦点或关闭页面。
+
 HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块图和模块脚本。未实现 HTML 内联事件属性、完整 CSP/MIME/sandbox、站点隔离或完整 Window 错误事件。模块未实现时，经典 `nomodule` 脚本按 classic fallback 执行。
 
 ## DOM、选择器与表单

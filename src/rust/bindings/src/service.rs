@@ -21,26 +21,40 @@ use pyv8c_web::{
     tree::{self, Tree},
 };
 
+// Blink emits the unforgeable location accessor on concrete documents too.
+pub(super) fn document_location(owner: &str, key: &str) -> bool {
+    key == "location" && matches!(owner, "Document" | "HTMLDocument" | "XMLDocument")
+}
+
 pub fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Param]> {
+    let owner = if document_location(owner, key) {
+        "Document"
+    } else {
+        owner
+    };
     match (owner, key, action) {
         (
             "Window",
             "document" | "navigator" | "screen" | "performance" | "length" | "closed"
-            | "frameElement",
+            | "frameElement" | "location" | "opener",
             Action::Get,
         ) => Some(&[]),
+        ("Window", "blur" | "close" | "focus", Action::Method) => Some(&[]),
+        ("Window" | "Document", "location", Action::Set)
+        | ("Location", "href", Action::Set)
+        | ("Location", "replace" | "assign", Action::Method) => Some(&[Param::UsvString]),
         ("WorkerGlobalScope", "location" | "navigator" | "performance" | "origin", Action::Get) => {
             Some(&[])
         }
         ("DedicatedWorkerGlobalScope", "name", Action::Get) => Some(&[]),
         (
-            "WorkerLocation",
+            "WorkerLocation" | "Location",
             "origin" | "protocol" | "host" | "hostname" | "port" | "pathname" | "search" | "hash"
             | "href",
             Action::Get,
         )
-        | ("WorkerLocation", "toString", Action::Method) => Some(&[]),
-        ("Document", "defaultView" | "cookie", Action::Get)
+        | ("WorkerLocation" | "Location", "toString", Action::Method) => Some(&[]),
+        ("Document", "defaultView" | "cookie" | "location", Action::Get)
         | ("HTMLIFrameElement", "contentWindow" | "contentDocument", Action::Get) => Some(&[]),
         ("Performance", "now", Action::Method) | ("Performance", "timeOrigin", Action::Get) => {
             Some(&[])
@@ -317,7 +331,14 @@ impl Session {
         }
         Some(out)
     }
-    fn serve(&mut self, slot: u32, receiver: u64, window: u32, inputs: &[Input]) -> Option<Output> {
+    fn serve(
+        &mut self,
+        slot: u32,
+        receiver: u64,
+        window: u32,
+        caller: u32,
+        inputs: &[Input],
+    ) -> Option<Output> {
         self.services.graph.links.clear();
         let row = self.plan.slots.get(slot as usize)?;
         if row.kind != super::plan::SERVICE {
@@ -418,7 +439,10 @@ impl Session {
                 };
                 return self.output(Value::Number(dimension.into()));
             }
-            if matches!(key, "length" | "closed" | "frameElement") {
+            if matches!(
+                key,
+                "length" | "closed" | "frameElement" | "opener" | "blur" | "close" | "focus"
+            ) {
                 return self.output(self.window_property(window, key)?);
             }
             let intrinsic = match key {
@@ -451,6 +475,19 @@ impl Session {
         } else if !worker_global && !super::call::bindings_receiver(self, slot, receiver, false) {
             return None;
         }
+        if (interface == "Window" && key == "location") || document_location(interface, key) {
+            let realm = if interface != "Window" {
+                let doc = *self.services.graph.nodes.get(&receiver)?;
+                self.services.loading.owner(doc).unwrap_or_default()
+            } else {
+                window
+            };
+            return if action == Action::Set {
+                self.navigate_location(caller, realm, args.first()?.text()?)
+            } else {
+                self.location(realm)
+            };
+        }
         if interface == "HTMLCanvasElement" && key == "getContext" {
             return self.canvas_context(receiver, &args);
         }
@@ -482,6 +519,17 @@ impl Session {
                 len: svc.output.len(),
                 ..Default::default()
             });
+        }
+        if interface == "Location" {
+            let realm = self.objects.get(&receiver)?.location_realm()?;
+            if let Some(address) = args.first() {
+                return self.navigate_location(caller, realm, address.text()?);
+            }
+            let Some(url) = self.services.location_url(realm) else {
+                return self.output(Value::Text(String::new()));
+            };
+            let address = pyv8c_web::values::Address::parse(url, None).ok()?;
+            return self.output(Value::Text(String::from_utf16_lossy(&address.read(key)?)));
         }
         if interface == "WorkerLocation" {
             let info = self.messages.worker()?;
@@ -640,6 +688,7 @@ unsafe extern "C" fn bindings_service(
     slot: u32,
     receiver: u64,
     window: u32,
+    caller: u32,
     args: *const Input,
     len: usize,
     out: &mut Output,
@@ -665,13 +714,13 @@ unsafe extern "C" fn bindings_service(
             ) {
                 // Immutable scalar/array snapshots cannot expose nodes or schedule work.
                 *out = s
-                    .serve(slot, receiver, window, inputs)
+                    .serve(slot, receiver, window, caller, inputs)
                     .ok_or(Failure::Contract("environment result"))?;
                 return Ok(());
             }
             let bytes = s.external_bytes();
             *out = s
-                .serve(slot, receiver, window, inputs)
+                .serve(slot, receiver, window, caller, inputs)
                 .ok_or(Failure::Contract("service result"))?;
             s.finish_links(out)
                 .ok_or(Failure::Contract("service object links"))?;

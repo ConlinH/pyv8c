@@ -32,7 +32,7 @@ struct Interface {
     deferred: u8,
     error_prototype: u8,
     named_non_masking: u8,
-    undetectable: u8,
+    instance_flags: u8,
     indexed: plan::PropertyPolicy,
     named: plan::PropertyPolicy,
 }
@@ -59,7 +59,8 @@ struct Slot {
     count: u32,
     required: u32,
     cache: u32,
-    returns_promise: u16,
+    returns_promise: u8,
+    access: plan::access::Access,
     input: plan::EffectInput,
 }
 #[repr(C)]
@@ -92,6 +93,7 @@ struct Plan {
     dom_rules: pyv8c_web::tree::DomRules,
     classes: std::collections::HashMap<String, u32>,
     interfaces: Vec<Interface>,
+    remote: std::collections::HashMap<u32, Vec<plan::access::PropertyView>>,
     members: Vec<Member>,
     inherited_instance_members: std::collections::HashSet<usize>,
     strings: Vec<u8>,

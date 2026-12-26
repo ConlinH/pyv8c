@@ -1,6 +1,7 @@
 //! Frame identity survives document replacement, but not DOM removal.
 use super::*;
 use crate::diagnostics::{Reporter, runtime_log};
+use crate::plan::access::PropertyView;
 use pyv8c_web::exception::DomException;
 
 pub(super) struct Child {
@@ -24,6 +25,7 @@ impl Loading {
     }
     fn global(&self, realm: Realm, key: &str) -> Realm {
         match key {
+            "parent" | "top" if !self.documents.contains_key(&realm) => 0,
             "parent" => self
                 .documents
                 .get(&realm)
@@ -43,7 +45,79 @@ impl Loading {
         self.frames.values().filter(|c| c.parent == realm).count() as u32
     }
 }
+impl Services {
+    pub(in crate::service) fn location_url(&self, realm: Realm) -> Option<&str> {
+        self.tree
+            .document_url(self.loading.documents.get(&realm)?.node)
+    }
+}
 impl Session {
+    // Both Window and Document expose the same live wrapper. A replacement
+    // document gets a new identity even when its WindowProxy is reused.
+    pub(in crate::service) fn location(&mut self, realm: Realm) -> Option<Output> {
+        let Some(doc) = self.services.loading.documents.get(&realm) else {
+            return self.output(Value::Null);
+        };
+        let brand = self.class_id("Location")?;
+        let handle = if let Some(id) = doc.location.filter(|id| self.objects.contains_key(id)) {
+            id
+        } else {
+            let anchor = *self.services.graph.pins.get(&doc.node)?;
+            let id = self.insert(pyv8c_web::Object::location(realm));
+            self.services.loading.documents.get_mut(&realm)?.location = Some(id);
+            self.services
+                .graph
+                .retain(id, anchor, crate::service::graph::Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            brand,
+            handle,
+            ..Default::default()
+        })
+    }
+    pub(in crate::service) fn navigate_location(
+        &mut self,
+        caller: Realm,
+        target: Realm,
+        input: &str,
+    ) -> Option<Output> {
+        let load = &self.services.loading;
+        let (Some(from), Some(to)) = (load.documents.get(&caller), load.documents.get(&target))
+        else {
+            return Some(Output::default());
+        };
+        // A cross-origin child cannot redirect its ancestors. Only navigate
+        // live descendants, never a new occupant of a stale Location.
+        let mut ancestor = target;
+        while ancestor != caller {
+            let Some((parent, _)) = load.documents.get(&ancestor).and_then(|d| d.parent) else {
+                return self.output(denied());
+            };
+            ancestor = parent;
+        }
+        let Some((parent, node)) = to.parent else {
+            return self.output(Value::Throw(DomException::new(
+                "Top-level script navigation is unavailable".into(),
+                "NotSupportedError".into(),
+            )));
+        };
+        if !load.frames.get(&node).is_some_and(|f| f.active == target) {
+            return Some(Output::default());
+        }
+        let Ok(url) = resolve(input, Some(&self.services.tree.base_uri(from.node))) else {
+            return self.output(Value::Throw(DomException::new(
+                "Invalid navigation URL".into(),
+                "SyntaxError".into(),
+            )));
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return self.output(denied());
+        }
+        self.request_frame(parent, node, url.into(), None, from.referrer.clone(), false);
+        Some(Output::default())
+    }
     pub(super) fn prepare_frame(&mut self, realm: Realm, node: NodeId, run: &mut Run) {
         let reporter = Reporter::for_session(self);
         let tree = &self.services.tree;
@@ -88,17 +162,8 @@ impl Session {
         initial: bool,
         run: &mut Run,
     ) {
-        let reporter = Reporter::for_session(self);
-        let id = self.allocate_id();
-        let load = &mut self.services.loading;
         let tree = &self.services.tree;
-        let Some(frame) = load.frames.get_mut(&node).filter(|f| f.parent == realm) else {
-            return;
-        };
-        if let Some(old) = frame.ticket.take() {
-            load.cancel(old);
-        }
-        let Some(doc) = load.documents.get(&realm) else {
+        let Some(doc) = self.services.loading.documents.get(&realm) else {
             return;
         };
         let srcdoc = tree[node].attr("srcdoc");
@@ -115,6 +180,33 @@ impl Session {
             run.push(Operation::Dispatch(realm, node, c"load"));
             return;
         }
+        self.request_frame(
+            realm,
+            node,
+            url,
+            srcdoc.map(str::to_owned),
+            doc.referrer.clone(),
+            initial,
+        );
+    }
+    fn request_frame(
+        &mut self,
+        realm: Realm,
+        node: NodeId,
+        url: String,
+        srcdoc: Option<String>,
+        referrer: String,
+        initial: bool,
+    ) {
+        let reporter = Reporter::for_session(self);
+        let id = self.allocate_id();
+        let load = &mut self.services.loading;
+        let Some(frame) = load.frames.get_mut(&node).filter(|f| f.parent == realm) else {
+            return;
+        };
+        if let Some(old) = frame.ticket.take() {
+            load.cancel(old);
+        }
         runtime_log!(reporter, 1, "iframe.navigation.started", {"parent_realm":realm,"node":format!("{node:?}"),"ticket":id,"source":if srcdoc.is_some(){"srcdoc"}else{"src"},"url":pyv8c_web::http::diagnostic_url(&url),"initial":initial});
         let frame = load.frames.get_mut(&node).unwrap();
         frame.waiting = true;
@@ -127,9 +219,9 @@ impl Session {
                 crate::resource_abi::FRAME
             },
             url,
-            doc.referrer.clone(),
+            referrer,
         );
-        command.source = srcdoc.unwrap_or_default().to_owned();
+        command.source = srcdoc.unwrap_or_default();
         load.requests.insert(id, (realm, Destination::Frame(node)));
         load.outgoing.push(command);
     }
@@ -163,6 +255,9 @@ impl Session {
     pub(in crate::service) fn window_property(&self, realm: Realm, key: &str) -> Option<Value> {
         let load = &self.services.loading;
         let value = match key {
+            "opener" => Value::Null,
+            // Embedded windows have no independent UI or script-opened top level.
+            "blur" | "focus" | "close" => Value::Undefined,
             "length" => Value::Number(load.length(realm).into()),
             "closed" => Value::Bool(!self.timelines.contains_key(&realm)),
             "frameElement" => load
@@ -217,43 +312,78 @@ extern "C" fn bindings_child(s: &Session, realm: Realm, index: u32) -> Realm {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bindings_remote(
-    s: &mut Session,
+    s: &Session,
     realm: Realm,
+    brand: u32,
+    operation: u32,
+    symbol: u32,
     name: *const u16,
     len: usize,
-    out: *mut Output,
+    out: *mut PropertyView,
 ) -> bool {
+    // Operation order follows TraceProperty::Kind.
+    const HAS: u32 = 0;
+    const DESCRIBE: u32 = 1;
+    const GET: u32 = 2;
+    const SET: u32 = 3;
     crate::reply(out, || {
-        let key = if name.is_null() {
-            String::new()
+        let rows = s.plan.remote.get(&brand)?;
+        if operation > SET {
+            return None;
+        }
+        let key = if symbol != 0 {
+            ""
         } else {
-            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, len) })
+            if name.is_null() || len > i32::MAX as usize {
+                return None;
+            }
+            let units = unsafe { std::slice::from_raw_parts(name, len) };
+            &String::from_utf16(units).ok()?
         };
+        if let Some(row) = rows
+            .iter()
+            .find(|r| r.symbol == symbol && (symbol != 0 || s.name(r.name) == key))
+        {
+            // Fallback strings are readable but not queryable in Blink.
+            return match operation {
+                SET if row.setter == u32::MAX => None,
+                GET if row.getter == u32::MAX && row.setter != u32::MAX => None,
+                HAS if symbol == 0 && key == "then" => None,
+                _ => Some(*row),
+            };
+        }
+        if symbol != 0 || brand != s.plan.global || operation == SET || key.is_empty() {
+            return None;
+        }
         if let Ok(index) = key.parse::<u32>()
             && index != u32::MAX
             && index.to_string() == key
         {
-            let id = bindings_child(s, realm, index);
-            if id != 0 {
-                return Some(Output {
-                    kind: Kind::Window,
-                    handle: id.into(),
-                    ..Default::default()
-                });
-            }
+            let target = bindings_child(s, realm, index);
+            return (target != 0).then(|| PropertyView::child(target, true));
         }
-        match key.as_str() {
-            "window" | "self" | "frames" | "top" | "parent" => Some(Output {
-                kind: Kind::Window,
-                handle: s.services.loading.global(realm, &key).into(),
-                ..Default::default()
-            }),
-            "length" | "closed" => s.output(s.window_property(realm, &key)?),
-            "then" => Some(Output::default()),
-            _ => s.output(Value::Throw(DomException::new(
-                "Blocked a frame with a different origin".into(),
-                "SecurityError".into(),
-            ))),
+        if !matches!(operation, GET | DESCRIBE) {
+            return None;
         }
+        let load = &s.services.loading;
+        let tree = &s.services.tree;
+        let root = load.documents.get(&realm)?.node;
+        tree.subtree(root).find_map(|node| {
+            let frame = load.frames.get(&node)?;
+            (frame.parent == realm && tree[node].attr("name") == Some(key))
+                .then(|| PropertyView::child(frame.active, false))
+        })
     })
+}
+
+fn denied() -> Value {
+    Value::Throw(DomException::new(
+        "Blocked a frame with a different origin".into(),
+        "SecurityError".into(),
+    ))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn bindings_access_error(s: &mut Session, out: *mut Output) -> bool {
+    crate::reply(out, || s.output(denied()))
 }

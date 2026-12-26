@@ -47,6 +47,7 @@ const _: () = assert!(
         && std::mem::offset_of!(Interface, named) == 50
         && size_of::<Member>() == 36
         && size_of::<Slot>() == 32
+        && std::mem::offset_of!(Slot, access) == 29
         && std::mem::offset_of!(Slot, input) == 30
         && size_of::<Arg>() == 16
         && size_of::<Reply>() == 40
@@ -237,7 +238,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 16,
+            version: 17,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,
