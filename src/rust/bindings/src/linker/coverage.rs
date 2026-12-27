@@ -160,7 +160,7 @@ fn report(package: &IdlPackage, realm: Realm, query: Option<(&str, &str)>) -> Re
 }
 
 // Resolve only the selected executor. No member-name index or paths in the runtime plan.
-fn implementation(target: crate::Target) -> Option<Value> {
+pub(super) fn implementation(target: crate::Target) -> Option<Value> {
     use crate::{
         Target,
         api::{dom::Handler, events::Effect},
@@ -192,12 +192,12 @@ fn implementation(target: crate::Target) -> Option<Value> {
             Handler::Exception => "dom",
         },
         Target::Effect(effect) => match effect {
-            Effect::Abort => "pyv8c_web::runtime::events::abort",
+            Effect::Abort => "events::abort",
             Effect::Click => "html::activation",
-            Effect::Handler | Effect::Listener => "pyv8c_web::runtime::events::target",
+            Effect::Handler | Effect::Listener => "events::target",
             Effect::Registry | Effect::Super => "dom::custom_elements",
             Effect::Focus => "html::focus",
-            Effect::Event => "pyv8c_web::runtime::events::event",
+            Effect::Event => "events::event",
             Effect::Timer => "timers",
             Effect::Forms => "html::forms",
             Effect::Observer => "dom::mutation_observer",
@@ -209,10 +209,10 @@ fn implementation(target: crate::Target) -> Option<Value> {
     }
     let mut result = json!({"bindings":format!("src/rust/bindings/src/api/{path}.rs")});
     let web = match target {
-        Target::Dom(Handler::Node) => Some("tree"),
-        Target::Dom(Handler::Exception) => Some("exception"),
-        Target::Environment => Some("environment"),
-        Target::Style => Some("tree/style"),
+        Target::Dom(Handler::Node) => Some("dom/tree/mod"),
+        Target::Dom(Handler::Exception) => Some("primitives/exception"),
+        Target::Environment => Some("runtime/environment"),
+        Target::Style => Some("dom/tree/style"),
         _ => None,
     };
     if let Some(web) = web {

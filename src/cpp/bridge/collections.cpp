@@ -78,7 +78,7 @@ Local<Object> Prototype(Local<Context> ctx, Local<String> tag) {
       !proto->DefineOwnProperty(ctx, name, next, DontEnum).FromMaybe(false) ||
       !proto
            ->DefineOwnProperty(ctx, Symbol::GetToStringTag(vm), tag,
-                               static_cast<PropertyAttribute>(DontEnum | ReadOnly))
+                               static_cast<PropertyAttribute>(v8::DontEnum | v8::ReadOnly))
            .FromMaybe(false) ||
       !ctx->Global()->SetPrivate(ctx, key, proto).FromMaybe(false))
     return {};
@@ -148,7 +148,7 @@ struct Descriptor {
   bool Accessors() const { return !get.IsEmpty() || !set.IsEmpty(); }
   Id Facts() const {
     Id flags = Accessors() ? Accessor : 0;
-    if (!writable.IsEmpty() && writable->IsFalse()) flags |= ReadOnly;
+    if (!writable.IsEmpty() && writable->IsFalse()) flags |= DescriptorFacts::ReadOnly;
     if (!configurable.IsEmpty()) flags |= configurable->IsTrue() ? Configurable : NonConfigurable;
     if (!enumerable.IsEmpty()) flags |= enumerable->IsTrue() ? Enumerable : NonEnumerable;
     return flags;

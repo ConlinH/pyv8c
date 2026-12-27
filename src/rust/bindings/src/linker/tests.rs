@@ -25,6 +25,17 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             status["actions"]["Window:Response:prototype:status:get"]["implementation"]["bindings"],
             "src/rust/bindings/src/api/fetch/response.rs"
         );
+        let doc_all = coverage::find(&package, "Document.all")?;
+        assert_eq!(
+            doc_all["actions"]["Window:Document:prototype:all:get"]["implementation"]["web"],
+            "src/rust/web/src/dom/tree/mod.rs"
+        );
+        let add_listener = coverage::find(&package, "EventTarget.addEventListener")?;
+        assert_eq!(
+            add_listener["actions"]["Window:EventTarget:prototype:addEventListener:call"]["implementation"]
+                ["bindings"],
+            "src/rust/bindings/src/api/events/target.rs"
+        );
         let worker = link(&package, Realm::DedicatedWorker)?;
         assert_eq!(worker.interfaces.len(), workers);
         assert!(worker.inherits(worker.global, worker.classes["WorkerGlobalScope"]));
@@ -69,6 +80,19 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             DATA
         );
         let plan = link(&package, Realm::Window)?;
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        for call in plan.calls.iter().chain(&worker.calls) {
+            if let Some(entry) = coverage::implementation(call.target) {
+                for field in ["bindings", "web"] {
+                    if let Some(rel) = entry.get(field).and_then(|v| v.as_str()) {
+                        assert!(
+                            repo_root.join(rel).is_file(),
+                            "coverage implementation {field} path missing: {rel}"
+                        );
+                    }
+                }
+            }
+        }
         for iface_name in [
             "BroadcastChannel",
             "NamedNodeMap",

@@ -75,6 +75,21 @@ def _close(proc: subprocess.Popen, timeout: int = 5) -> None:
             return True
 
         user.EnumWindows(close_window, 0)
+    elif sys.platform == "darwin":
+        script = (
+            'ObjC.import("AppKit"); '
+            f"const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({proc.pid}); "
+            "!app.isNil() && app.terminate;"
+        )
+        result = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if result.returncode != 0 or result.stdout.strip() != "true":
+            proc.terminate()
     else:
         proc.terminate()
     try:

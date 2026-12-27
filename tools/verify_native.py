@@ -129,6 +129,7 @@ def main() -> None:
     )
 
     env = os.environ.copy()
+    previous_bssl = env.get("BORING_BSSL_PATH")
     env["PYV8C_RUNTIME_SDK"] = str(sdk_dir)
     env["CARGO_TARGET_DIR"] = str(cargo_dir)
     env["CMAKE_GENERATOR"] = "Ninja"
@@ -233,7 +234,12 @@ def main() -> None:
             cmd.extend(["--verify-python", args.free_threaded])
         if not args.navigation:
             cmd.append("--standalone")
-        run(cmd, env=env)
+        wheel_env = env.copy()
+        if previous_bssl is None:
+            wheel_env.pop("BORING_BSSL_PATH", None)
+        else:
+            wheel_env["BORING_BSSL_PATH"] = previous_bssl
+        run(cmd, env=wheel_env)
 
 
 if __name__ == "__main__":
