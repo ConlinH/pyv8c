@@ -47,6 +47,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
             if !t.reads.is_empty()
                 || t.resources.runnable()
                 || load.runnable(realm)
+                || session.modules.runnable(realm)
                 || session.messages.runnable(realm)
             {
                 return 0;
@@ -99,6 +100,7 @@ extern "C" fn bindings_begin_task(
             .filter(|(r, t)| {
                 load.root(**r) == realm
                     && (load.runnable(**r)
+                        || session.modules.runnable(**r)
                         || session.messages.runnable(**r)
                         || !t.reads.is_empty()
                         || t.resources.runnable()
@@ -149,7 +151,7 @@ extern "C" fn bindings_begin_task(
                     selected.resolver = target;
                 }
                 4 => {
-                    if !session.dom.loading.runnable(realm) {
+                    if !session.dom.loading.runnable(realm) && !session.modules.runnable(realm) {
                         continue;
                     }
                     selected.load = true;
@@ -175,6 +177,7 @@ extern "C" fn bindings_cancel_deliveries(session: &mut Session, realm: u32) {
         t.reads.clear();
         t.resources.reset();
     }
+    session.modules.cancel_dynamic_imports(realm);
 }
 
 #[unsafe(no_mangle)]

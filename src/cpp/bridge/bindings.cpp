@@ -2,6 +2,7 @@
 #include "bridge/state.h"
 #include "bridge/effects.h"
 #include "bridge/data.h"
+#include "bridge/modules.h"
 #include "bridge/observers.h"
 #include <effects.h>
 #include <stdexcept>
@@ -106,7 +107,9 @@ void RetireRealm(v8::Local<v8::Context> ctx) noexcept {
 }
 
 void State::ClearRealmHandles(v8::Local<v8::Context> ctx) noexcept {
-  contexts.erase(RealmId(ctx));
+  const auto id = RealmId(ctx);
+  contexts.erase(id);
+  ClearRealmModules(*this, id);
   for (auto key : {LoadKey(), TimerKey(), ResolverKey()})
     ctx->SetEmbedderData(key, v8::Undefined(vm));
 }
@@ -123,10 +126,13 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
     bindings_close(session);
     throw std::runtime_error("Invalid IDL plan ABI");
   }
+  RegisterModuleCallbacks(*this);
 }
 State::~State() {
   if (tracks_external) vm->RemoveGCEpilogueCallback(AfterGc, this);
   if (reported_bytes) external.Decrease(vm, reported_bytes);
+  ClearAllRealmModules(*this);
+  UnregisterModuleCallbacks(*this);
   contexts.clear();
   wrappers.clear();
   bindings_close(session);

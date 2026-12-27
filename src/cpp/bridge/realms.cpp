@@ -1,6 +1,7 @@
 #include "bridge/state.h"
 #include "bridge/data.h"
 #include "bridge/effects.h"
+#include "bridge/modules.h"
 #include <effects.h>
 #include <cstdio>
 #include <optional>
@@ -87,8 +88,10 @@ Result State::RunLoad(Id origin, bool nested) {
     v8::Context::Scope scope(ctx);
     v8::TryCatch caught(vm);
     auto* queue = ctx->GetMicrotaskQueue();
-    auto doc = ctx->GetEmbedderData(kBrands + view.count).As<v8::Object>();
-    if (step.result.kind == ServiceReply::Object && WrapService(ctx, doc, step.result).IsEmpty())
+    auto doc_val = ctx->GetEmbedderData(kBrands + view.count);
+    auto doc = doc_val->IsObject() ? doc_val.As<v8::Object>() : v8::Local<v8::Object>();
+    if (step.result.kind == ServiceReply::Object && !doc.IsEmpty() &&
+        WrapService(ctx, doc, step.result).IsEmpty())
       throw std::logic_error("Invalid load target");
     bool ok = true;
     switch (step.kind) {
@@ -129,7 +132,13 @@ Result State::RunLoad(Id origin, bool nested) {
         if (step.url_len &&
             String::NewFromUtf8(vm, step.url, NewStringType::kNormal,
                                 static_cast<int>(step.url_len)).ToLocal(&url_text)) {
-          origin.emplace(url_text);
+          Local<Data> host_opts;
+          if (step.result.brand != 0) {
+            auto opts = PrimitiveArray::New(vm, 1);
+            opts->Set(vm, 0, url_text);
+            host_opts = opts;
+          }
+          origin.emplace(url_text, 0, 0, false, -1, Local<Value>(), false, false, false, host_opts);
         }
         Local<Script> compiled;
         Local<Value> ignored;
@@ -145,6 +154,21 @@ Result State::RunLoad(Id origin, bool nested) {
           DrainReactions();
         break;
       }
+      case LoadStep::CompileModule: {
+        const auto res = CompileModuleStep(*this, ctx, step);
+        if (res.status == Result::Terminated) return res;
+        break;
+      }
+      case LoadStep::EvaluateModule: {
+        const auto res = EvaluateModuleStep(*this, ctx, step, nested);
+        if (res.status == Result::Terminated) return res;
+        break;
+      }
+      case LoadStep::SettleImport: {
+        const auto res = SettleImportStep(*this, ctx, step);
+        if (res.status == Result::Terminated) return res;
+        break;
+      }
       case LoadStep::Lifecycle:
         ok = DispatchLifecycle(ctx, step.target & 1, step.data, step.target & 2, !nested);
         break;
@@ -156,7 +180,8 @@ Result State::RunLoad(Id origin, bool nested) {
     }
     if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
     if (!ok || caught.HasCaught()) return {Result::Exception, "Engine load action failed"};
-    const bool checkpoint = step.kind == LoadStep::Script || step.kind == LoadStep::Lifecycle ||
+    const bool checkpoint = step.kind == LoadStep::Script || step.kind == LoadStep::EvaluateModule ||
+                            step.kind == LoadStep::SettleImport || step.kind == LoadStep::Lifecycle ||
                             step.kind == LoadStep::Dispatch ||
                             (step.kind == LoadStep::RejectTypeError && step.checkpoint);
     if (!nested && checkpoint && queue) queue->PerformCheckpoint(vm);

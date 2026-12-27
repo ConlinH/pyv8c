@@ -250,6 +250,9 @@ unsafe extern "C" fn bindings_resource_complete(
         if s.messages.complete(id, response.kind != abi::SUCCESS) {
             return true;
         }
+        if s.complete_module_fetch(id, response) {
+            return true;
+        }
         let load = &mut s.dom.loading;
         let success = if response.kind == abi::SUCCESS {
             let Some(url) = (unsafe { response.url.text() }) else {

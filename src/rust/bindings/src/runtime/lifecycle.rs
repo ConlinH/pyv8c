@@ -32,6 +32,7 @@ impl Session {
         crate::api::events::retire(self, realm);
         self.input.retire(realm);
         self.custom_elements.retire(realm, &mut self.objects);
+        self.modules.retire(realm, &mut self.dom.loading.outgoing);
         let load = &mut self.dom.loading;
         if let Some(mut t) = self.timelines.remove(&realm)
             && load.root(realm) != realm

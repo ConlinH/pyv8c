@@ -1,6 +1,6 @@
 //! Each synchronous DOM invocation gets a separate continuation. Reentrancy
 //! cannot consume actions belonging to a suspended parser or outer listener.
-use super::*;
+use super::{modules::GraphOutcome, *};
 use crate::diagnostics::{Reporter, runtime_log};
 use std::{
     ffi::CStr,
@@ -16,7 +16,9 @@ pub(super) enum Operation {
     Dispatch(Realm, NodeId, &'static CStr),
     Retain(Realm, NodeId, Ticket),
     Release(Realm, NodeId, Ticket),
-    Script(Realm, NodeId, String, String),
+    Script(Realm, NodeId, String, String, bool),
+    EvaluateModule(Realm, NodeId, u64),
+    ModuleError(Realm, NodeId, String, String, u32),
     Interactive(Realm),
     Pump(Realm),
     DomContentLoaded(Realm),
@@ -47,6 +49,9 @@ enum Action {
     Retain,
     Release,
     RejectTypeError,
+    CompileModule,
+    EvaluateModule,
+    SettleImport,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -82,11 +87,8 @@ impl Session {
     // resolvers and error prototypes until the replacement is committed.
     fn cancel_frame_promises(&mut self, frame: Realm, run: &mut Run) {
         let mut requests = Vec::new();
-        for (&realm, timeline) in &self.timelines {
-            let mut pending = timeline.resources.pending_promises().peekable();
-            if pending.peek().is_none() {
-                continue;
-            }
+        let realms: Vec<Realm> = self.timelines.keys().copied().collect();
+        for realm in realms {
             let mut cursor = realm;
             while cursor != frame {
                 let Some((parent, _)) = self
@@ -100,24 +102,64 @@ impl Session {
                 };
                 cursor = parent;
             }
-            if cursor == frame {
-                requests.extend(pending.map(|ticket| (ticket, realm)));
+            if cursor != frame {
+                continue;
+            }
+            if let Some(timeline) = self.timelines.get_mut(&realm) {
+                let pending: Vec<Ticket> = timeline.resources.pending_promises().collect();
+                for ticket in pending {
+                    timeline.resources.cancel(ticket);
+                    requests.push((ticket, realm));
+                }
+            }
+            for ticket in self.modules.cancel_dynamic_imports(realm) {
+                requests.push((ticket, realm));
             }
         }
         requests.sort_unstable();
         // One checkpoint for the whole batch; never run callbacks between
         // cancellations or while a nested DOM call has JS on the stack.
         for (i, (ticket, realm)) in requests.into_iter().rev().enumerate() {
-            self.timelines
-                .get_mut(&realm)
-                .unwrap()
-                .resources
-                .cancel(ticket);
             run.push(Operation::Reject(realm, ticket, i == 0));
         }
     }
 
     fn pump(&mut self, realm: Realm, run: &mut Run) -> Option<Step> {
+        if let Some((mod_id, kind, url, source)) = self.modules.next_compile(realm) {
+            let step = Step {
+                data: source.as_ptr(),
+                len: source.len(),
+                url: url.as_ptr(),
+                size: url.len(),
+                target: mod_id,
+                result: Output {
+                    brand: kind as u32,
+                    ..Default::default()
+                },
+                ..Step::new(Action::CompileModule, realm)
+            };
+            run.source = Some((url, source));
+            return Some(step);
+        }
+        if let Some((ticket, outcome)) = self.modules.next_dynamic_import(realm) {
+            let mut step = Step {
+                size: ticket as usize,
+                ..Step::new(Action::SettleImport, realm)
+            };
+            match outcome {
+                GraphOutcome::Ready(mod_id) | GraphOutcome::CompileError(mod_id) => {
+                    step.target = mod_id;
+                }
+                GraphOutcome::FetchFailed(msg) | GraphOutcome::ResolveError(msg) => {
+                    step.data = msg.as_ptr();
+                    step.len = msg.len();
+                    step.result.brand = 1;
+                    run.source = Some((String::new(), msg));
+                }
+                GraphOutcome::Pending => unreachable!(),
+            }
+            return Some(step);
+        }
         let reporter = Reporter::for_session(self);
         let dom = &mut self.dom;
         let waiting = dom.loading.waiting(realm);
@@ -271,7 +313,7 @@ impl Session {
                         });
                     }
                 }
-                Script(realm, node, url, source) => {
+                Script(realm, node, url, source, external) => {
                     let Some(doc) = load.documents.get_mut(&realm) else {
                         continue;
                     };
@@ -286,9 +328,64 @@ impl Session {
                         size: url.len(),
                         data: source.as_ptr(),
                         len: source.len(),
+                        result: Output {
+                            brand: u32::from(external),
+                            ..Default::default()
+                        },
                         ..Step::new(Action::Script, realm)
                     };
                     run.source = Some((url, source));
+                    return Some(step);
+                }
+                EvaluateModule(realm, node, mod_id) => {
+                    let Some(doc) = load.documents.get(&realm) else {
+                        continue;
+                    };
+                    if !dom.tree.contains_id(node) || dom.tree.document(node) != doc.node {
+                        continue;
+                    }
+                    let doc_url = dom
+                        .tree
+                        .document_url(doc.node)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let step = Step {
+                        target: mod_id,
+                        url: doc_url.as_ptr(),
+                        size: doc_url.len(),
+                        ..Step::new(Action::EvaluateModule, realm)
+                    };
+                    run.source = Some((doc_url, String::new()));
+                    return Some(step);
+                }
+                ModuleError(realm, node, msg, url, err_kind) => {
+                    let Some(doc) = load.documents.get(&realm) else {
+                        continue;
+                    };
+                    if !dom.tree.contains_id(node) || dom.tree.document(node) != doc.node {
+                        continue;
+                    }
+                    let filename = if url.is_empty() {
+                        dom.tree
+                            .document_url(doc.node)
+                            .unwrap_or_default()
+                            .to_owned()
+                    } else {
+                        url
+                    };
+                    let step = Step {
+                        target: 0,
+                        data: msg.as_ptr(),
+                        len: msg.len(),
+                        url: filename.as_ptr(),
+                        size: filename.len(),
+                        result: Output {
+                            brand: err_kind,
+                            ..Default::default()
+                        },
+                        ..Step::new(Action::EvaluateModule, realm)
+                    };
+                    run.source = Some((filename, msg));
                     return Some(step);
                 }
                 Dispatch(realm, node, name) => {

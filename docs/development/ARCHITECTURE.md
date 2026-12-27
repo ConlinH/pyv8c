@@ -144,7 +144,7 @@ C++ 根据 V8 的安全令牌和真实接收者执行访问检查，按只读计
 
 [窗口关系](../../src/rust/bindings/src/document/frames.rs)以 iframe 节点身份关联活动 Realm。插入时同步创建初始空文档，srcdoc 优先于 src。导航复用窗口代理并换掉 Context；移除后结束整个子树，重插分配新窗口。Rust 根据继承关系、最终 URL 和 sandbox 的同源与脚本限制分配访问身份，[V8 适配器](../../src/cpp/bridge/realms.cpp)执行 Context 切换，按 Rust 返回的允许项处理跨源读取。
 
-当前只支持完整缓冲后的 HTML 和经典脚本。模块脚本未实现，经典 `nomodule` 脚本会按该运行时的 classic fallback 执行。未实现流式分词、document.write、模块图、HTML 内联事件属性、完整 CSP/MIME 与 sandbox、站点隔离或跨执行组的窗口消息。iframe 使用同一 Isolate 和微任务队列；当前限制为每棵页面树至多 1,000 个 iframe、嵌套 32 层。子文档解析与网络任务不为每个 iframe 另建执行线程。
+当前只支持完整缓冲后的 HTML，支持经典脚本、ES 模块脚本（`<script type="module">`、`<script type="importmap">`、JSON 模块、顶层 `await` 及动态 `import()`）。模块图、Import Map 解析与合并、MIME/CORS 策略、失败缓存及取消全部由 Rust（`pyv8c-web::runtime::import_map` 与 `pyv8c-bindings::document::modules`）拥有；C++（`src/cpp/bridge/modules.cpp`）仅负责 V8 `Module` 编译、实例化、求值、命名空间及宿主回调，并在 `ClearRealmHandles` 与 `~State` 释放句柄。支持模块后，经典 `nomodule` 脚本会被抑制。未实现流式分词、`document.write`、CSS 模块、HTML 内联事件属性、完整 CSP/MIME 与 sandbox、站点隔离或跨执行组的窗口消息。iframe 使用同一 Isolate 和微任务队列；当前限制为每棵页面树至多 1,000 个 iframe、嵌套 32 层。子文档解析与网络任务不为每个 iframe 另建执行线程。
 
 ## Worker 与跨 Realm 消息
 

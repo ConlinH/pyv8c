@@ -236,32 +236,62 @@ pub fn parse_mime_type(input: &str) -> Option<MimeType> {
     })
 }
 
-/// Decode a `data:[<mime>][;base64],<payload>` URL into raw bytes.
-pub fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+/// Parse a `data:[<mime>][;base64],<payload>` URL into `(mime_type, raw_bytes)`.
+pub fn parse_data_url(url: &str) -> Option<(String, Vec<u8>)> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let rest = url.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
-    if meta.len() >= 7 && meta[meta.len() - 7..].eq_ignore_ascii_case(";base64") {
+    let is_base64 = meta.len() >= 7 && meta[meta.len() - 7..].eq_ignore_ascii_case(";base64");
+    let mime_part = if is_base64 {
+        &meta[..meta.len() - 7]
+    } else {
+        meta
+    };
+    let mime_trimmed = trim_http_whitespace(mime_part);
+    let mime = if mime_trimmed.is_empty() {
+        "text/plain;charset=US-ASCII".to_owned()
+    } else if mime_trimmed.starts_with(';') {
+        format!("text/plain{mime_trimmed}")
+    } else {
+        mime_trimmed.to_owned()
+    };
+    let data = if is_base64 {
         let cleaned: Vec<u8> = payload
             .bytes()
             .filter(|b| !b.is_ascii_whitespace())
             .collect();
-        return STANDARD.decode(cleaned).ok();
-    }
-    let bytes = payload.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let digits = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(digits, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+        STANDARD.decode(cleaned).ok()?
+    } else {
+        let bytes = payload.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let digits = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(digits, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
         }
-    }
-    Some(out)
+        out
+    };
+    Some((mime, data))
+}
+
+/// Decode a `data:[<mime>][;base64],<payload>` URL into raw bytes.
+pub fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    parse_data_url(url).map(|(_, bytes)| bytes)
+}
+
+/// Check whether a Content-Type header carries a JSON MIME essence.
+pub fn is_json_mime(content_type: &str) -> bool {
+    let Some(parsed) = parse_mime_type(content_type) else {
+        return false;
+    };
+    matches!(parsed.essence.as_str(), "application/json" | "text/json")
+        || parsed.essence.ends_with("+json")
 }
 
 #[derive(Clone)]
@@ -398,7 +428,7 @@ impl Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_data_url, parse_mime_type};
+    use super::{decode_data_url, is_json_mime, parse_data_url, parse_mime_type};
 
     #[test]
     fn decode_data_url_handles_plain_percent_and_base64() {
@@ -412,6 +442,37 @@ mod tests {
         );
         assert_eq!(decode_data_url("data:text/plain"), None);
         assert_eq!(decode_data_url("https://example.test/"), None);
+    }
+
+    #[test]
+    fn parse_data_url_extracts_default_and_explicit_mime() {
+        let (mime, bytes) = parse_data_url("data:,hello").unwrap();
+        assert_eq!(mime, "text/plain;charset=US-ASCII");
+        assert_eq!(bytes, b"hello");
+
+        let (mime, bytes) = parse_data_url("data:;charset=utf-8,hi").unwrap();
+        assert_eq!(mime, "text/plain;charset=utf-8");
+        assert_eq!(bytes, b"hi");
+
+        let (mime, bytes) = parse_data_url("data:application/json;base64,eyJhIjoxfQ==").unwrap();
+        assert_eq!(mime, "application/json");
+        assert_eq!(bytes, br#"{"a":1}"#);
+
+        let (mime, bytes) =
+            parse_data_url("data:text/javascript;charset=utf-8,export%20const%20x=1;").unwrap();
+        assert_eq!(mime, "text/javascript;charset=utf-8");
+        assert_eq!(bytes, b"export const x=1;");
+    }
+
+    #[test]
+    fn is_json_mime_matches_json_essences() {
+        assert!(is_json_mime("application/json"));
+        assert!(is_json_mime("Application/JSON; charset=utf-8"));
+        assert!(is_json_mime("text/json"));
+        assert!(is_json_mime("application/ld+json"));
+        assert!(!is_json_mime("text/plain"));
+        assert!(!is_json_mime("text/javascript"));
+        assert!(!is_json_mime("invalid"));
     }
 
     #[test]

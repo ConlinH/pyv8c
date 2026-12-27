@@ -23,6 +23,7 @@ CASES = (
     *PLAYWRIGHT,
     "navigation",
     "content",
+    "modules",
     "network",
     "events",
     "dom",

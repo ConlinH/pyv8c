@@ -133,26 +133,69 @@ static_assert(sizeof(ObjectLink) == 32 && sizeof(ServiceReply) == 64 && sizeof(S
 // One owner-local instruction. Pointers are borrowed until reentry, never
 // retained across a JS invocation. Targets are native IDs, not handles.
 struct LoadStep {
-  enum : Id { Done, Create, Drop, Script, Lifecycle, Dispatch, Links, Retain, Release, RejectTypeError } kind;
+  enum : Id {
+    Done,
+    Create,
+    Drop,
+    Script,
+    Lifecycle,
+    Dispatch,
+    Links,
+    Retain,
+    Release,
+    RejectTypeError,
+    CompileModule,
+    EvaluateModule,
+    SettleImport
+  } kind;
   Id realm;
   std::uint64_t target;
   const char* data;
   std::size_t len;
   const char* url;
   union {
-    std::size_t url_len;   // Script
-    std::uint64_t ticket;  // Retain, Release
+    std::size_t url_len;   // Script, CompileModule, EvaluateModule
+    std::uint64_t ticket;  // Retain, Release, SettleImport
     std::size_t checkpoint;  // RejectTypeError: end of a rejection batch
   };
   ServiceReply result;
 };
 static_assert(sizeof(LoadStep) == 112 && offsetof(LoadStep, result) == 48);
+struct ModuleAttr {
+  const char* key;
+  std::size_t key_len;
+  const char* value;
+  std::size_t value_len;
+};
+struct ModuleRequestInput {
+  const char* specifier;
+  std::size_t specifier_len;
+  const ModuleAttr* attrs;
+  std::size_t attrs_len;
+  std::uint32_t phase;  // 0 = evaluation, non-zero = unsupported phase
+  std::uint32_t reserved;
+};
+static_assert(sizeof(ModuleAttr) == 32 && sizeof(ModuleRequestInput) == 40);
 struct Session;
 extern "C" {
 std::uint64_t bindings_begin_load(Session*, Id origin, bool nested) noexcept;
 bool bindings_load_step(Session*, std::uint64_t run, LoadStep*) noexcept;
 void bindings_end_load(Session*, std::uint64_t run) noexcept;
 void bindings_finish_script(Session*, Id realm) noexcept;
+bool bindings_module_compiled(Session*, Id realm, std::uint64_t module_id, bool ok,
+                              const ModuleRequestInput* requests, std::size_t count) noexcept;
+std::uint64_t bindings_module_dep(const Session*, Id realm, std::uint64_t module_id,
+                                  std::size_t index) noexcept;
+bool bindings_module_meta_url(const Session*, Id realm, std::uint64_t module_id,
+                              const char** url, std::size_t* len) noexcept;
+bool bindings_module_resolve(Session*, Id realm, const char* base, std::size_t base_len,
+                             const char* specifier, std::size_t spec_len,
+                             const char** out, std::size_t* out_len, bool* is_error) noexcept;
+bool bindings_dynamic_import(Session*, Id realm, const char* referrer, std::size_t referrer_len,
+                             const char* specifier, std::size_t spec_len,
+                             const ModuleAttr* attrs, std::size_t attrs_len,
+                             std::uint64_t* ticket, const char** error,
+                             std::size_t* error_len) noexcept;
 Id bindings_global_realm(const Session*, Id origin, Id slot) noexcept;
 Id bindings_origin_token(const Session*, Id realm) noexcept;
 Id bindings_child(const Session*, Id realm, Id index) noexcept;

@@ -227,11 +227,22 @@ impl LogContext {
             let _ = join.join();
             return Err(error);
         }
-        let run = SystemTime::now()
+        static LAST_RUN: AtomicU64 = AtomicU64::new(0);
+        let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos() as u64
             ^ u64::from(std::process::id());
+        let mut run = 0;
+        let _ = LAST_RUN.try_update(Ordering::Relaxed, Ordering::Relaxed, |prev| {
+            let next = if seed > prev {
+                seed
+            } else {
+                prev.wrapping_add(1)
+            };
+            run = next;
+            Some(next)
+        });
         Ok(Arc::new(Self {
             state: RwLock::new(State::Active(Arc::new(Writer {
                 tx,

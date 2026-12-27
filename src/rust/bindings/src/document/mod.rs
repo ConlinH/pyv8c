@@ -1,6 +1,7 @@
 //! The parser, resource queues and navigation barriers stay in Rust.
 //! Each engine action ends the Rust borrow before entering JavaScript.
 mod frames;
+pub(crate) mod modules;
 mod scripts;
 mod steps;
 mod stylesheets;
@@ -478,6 +479,9 @@ extern "C" fn bindings_cancel_load(session: &mut Session, root: Realm, realm: Re
     if let Some(d) = load.documents.get_mut(&realm) {
         d.cancel();
     }
+    session
+        .modules
+        .cancel_script_loads(realm, &mut session.dom.loading.outgoing);
     true
 }
 

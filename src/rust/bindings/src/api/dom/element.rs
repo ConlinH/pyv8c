@@ -62,9 +62,10 @@ pub(crate) fn execute(
             let [Arg::Text(value)] = args else {
                 return None;
             };
-            Some(Return::Boolean(
-                value.iter().copied().eq("classic".encode_utf16()),
-            ))
+            let supported = value.iter().copied().eq("classic".encode_utf16())
+                || value.iter().copied().eq("module".encode_utf16())
+                || value.iter().copied().eq("importmap".encode_utf16());
+            Some(Return::Boolean(supported))
         }
         _ => None,
     }

@@ -400,6 +400,25 @@ int main(int argc, char** argv) {
     TestTimers(agent, bindings, a);
     TestEffects(bindings, a);
     TestDetachedPromise(agent,bindings,b);
+    {
+      Check(a, R"JS((() => {
+        window.__modDone = false;
+        window.__modResult = null;
+        import('data:text/javascript,export const v = 41; export const metaUrl = import.meta.url; export const resolved = import.meta.resolve("data:text/javascript,export default 1;");')
+          .then(m => { window.__modResult = m.v + '|' + m.metaUrl + '|' + m.resolved; window.__modDone = true; });
+        return true;
+      })())JS");
+      for (int i = 0; i < 16; ++i) {
+        if (bindings.TaskWait(a) == 0) {
+          auto res = bindings.RunTask(a);
+          if (res.status != pyv8c::Result::Ok) throw std::runtime_error("module task failed: " + res.text);
+        } else {
+          break;
+        }
+      }
+      Check(a, "window.__modDone === true && window.__modResult === '41|data:text/javascript,export const v = 41; export const metaUrl = import.meta.url; export const resolved = import.meta.resolve(\"data:text/javascript,export default 1;\");|data:text/javascript,export default 1;'");
+      Check(a, "HTMLScriptElement.supports('classic') && HTMLScriptElement.supports('module') && HTMLScriptElement.supports('importmap') && !HTMLScriptElement.supports('MODULE')");
+    }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

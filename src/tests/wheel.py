@@ -879,7 +879,10 @@ def check_navigation():
                 </script><script src="/external.js" defer></script>
                 <script>trace.push('inline')</script>"""
             elif self.path == "/fallback":
-                body = b"<script nomodule>document.title = 'classic fallback'</script>"
+                body = (
+                    b"<script nomodule>document.title = 'classic fallback'</script>"
+                    b"<script type='module'>document.title = 'module'</script>"
+                )
             elif self.path == "/external.js":
                 body = b"trace.push('defer');window.seenByScript=document.cookie"
             else:
@@ -967,7 +970,7 @@ def check_navigation():
                 ], requests
                 peer = profile.new_page()
                 assert peer.goto(base + "/fallback") == base + "/fallback"
-                assert peer.evaluate("document.title") == "classic fallback"
+                assert peer.evaluate("document.title") == "module"
                 assert page.evaluate("document.cookie") == "seen=4"
                 peer.close()
                 isolated = browser.new_profile().new_page()

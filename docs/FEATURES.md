@@ -4,7 +4,7 @@
 
 ## 文档与脚本
 
-HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async 及动态插入脚本（含 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离、`async` 属性清除 `force_async`、`textContent`/`innerText`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`integrity`/`charset`/`event`/`htmlFor` 与静态 `HTMLScriptElement.supports("classic")`）。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化、加载事件属性，以及经典脚本未捕获语法/运行时异常派发 `window` `ErrorEvent`（含 5 参数 `window.onerror`、`document.currentScript` 保活与外链 `<script>` `load` 保留）。
+HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async、ES 模块脚本（`<script type="module">`、`<script type="importmap">`、多 import map 合并、动态 `import()`、顶层 `await`、JSON 模块 `with { type: "json" }`、`import.meta.url` / `import.meta.resolve`、CORS/凭据/严格 MIME 与失败缓存）及动态插入脚本（含 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离、`async` 属性清除 `force_async`、`textContent`/`innerText`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`integrity`/`charset`/`event`/`htmlFor` 与静态 `HTMLScriptElement.supports("classic" | "module" | "importmap")`）。模块脚本支持时，经典 `<script nomodule>` 被抑制。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化、加载事件属性，以及经典与模块脚本未捕获语法/链接/运行时/顶层 `await` 拒绝异常派发 `window` `ErrorEvent`（含 5 参数 `window.onerror`、`document.currentScript` 保活与外链 `<script>` `load` 保留）。
 
 iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口代理身份及同源访问检查。移除或替换会使旧文档的任务和请求失效。每棵页面树最多 1,000 个 iframe、嵌套 32 层。
 
@@ -12,7 +12,7 @@ iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口�
 
 父窗口可用 `child.location = url`、`child.location.href = url` 或 `child.location.replace(url)` 导航后代 iframe，支持 HTTP(S)，相对地址按发起文档解析。同一活动文档的 `window.location` 和 `document.location` 指向同一对象，离线文档的 `location` 为 `null`。替换文档后，已保存的窗口代理按新来源检查权限，旧 Location 不能导航新文档。尚未实现顶层脚本导航、用户激活授权、会话历史和独立浏览器窗口管理。嵌入窗口上的 `focus()`、`blur()` 和 `close()` 不会切换系统焦点或关闭页面。
 
-HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块图和模块脚本。未实现 HTML 内联事件属性、完整 CSP/MIME/sandbox、站点隔离或完整 Window 错误事件。模块未实现时，经典 `nomodule` 脚本按 classic fallback 执行。
+HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实现 HTML 内联事件属性、CSS 模块（`with { type: "css" }`）、模块源阶段导入、完整 CSP/MIME/sandbox、站点隔离或完整 Window 错误事件。
 
 ## DOM、选择器与表单
 
@@ -65,7 +65,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块�
 
 ## Worker 与消息
 
-支持经典 DedicatedWorker 的 HTTP(S)、Blob 和 data URL 入口、同步经典 `importScripts()`（先全量校验 URL，再顺序拉取并校验状态与 JS MIME，支持 `blob:`/`data:`，停止于首个错误并随 `terminate()`/`close()` 取消）、Worker 内 Fetch、Window 与 Worker 的消息、MessageChannel/MessagePort、BroadcastChannel（按 Profile + 来源隔离，不透明来源按文档 token 隔离、不自投递、关闭后抛 `InvalidStateError`）、`MessageEvent` 构造器与 `initMessageEvent()`（含 `lastEventId`、`source` 校验与冻结 `ports`）、结构化数据及端口转移、未捕获 `ErrorEvent` 冒泡（经 `self.onerror` 未阻止时转发父 `worker.onerror`，加载失败保持普通 `Event`）和终止。端口转移撤销旧绑定并保留未读消息，关闭和导航会取消相关任务。DedicatedWorker 发送到 Window 的消息中 `event.source` 为 null。
+支持经典 DedicatedWorker 的 HTTP(S)、Blob 和 data URL 入口、同步经典 `importScripts()`（先全量校验 URL，再顺序拉取并校验状态与 JS MIME，支持 `blob:`/`data:`，停止于首个错误并随 `terminate()`/`close()` 取消）、Worker 内 Fetch 与动态 `import()`、Window 与 Worker 的消息、MessageChannel/MessagePort、BroadcastChannel（按 Profile + 来源隔离，不透明来源按文档 token 隔离、不自投递、关闭后抛 `InvalidStateError`）、`MessageEvent` 构造器与 `initMessageEvent()`（含 `lastEventId`、`source` 校验与冻结 `ports`）、结构化数据及端口转移、未捕获 `ErrorEvent` 冒泡（经 `self.onerror` 未阻止时转发父 `worker.onerror`，加载失败保持普通 `Event`）和终止。端口转移撤销旧绑定并保留未读消息，关闭和导航会取消相关任务。DedicatedWorker 发送到 Window 的消息中 `event.source` 为 null。
 
 未实现 module Worker、SharedWorker、ServiceWorker 以及跨 owner WindowProxy 消息 source。
 

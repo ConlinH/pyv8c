@@ -520,11 +520,28 @@ bool DispatchNativeEvent(State& state, std::uint64_t target, Local<Object> event
   return !state.vm->IsExecutionTerminating();
 }
 
-void ReportUncaughtError(State& state, Local<Context> ctx, v8::TryCatch& caught,
-                         std::string_view fallback_url, bool top_level) {
+void ReportRawError(State& state, Local<Context> ctx, Local<Value> thrown,
+                    const std::uint16_t* message, std::size_t message_len,
+                    const std::uint16_t* filename, std::size_t filename_len,
+                    Id lineno, Id colno, bool top_level) {
+  Id brand = 0;
+  std::uint64_t handle = 0;
+  if (bindings_script_error(state.session, state.RealmId(ctx),
+                            message, message_len,
+                            filename, filename_len,
+                            lineno, colno, &brand, &handle)) {
+    auto event = state.Wrap(ctx, brand, handle);
+    if (!event.IsEmpty()) {
+      if (event->InternalFieldCount() > 1) event->SetInternalField(1, thrown);
+      DispatchNativeEvent(state, GlobalId(state, ctx), event, top_level);
+      bindings_finish_error_event(state.session, state.RealmId(ctx), handle);
+    }
+  }
+}
+
+void ReportUncaughtValue(State& state, Local<Context> ctx, Local<Value> thrown,
+                         Local<v8::Message> msg, std::string_view fallback_url, bool top_level) {
   auto* vm = state.vm;
-  Local<Value> thrown = caught.Exception();
-  Local<v8::Message> msg = caught.Message();
   Local<String> msg_text = msg.IsEmpty()
                                ? String::NewFromUtf8Literal(vm, "JavaScript exception")
                                : msg->Get();
@@ -546,20 +563,18 @@ void ReportUncaughtError(State& state, Local<Context> ctx, v8::TryCatch& caught,
   std::vector<std::uint16_t> msg_u16(msg_text->Length()), file_u16(file_text->Length());
   if (!msg_u16.empty()) msg_text->Write(vm, 0, static_cast<int>(msg_u16.size()), msg_u16.data());
   if (!file_u16.empty()) file_text->Write(vm, 0, static_cast<int>(file_u16.size()), file_u16.data());
+  ReportRawError(state, ctx, thrown,
+                 msg_u16.data(), msg_u16.size(),
+                 file_u16.data(), file_u16.size(),
+                 lineno, colno, top_level);
+}
+
+void ReportUncaughtError(State& state, Local<Context> ctx, v8::TryCatch& caught,
+                         std::string_view fallback_url, bool top_level) {
+  Local<Value> thrown = caught.Exception();
+  Local<v8::Message> msg = caught.Message();
   caught.Reset();
-  Id brand = 0;
-  std::uint64_t handle = 0;
-  if (bindings_script_error(state.session, state.RealmId(ctx),
-                            msg_u16.data(), msg_u16.size(),
-                            file_u16.data(), file_u16.size(),
-                            lineno, colno, &brand, &handle)) {
-    auto event = state.Wrap(ctx, brand, handle);
-    if (!event.IsEmpty()) {
-      if (event->InternalFieldCount() > 1) event->SetInternalField(1, thrown);
-      DispatchNativeEvent(state, GlobalId(state, ctx), event, top_level);
-      bindings_finish_error_event(state.session, state.RealmId(ctx), handle);
-    }
-  }
+  ReportUncaughtValue(state, ctx, thrown, msg, fallback_url, top_level);
 }
 
 bool DispatchLifecycle(Local<Context> ctx, bool window, const char* name, bool bubbles, bool top_level) {

@@ -3111,7 +3111,7 @@ def test_wapi3_performance_events_promises_and_scripts():
                         "window",
                         "window",
                     ]
-                    assert result["scripts"]["supports"] == [True, False, False]
+                    assert result["scripts"]["supports"] == [True, False, True]
                     assert result["scripts"]["log"] == ["tc", "it", "d1", "data-b64"]
                     assert result["scripts"]["emptyRes"] == "error"
                     assert result["scripts"]["missRes"] == "error"
@@ -5135,3 +5135,462 @@ def test_h5_profile_persistence_async(tmp_path):
         asyncio.run(run())
     finally:
         server.shutdown()
+
+
+def test_es_modules_and_dynamic_import():
+    """Verify static/dynamic ES modules, import maps, JSON modules, CORS, Worker, and cancellation."""
+    import http.server
+
+    counts = {"hit404": 0}
+    lock = threading.Lock()
+    cross_reqs: list[tuple[str, str | None, str | None]] = []
+
+    class CrossHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            with lock:
+                cross_reqs.append(
+                    (self.path, self.headers.get("Cookie"), self.headers.get("Origin"))
+                )
+            if self.path == "/no_cors.js":
+                body = b"export const v = 1;"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/cors_star.js":
+                body = b"export const v = 2;"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/cors_cred.js":
+                body = b"window.__credLoaded = true;"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))
+                self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_error(404)
+
+    cross_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CrossHandler)
+    cross_base = f"http://localhost:{cross_server.server_port}"
+    threading.Thread(target=cross_server.serve_forever, daemon=True).start()
+
+    html = """<!doctype html><html><head>
+<script type="importmap">
+{"imports":{"pkg":"./sub/pkg.js","mapped/":"./sub/","blocked":null},"scopes":{"/scoped/":{"pkg":"./scoped/pkg.js"}}}
+</script>
+<script>
+window.log = [];
+window.errs = [];
+window.addEventListener('error', e => window.errs.push([e.error ? e.error.name : null, (e.filename || '').split('/').pop(), e.message]));
+document.addEventListener('DOMContentLoaded', () => window.log.push('DCL'));
+window.addEventListener('load', () => window.log.push('LOAD'));
+</script>
+<script nomodule>window.log.push('NOMODULE_RAN');</script>
+<script type="module" nomodule>window.log.push('MOD_NOMODULE');</script>
+<script defer src="/classic_defer1.js"></script>
+<script type="module">
+  import { val } from 'pkg';
+  import { a } from 'mapped/a.js';
+  import { x as cx } from './cycle_a.js';
+  import { d } from './diamond_top.js';
+  window.log.push('MOD_INLINE:' + (document.currentScript === null) + ':' + val + ':' + a + ':' + cx + ':' + d);
+  window.metaInfo = {
+    url: import.meta.url,
+    protoNull: Object.getPrototypeOf(import.meta) === null,
+    keys: Object.keys(import.meta).sort(),
+    resolved: [import.meta.resolve('./sub/a.js'), import.meta.resolve('pkg')],
+    fnMeta: [typeof import.meta.resolve, import.meta.resolve.length, import.meta.resolve.name],
+  };
+  let bad = [];
+  for (const s of ['unmapped', 'blocked', 'mapped/../escape.js']) {
+    try { import.meta.resolve(s); bad.push('ok'); } catch (e) { bad.push(e.name); }
+  }
+  window.metaBad = bad;
+</script>
+<script defer src="/classic_defer2.js"></script>
+<script type="module" src="/scoped/entry.js"></script>
+<script type="module" src="/mod_tla.js" id="s_tla"></script>
+<script type="module" src="/mod_after_tla.js"></script>
+<script type="module" src="/mod_syntax_err.js" id="s_syn"></script>
+<script type="module" src="/mod_404.js" id="s_404"></script>
+<script type="module" src="/mod_bad_mime.js" id="s_mime"></script>
+<script type="module" src="/mod_runtime_err.js" id="s_run"></script>
+<script type="module" src="/mod_link_err.js" id="s_link"></script>
+<script type="module" src="/mod_bare_err.js" id="s_bare"></script>
+<script type="module" src="/mod_tla_reject.js" id="s_tlarej"></script>
+<script>
+document.getElementById('s_tla').addEventListener('load', () => window.log.push('TLA_ONLOAD'));
+for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']) {
+  const el = document.getElementById(id);
+  el.addEventListener('load', () => window.log.push(id + ':load'));
+  el.addEventListener('error', () => window.log.push(id + ':error'));
+}
+</script>
+</head><body></body></html>"""
+
+    slow_import_started = threading.Event()
+    slow_import_release = threading.Event()
+
+    class MainHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            p = self.path
+            if p == "/index.html":
+                body, ct = html.encode("utf-8"), "text/html"
+            elif p == "/classic_defer1.js":
+                body, ct = b"window.log.push('DEFER1');", "text/javascript"
+            elif p == "/classic_defer2.js":
+                body, ct = b"window.log.push('DEFER2');", "text/javascript"
+            elif p == "/sub/pkg.js":
+                body, ct = b"export const val = 'top-pkg';", "text/javascript"
+            elif p == "/sub/a.js":
+                body, ct = b"export const a = 7;", "text/javascript"
+            elif p == "/sub/second.js":
+                body, ct = b"export const ok = 'second-ok';", "text/javascript"
+            elif p == "/scoped/pkg.js":
+                body, ct = b"export const val = 'scoped-pkg';", "text/javascript"
+            elif p == "/scoped/entry.js":
+                body, ct = b"import { val } from 'pkg'; window.scopedVal = val;", "text/javascript"
+            elif p == "/cycle_a.js":
+                body, ct = (
+                    b"import { getA } from './cycle_b.js'; export const a = 1; export const x = getA();",
+                    "text/javascript",
+                )
+            elif p == "/cycle_b.js":
+                body, ct = (
+                    b"import { a } from './cycle_a.js'; export function getA() { return a + 10; }",
+                    "text/javascript",
+                )
+            elif p == "/diamond_top.js":
+                body, ct = (
+                    b"import { c1 } from './diamond_l.js'; import { c2 } from './diamond_r.js'; export const d = c1 + c2;",
+                    "text/javascript",
+                )
+            elif p == "/diamond_l.js":
+                body, ct = (
+                    b"import { bump } from './diamond_base.js'; export const c1 = bump();",
+                    "text/javascript",
+                )
+            elif p == "/diamond_r.js":
+                body, ct = (
+                    b"import { bump } from './diamond_base.js'; export const c2 = bump();",
+                    "text/javascript",
+                )
+            elif p == "/diamond_base.js":
+                body, ct = (
+                    b"let n = 0; export function bump() { return ++n; }",
+                    "text/javascript",
+                )
+            elif p == "/mod_tla.js":
+                body, ct = (
+                    b"window.log.push('TLA_START'); await new Promise(r => setTimeout(r, 30)); window.log.push('TLA_END');",
+                    "text/javascript",
+                )
+            elif p == "/mod_after_tla.js":
+                body, ct = b"window.log.push('AFTER_TLA');", "text/javascript"
+            elif p == "/mod_syntax_err.js":
+                body, ct = b"export const = ;", "text/javascript"
+            elif p == "/mod_bad_mime.js":
+                body, ct = b"window.log.push('BAD_MIME');", "text/plain"
+            elif p == "/mod_runtime_err.js":
+                body, ct = b"throw new RangeError('mod_boom');", "text/javascript"
+            elif p == "/mod_link_err.js":
+                body, ct = (
+                    b"import { missing } from '/sub/a.js'; window.log.push(missing);",
+                    "text/javascript",
+                )
+            elif p == "/mod_bare_err.js":
+                body, ct = b"import 'no-such-bare'; window.log.push('BARE_RAN');", "text/javascript"
+            elif p == "/mod_tla_reject.js":
+                body, ct = (
+                    b"await Promise.resolve(); throw new Error('tla_rej');",
+                    "text/javascript",
+                )
+            elif p == "/slow_mod.js":
+                time.sleep(0.06)
+                body, ct = b"window.__dynModOrder.push('slow');", "text/javascript"
+            elif p == "/fast_mod.js":
+                body, ct = b"window.__dynModOrder.push('fast');", "text/javascript"
+            elif p == "/count_404.js":
+                with lock:
+                    counts["hit404"] += 1
+                self.send_error(404)
+                return
+            elif p == "/redir_a.js":
+                self.send_response(302)
+                self.send_header("Location", "/redir_target.js")
+                self.end_headers()
+                return
+            elif p == "/redir_target.js":
+                body, ct = (
+                    b"import { a } from './sub/a.js'; export const url = import.meta.url; export const rel = a;",
+                    "text/javascript",
+                )
+            elif p == "/dyn_tla.js":
+                body, ct = (
+                    b"await new Promise(r => setTimeout(r, 20)); export const val = 'tla_ok';",
+                    "text/javascript",
+                )
+            elif p == "/data.json":
+                body, ct = b'{"hello":42}', "application/json"
+            elif p == "/bad.json":
+                body, ct = b'{"hello":42}', "text/plain"
+            elif p == "/worker.js":
+                body, ct = (
+                    b"import('/sub/a.js').then(m => postMessage(m.a), e => postMessage('ERR:' + e.name));",
+                    "text/javascript",
+                )
+            elif p == "/slow_import.js":
+                slow_import_started.set()
+                slow_import_release.wait(5)
+                body, ct = b"export const late = 1;", "text/javascript"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ct)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    main_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MainHandler)
+    base = f"http://127.0.0.1:{main_server.server_port}"
+    threading.Thread(target=main_server.serve_forever, daemon=True).start()
+
+    try:
+        with Browser() as browser:
+            with browser.new_profile() as profile:
+                with profile.new_page() as page:
+                    page.goto(f"{base}/index.html", wait_until="load", timeout=10)
+                    page.wait_for("window.log.includes('TLA_END')", timeout=10)
+                    static = page.evaluate_json(
+                        "({ log: window.log, errs: window.errs, scopedVal: window.scopedVal, metaInfo: window.metaInfo, metaBad: window.metaBad })"
+                    )
+                    assert static["log"] == [
+                        "MOD_NOMODULE",
+                        "DEFER1",
+                        "MOD_INLINE:true:top-pkg:7:11:3",
+                        "DEFER2",
+                        "TLA_START",
+                        "TLA_ONLOAD",
+                        "AFTER_TLA",
+                        "s_syn:load",
+                        "s_404:error",
+                        "s_mime:error",
+                        "s_run:load",
+                        "s_link:load",
+                        "s_bare:load",
+                        "s_tlarej:load",
+                        "DCL",
+                        "LOAD",
+                        "TLA_END",
+                    ], static["log"]
+                    assert static["scopedVal"] == "scoped-pkg"
+                    assert static["metaInfo"] == {
+                        "url": f"{base}/index.html",
+                        "protoNull": True,
+                        "keys": ["resolve", "url"],
+                        "resolved": [f"{base}/sub/a.js", f"{base}/sub/pkg.js"],
+                        "fnMeta": ["function", 1, "resolve"],
+                    }
+                    assert static["metaBad"] == ["TypeError", "TypeError", "TypeError"]
+                    err_summary = [(n, f) for n, f, _ in static["errs"]]
+                    assert err_summary == [
+                        ("SyntaxError", "mod_syntax_err.js"),
+                        ("RangeError", "mod_runtime_err.js"),
+                        ("SyntaxError", "mod_link_err.js"),
+                        ("TypeError", "index.html"),
+                        ("Error", "mod_tla_reject.js"),
+                    ], static["errs"]
+
+                    page.evaluate(
+                        f"""window.__dyn = null;
+(async () => {{
+  const dyn = {{}};
+  dyn.supports = [
+    HTMLScriptElement.supports('classic'),
+    HTMLScriptElement.supports('module'),
+    HTMLScriptElement.supports('importmap'),
+    HTMLScriptElement.supports('MODULE'),
+  ];
+  const ds = document.createElement('script');
+  ds.type = 'module';
+  ds.textContent = 'window.__dynInlineRan = true;';
+  window.__dynInlineRan = false;
+  document.body.appendChild(ds);
+  dyn.inlineSync = window.__dynInlineRan;
+  await new Promise(r => setTimeout(r, 30));
+  dyn.inlineAfterTick = window.__dynInlineRan;
+
+  window.__dynModOrder = [];
+  const p1 = new Promise(r => {{
+    const s = document.createElement('script');
+    s.type = 'module'; s.async = false; s.src = '/slow_mod.js';
+    s.onload = r; document.body.appendChild(s);
+  }});
+  const p2 = new Promise(r => {{
+    const s = document.createElement('script');
+    s.type = 'module'; s.async = false; s.src = '/fast_mod.js';
+    s.onload = r; document.body.appendChild(s);
+  }});
+  await Promise.all([p1, p2]);
+  dyn.asyncFalseOrder = window.__dynModOrder;
+
+  dyn.inlineBadDepEvent = await new Promise(r => {{
+    const s = document.createElement('script');
+    s.type = 'module'; s.textContent = "import '/missing_dep.js';";
+    s.addEventListener('error', () => r('error'));
+    s.addEventListener('load', () => r('load'));
+    setTimeout(() => r('timeout'), 300);
+    document.body.appendChild(s);
+  }});
+
+  dyn.retry404 = [
+    await import('/count_404.js').then(() => 'ok', e => e.name),
+    await import('/count_404.js').then(() => 'ok', e => e.name),
+  ];
+
+  const r1 = await import('/redir_a.js');
+  const r2 = await import('/redir_target.js');
+  dyn.redirSame = r1 === r2;
+  dyn.redirMeta = [r1.url, r2.url, r1.rel];
+
+  const t1 = await import('/dyn_tla.js');
+  const t2 = await import('/dyn_tla.js');
+  dyn.dynTla = [t1.val, t1 === t2];
+
+  const im2 = document.createElement('script');
+  im2.type = 'importmap';
+  im2.textContent = JSON.stringify({{imports: {{'second': './sub/second.js'}}}});
+  document.head.appendChild(im2);
+  dyn.secondImportMap = (await import('second')).ok;
+
+  dyn.imSrc = await new Promise(r => {{
+    const s = document.createElement('script');
+    s.type = 'importmap'; s.src = '/sub/a.js';
+    s.addEventListener('error', () => r('error'));
+    s.addEventListener('load', () => r('load'));
+    document.body.appendChild(s);
+  }});
+
+  const badImErrs = [];
+  const onBadIm = e => badImErrs.push(e.error ? e.error.name : null);
+  window.addEventListener('error', onBadIm);
+  const imBad = document.createElement('script');
+  imBad.type = 'importmap';
+  imBad.textContent = '{{bad json';
+  document.head.appendChild(imBad);
+  window.removeEventListener('error', onBadIm);
+  dyn.badImErrs = badImErrs;
+
+  dyn.badAttr = await import('/sub/a.js', {{with: {{foo: 'bar'}}}}).then(() => 'ok', e => e.name);
+  dyn.jsTypeAttr = await import('/sub/a.js', {{with: {{type: 'javascript'}}}}).then(() => 'ok', e => e.name);
+  dyn.dataJs = await import('data:text/javascript,export const x=7;').then(m => m.x, e => e.name);
+  dyn.dataPlain = await import('data:text/plain,export const x=7;').then(m => m.x, e => e.name);
+  const bJs = URL.createObjectURL(new Blob(['export const y=9;'], {{type: 'text/javascript'}}));
+  const bPlain = URL.createObjectURL(new Blob(['export const y=9;'], {{type: 'text/plain'}}));
+  dyn.blobJs = await import(bJs).then(m => m.y, e => e.name);
+  dyn.blobPlain = await import(bPlain).then(m => m.y, e => e.name);
+  dyn.jsonMod = await import('/data.json', {{with: {{type: 'json'}}}}).then(m => m.default, e => e.name);
+  dyn.jsonBadMime = await import('/bad.json', {{with: {{type: 'json'}}}}).then(m => m.default, e => e.name);
+
+  dyn.noCors = await import('{cross_base}/no_cors.js').then(m => m.v, e => e.name);
+  dyn.corsStar = await import('{cross_base}/cors_star.js').then(m => m.v, e => e.name);
+  window.__credLoaded = false;
+  dyn.credOk = await new Promise(r => {{
+    const s = document.createElement('script');
+    s.type = 'module'; s.crossOrigin = 'use-credentials'; s.src = '{cross_base}/cors_cred.js';
+    s.onload = () => r(window.__credLoaded ? 'load' : 'missing');
+    s.onerror = () => r('error');
+    document.body.appendChild(s);
+  }});
+
+  dyn.workerMod = await new Promise(r => {{
+    const w = new Worker('/worker.js');
+    w.onmessage = e => {{ w.terminate(); r(e.data); }};
+    w.onerror = () => {{ w.terminate(); r('onerror'); }};
+  }});
+
+  window.__dyn = dyn;
+}})().catch(e => window.__dyn = {{ error: String(e && e.stack || e) }});"""
+                    )
+                    page.wait_for("window.__dyn !== null", timeout=10)
+                    dyn = page.evaluate_json("window.__dyn")
+                    assert dyn == {
+                        "supports": [True, True, True, False],
+                        "inlineSync": False,
+                        "inlineAfterTick": True,
+                        "asyncFalseOrder": ["slow", "fast"],
+                        "inlineBadDepEvent": "error",
+                        "retry404": ["TypeError", "TypeError"],
+                        "redirSame": False,
+                        "redirMeta": [
+                            f"{base}/redir_target.js",
+                            f"{base}/redir_target.js",
+                            7,
+                        ],
+                        "dynTla": ["tla_ok", True],
+                        "secondImportMap": "second-ok",
+                        "imSrc": "error",
+                        "badImErrs": ["SyntaxError"],
+                        "badAttr": "TypeError",
+                        "jsTypeAttr": "TypeError",
+                        "dataJs": 7,
+                        "dataPlain": "TypeError",
+                        "blobJs": 9,
+                        "blobPlain": "TypeError",
+                        "jsonMod": {"hello": 42},
+                        "jsonBadMime": "TypeError",
+                        "noCors": "TypeError",
+                        "corsStar": 2,
+                        "credOk": "load",
+                        "workerMod": 7,
+                    }, dyn
+                    assert counts["hit404"] == 1
+
+                    # iframe.remove() cancels pending dynamic import cleanly
+                    slow_import_started.clear()
+                    slow_import_release.clear()
+                    page.evaluate(
+                        """window.__frameCancel = null;
+const fr = document.createElement('iframe');
+document.body.appendChild(fr);
+const p = fr.contentWindow.eval("import('/slow_import.js')");
+p.then(() => window.__frameCancel = 'ok', e => window.__frameCancel = e.name);
+window.__fr = fr;"""
+                    )
+                    assert slow_import_started.wait(3)
+                    page.evaluate("window.__fr.remove();")
+                    page.wait_for("window.__frameCancel !== null", timeout=5)
+                    assert page.evaluate_json("window.__frameCancel") == "TypeError"
+                    slow_import_release.set()
+
+                    # Navigation while dynamic import is in flight discards late result cleanly
+                    slow_import_started.clear()
+                    slow_import_release.clear()
+                    page.evaluate(
+                        "window.__navLate = false; import('/slow_import.js').then(() => window.__navLate = true, () => {});"
+                    )
+                    assert slow_import_started.wait(3)
+                    page.goto(f"{base}/sub/a.js", wait_until="load", timeout=5)
+                    slow_import_release.set()
+                    time.sleep(0.05)
+                    assert page.evaluate_json("typeof window.__navLate === 'undefined'")
+    finally:
+        slow_import_release.set()
+        main_server.shutdown()
+        cross_server.shutdown()

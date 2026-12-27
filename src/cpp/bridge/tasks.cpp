@@ -17,7 +17,17 @@ Local<Map> Pending(State& state, Local<Context> ctx) {
 }
 
 Local<Promise::Resolver> Take(State& state, std::uint64_t ticket) {
-  auto ctx = state.vm->GetCurrentContext();
+  return TakePendingResolver(state, state.vm->GetCurrentContext(), ticket);
+}
+}  // namespace
+
+bool StorePendingResolver(State& state, Local<Context> ctx, std::uint64_t ticket,
+                          Local<Promise::Resolver> resolver) {
+  return !Pending(state, ctx)->Set(ctx, BigInt::NewFromUnsigned(state.vm, ticket), resolver).IsEmpty();
+}
+
+Local<Promise::Resolver> TakePendingResolver(State& state, Local<Context> ctx,
+                                             std::uint64_t ticket) {
   auto table = Pending(state, ctx);
   auto key = BigInt::NewFromUnsigned(state.vm, ticket);
   Local<Value> entry;
@@ -25,7 +35,6 @@ Local<Promise::Resolver> Take(State& state, std::uint64_t ticket) {
       !table->Delete(ctx, key).FromMaybe(false)) return {};
   return entry.As<Promise::Resolver>();
 }
-}  // namespace
 
 void ReturnPromise(State& state, Local<Context> owner, const Info& info, std::uint64_t ticket, std::uint64_t root) {
   auto* vm = state.vm;
