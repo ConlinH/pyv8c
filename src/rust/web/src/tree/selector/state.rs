@@ -14,7 +14,14 @@ impl ElementRef<'_> {
         let control = html && matches!(name, "input" | "textarea" | "button" | "select");
         match pc {
             "any-link" | "-webkit-any-link" | "link" => self.is_link(),
-            "defined" => !html || !name.contains('-'),
+            "defined" => {
+                !html
+                    || matches!(
+                        node.ce_state,
+                        crate::tree::CustomElementState::Uncustomized
+                            | crate::tree::CustomElementState::Custom
+                    )
+            }
             "dir" | "lang" => {
                 self.matches_language(pc, state.argument.as_deref().unwrap_or_default())
             }
@@ -42,9 +49,34 @@ impl ElementRef<'_> {
             }
             "default" => html && self.default_control(),
             "valid" | "invalid" => html && self.validity() == Some(pc == "valid"),
-            // No browsing history, user actions or custom element states on this tree.
+            "target" => self.matches_target(),
+            "hover" => self.tree.is_hovered(self.id),
+            "active" => self.tree.is_active(self.id),
+            "focus" => self.tree.is_focused(self.id),
+            "focus-within" => self.tree.is_focus_within(self.id),
+            // No browsing history or custom element states on this tree.
             _ => false,
         }
+    }
+
+    fn matches_target(&self) -> bool {
+        if !self.tree.connected(self.id) {
+            return false;
+        }
+        let node = &self.tree[self.id];
+        let Some(id_attr) = node.attr("id").filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let Some(raw_url) = self.tree.document_url(node.document) else {
+            return false;
+        };
+        let Ok(parsed) = url::Url::parse(raw_url) else {
+            return false;
+        };
+        let Some(fragment) = parsed.fragment() else {
+            return false;
+        };
+        percent_decode(fragment) == id_attr
     }
 
     fn matches_language(&self, key: &str, value: &str) -> bool {
@@ -136,10 +168,11 @@ impl ElementRef<'_> {
         let node = &self.tree[self.id];
         if self.submit_button() {
             return self.tree.form_owner(self.id).is_some_and(|form| {
-                self.tree
-                    .subtree(form)
-                    .find(|&id| self.element(id).is_some_and(|e| e.submit_button()))
-                    == Some(self.id)
+                self.tree.subtree(self.tree.root(form)).find(|&id| {
+                    self.element(id).is_some_and(|e| {
+                        e.submit_button() && self.tree.form_owner(id) == Some(form)
+                    })
+                }) == Some(self.id)
             });
         }
         match node.name.as_str() {
@@ -152,44 +185,51 @@ impl ElementRef<'_> {
         }
     }
 
-    // Only constraints represented by the current form state are evaluated.
     fn validity(&self) -> Option<bool> {
         let node = &self.tree[self.id];
-        if matches!(node.name.as_str(), "fieldset" | "form") {
-            return Some(!self.tree.subtree(self.id).skip(1).any(|id| {
-                matches!(
-                    self.tree[id].name.as_str(),
-                    "input" | "textarea" | "select" | "button"
-                ) && self.element(id).and_then(|e| e.validity()) == Some(false)
-            }));
+        if node.name == "form" {
+            return Some(self.tree.invalid_controls(self.id).is_empty());
         }
-        if !matches!(
-            node.name.as_str(),
-            "input" | "textarea" | "select" | "button"
-        ) || self.tree.disabled(self.id)
-            || node.attr("readonly").is_some()
-        {
+        if node.name == "fieldset" {
+            return Some(
+                !self
+                    .tree
+                    .subtree(self.id)
+                    .skip(1)
+                    .any(|id| self.tree.will_validate(id) && !self.tree.validity(id).valid()),
+            );
+        }
+        if !self.tree.will_validate(self.id) {
             return None;
         }
-        if node.name == "input"
-            && matches!(
-                self.tree.input_type(self.id),
-                "hidden" | "button" | "image" | "reset"
-            )
-            || node.name == "button" && !self.submit_button()
+        Some(self.tree.validity(self.id).valid())
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            return None;
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
         }
-        if !self.required() {
-            return Some(true);
-        }
-        Some(match node.name.as_str() {
-            "input" if self.tree.input_type(self.id) == "checkbox" => self.tree.checked(self.id),
-            "input" if self.tree.input_type(self.id) == "radio" => {
-                node.attr("name").is_none_or(str::is_empty)
-                    || self.tree.radio_group_checked(self.id)
-            }
-            _ => !self.tree.value(self.id).is_empty(),
-        })
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }

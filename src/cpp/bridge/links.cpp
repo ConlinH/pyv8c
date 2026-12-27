@@ -43,7 +43,8 @@ bool State::LinkObjects(Local<Context> ctx, Local<Object> receiver, const Servic
       continue;
     }
     if (link.kind == ObjectLink::Notify || link.kind == ObjectLink::Enqueue) {
-      if (object.IsEmpty() || !QueueObservation(*this, object, link)) return false;
+      if (link.handle != 0 && object.IsEmpty()) return false;
+      if (!QueueObservation(*this, object, link)) return false;
       continue;
     }
     if (link.kind == ObjectLink::Member) {

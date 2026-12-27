@@ -1,4 +1,5 @@
 #include "bridge/data.h"
+#include "bridge/clone.h"
 #include "bridge/effects.h"
 #include "bridge/collections.h"
 #include <cstring>
@@ -46,7 +47,12 @@ Local<Value> DataValue(Isolate* vm, const DataReply& out) {
   auto buffer = ArrayBuffer::New(vm, out.size);
   if (out.size) std::memcpy(buffer->Data(), out.data, out.size);
   if (out.kind == DataReply::Buffer) return buffer;
-  return Uint8Array::New(buffer, 0, out.size);
+  switch (out.brand) {
+    case 1: return Uint8ClampedArray::New(buffer, 0, out.size);
+    case 2: return out.size % 4 == 0 ? Local<Value>(Float32Array::New(buffer, 0, out.size / 4)) : Local<Value>();
+    case 3: return out.size % 8 == 0 ? Local<Value>(Float64Array::New(buffer, 0, out.size / 8)) : Local<Value>();
+    default: return Uint8Array::New(buffer, 0, out.size);
+  }
 }
 
 static void InvokeData(State& state, Id index, const Info& info) {
@@ -64,9 +70,16 @@ static void InvokeData(State& state, Id index, const Info& info) {
   }
   DataResult out;
   if (!ReadData(state, index, state.RealmId(ctx), info, out)) return;
+  ServiceReply links{};
+  if (bindings_drain_links(state.session, &links) && links.link_count &&
+      !state.LinkObjects(ctx, info.This(), links)) return;
   auto result = info.GetReturnValue();
   switch (out.kind) {
-    case DataReply::Undefined: return;
+    case DataReply::Observable:
+      return ReturnObservableArray(state, info, index, out);
+    case DataReply::Undefined:
+      if (out.related) RetainRelated(state, info.This(), out.related);
+      return;
     case DataReply::Null: return result.SetNull();
     case DataReply::Boolean: return result.Set(out.handle != 0);
     case DataReply::Number: return result.Set(out.number);
@@ -79,13 +92,100 @@ static void InvokeData(State& state, Id index, const Info& info) {
       ApplyActions(state, out, false);
       return;
     case DataReply::Deadline: throw std::logic_error("Unexpected timer result");
-    case DataReply::ExternalBytes: return state.AccountExternal(out.size);
+    case DataReply::ExternalBytes:
+      state.AccountExternal(out.size);
+      if (out.related) RetainRelated(state, info.This(), out.related);
+      return;
+    case DataReply::Retained:
+      if (info.This()->InternalFieldCount() > 1)
+        return result.Set(info.This()->GetInternalField(1).As<Value>());
+      return;
+    case DataReply::Record: {
+      auto obj = Object::New(vm);
+      for (const auto& field : std::span(static_cast<const DataField*>(out.data), out.size)) {
+        Local<String> key;
+        if (!String::NewFromUtf8(vm, field.size ? field.name : "", NewStringType::kInternalized,
+                                 static_cast<int>(field.size)).ToLocal(&key)) return;
+        Local<Value> value;
+        switch (field.kind) {
+          case 0: value = Number::New(vm, field.number); break;
+          case 1: value = Boolean::New(vm, field.handle != 0); break;
+          case 2:
+            value = state.Wrap(ctx, field.brand, field.handle);
+            if (value.IsEmpty()) return;
+            break;
+          default: throw std::logic_error("Invalid data record field kind");
+        }
+        if (!obj->CreateDataProperty(ctx, key, value).FromMaybe(false)) return;
+      }
+      return result.Set(obj);
+    }
+    case DataReply::BindView:
+    case DataReply::ObjectView: {
+      Local<Value> view;
+      if (out.storage) {
+        auto buffer = ArrayBuffer::New(vm, out.size);
+        if (out.size) std::memcpy(buffer->Data(), out.data, out.size);
+        view = out.related == 1 ? Local<Value>(Uint8ClampedArray::New(buffer, 0, out.size))
+                                : Local<Value>(Uint8Array::New(buffer, 0, out.size));
+      } else if (!out.view.IsEmpty()) {
+        view = out.view;
+      }
+      if (out.kind == DataReply::BindView) {
+        state.Bind(info.This(), out.handle, slot.owner);
+        if (!view.IsEmpty() && info.This()->InternalFieldCount() > 1)
+          info.This()->SetInternalField(1, view);
+        return;
+      }
+      auto obj = state.Wrap(ctx, out.brand, out.handle);
+      if (obj.IsEmpty()) return;
+      if (!view.IsEmpty() && obj->InternalFieldCount() > 1) obj->SetInternalField(1, view);
+      return result.Set(obj);
+    }
     case DataReply::RejectReason: {
       auto reason = RetainedValue(state, out.handle);
       if (!reason.IsEmpty()) state.ReturnPromise(info, reason, true);
       return;
     }
     case DataReply::Encoded: return result.Set(WriteResult(state, out));
+    case DataReply::WriteView: {
+      auto target = out.view;
+      if (target.IsEmpty() || out.size > target->ByteLength())
+        throw std::logic_error("WriteView exceeded destination");
+      if (out.size) {
+        auto* start = static_cast<std::uint8_t*>(target->Buffer()->Data()) + target->ByteOffset();
+        std::memcpy(start, out.data, out.size);
+      }
+      return result.Set(target);
+    }
+    case DataReply::Objects: {
+      LocalVector<Value> values(vm);
+      values.reserve(out.size);
+      for (auto item : std::span(static_cast<const DataObject*>(out.data), out.size)) {
+        auto wrapped = state.Wrap(ctx, item.brand, item.handle);
+        if (wrapped.IsEmpty()) return;
+        values.push_back(wrapped);
+      }
+      return result.Set(Array::New(vm, values.data(), values.size()));
+    }
+    case DataReply::Items: {
+      LocalVector<Value> values(vm);
+      values.reserve(out.size);
+      for (auto item : std::span(static_cast<const DataItem*>(out.data), out.size)) {
+        if (item.object.handle) {
+          auto wrapped = state.Wrap(ctx, item.object.brand, item.object.handle);
+          if (wrapped.IsEmpty()) return;
+          values.push_back(wrapped);
+        } else {
+          Local<String> str;
+          if (!String::NewFromUtf8(vm, item.text.size ? item.text.data : "", NewStringType::kNormal,
+                                   static_cast<int>(item.text.size)).ToLocal(&str)) return;
+          values.push_back(str);
+        }
+      }
+      return result.Set(Array::New(vm, values.data(), values.size()));
+    }
+    case DataReply::Serialized:
     case DataReply::Json:
     case DataReply::Text:
     case DataReply::Buffer:
@@ -108,7 +208,13 @@ static void InvokeData(State& state, Id index, const Info& info) {
           }
         }
       }
-      auto value = out.kind == DataReply::Strings ? Strings(vm, out) : DataValue(vm, out);
+      Local<Value> value;
+      if (out.kind == DataReply::Serialized) {
+        if (!CloneDecode(state, ctx, {static_cast<const std::uint8_t*>(out.data), out.size}).ToLocal(&value))
+          return;
+      } else {
+        value = out.kind == DataReply::Strings ? Strings(vm, out) : DataValue(vm, out);
+      }
       if (value.IsEmpty()) {
         if (!vm->IsExecutionTerminating())
           vm->ThrowException(Exception::RangeError(String::NewFromUtf8Literal(vm, "Result is too large")));
@@ -160,6 +266,50 @@ static void InvokeData(State& state, Id index, const Info& info) {
     case DataReply::Iterator: return ReturnIterator(state, info, out);
     case DataReply::ForEach: return ForEach(state, info, out.handle);
     case DataReply::Deferred: return ReturnPromise(state, ctx, info, out.handle, out.related);
+    case DataReply::RunScripts: {
+      struct CursorGuard {
+        Session* session;
+        std::uint64_t id;
+        ~CursorGuard() { bindings_release(session, id); }
+      } guard{state.session, out.handle};
+      while (!vm->IsExecutionTerminating()) {
+        HandleScope scope(vm);
+        DataResult step;
+        if (!bindings_next_script(state.session, out.handle, &step))
+          throw std::logic_error("Invalid script cursor");
+        if (step.kind == DataReply::Undefined) return;
+        if (step.kind == DataReply::Throw) {
+          auto err = state.Wrap(ctx, step.brand, step.handle);
+          if (!err.IsEmpty()) vm->ThrowException(err);
+          return;
+        }
+        if (step.kind == DataReply::TypeError) {
+          Local<String> msg;
+          if (String::NewFromUtf8(vm, static_cast<const char*>(step.data), NewStringType::kNormal,
+                                  static_cast<int>(step.size)).ToLocal(&msg))
+            vm->ThrowException(Exception::TypeError(msg));
+          return;
+        }
+        if (step.kind != DataReply::Strings || step.size != 2)
+          throw std::logic_error("Invalid script payload");
+        auto slices = std::span(static_cast<const Slice*>(step.data), 2);
+        Local<String> url, source;
+        if (!String::NewFromUtf8(vm, slices[0].size ? slices[0].data : "", NewStringType::kNormal,
+                                 static_cast<int>(slices[0].size)).ToLocal(&url) ||
+            !String::NewFromUtf8(vm, slices[1].size ? slices[1].data : "", NewStringType::kNormal,
+                                 static_cast<int>(slices[1].size)).ToLocal(&source)) {
+          return;
+        }
+        ScriptOrigin origin(url);
+        Local<Script> compiled;
+        Local<Value> ignored;
+        if (!Script::Compile(ctx, source, &origin).ToLocal(&compiled) ||
+            !compiled->Run(ctx).ToLocal(&ignored)) {
+          return;
+        }
+      }
+      return;
+    }
   }
 }
 

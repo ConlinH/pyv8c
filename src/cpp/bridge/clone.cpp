@@ -67,7 +67,8 @@ bool Prepare(State& state, const LocalVector<Value>& transfer, LocalVector<Array
 // Nested structuredClone calls from getters have independent transfer lists.
 class Message final : public ValueSerializer::Delegate, public ValueDeserializer::Delegate {
  public:
-  explicit Message(State& state) : state_(state), writer_(state.vm, this) {}
+  explicit Message(State& state, bool allow_host = true)
+      : state_(state), writer_(state.vm, this), allow_host_(allow_host) {}
   ~Message() override {
     for (auto object : objects_)
       if (object.handle) bindings_release(state_.session, object.handle);
@@ -76,7 +77,8 @@ class Message final : public ValueSerializer::Delegate, public ValueDeserializer
         if (object.handle) bindings_release(state_.session, object.handle);
     } else {
       for (auto object : port_commit_)
-        if (object.handle) bindings_release(state_.session, object.handle);
+        if (object.handle && state_.Lookup(object.handle).IsEmpty())
+          bindings_release(state_.session, object.handle);
     }
   }
 
@@ -178,6 +180,10 @@ class Message final : public ValueSerializer::Delegate, public ValueDeserializer
   }
 
   Maybe<bool> WriteHostObject(Isolate*, Local<Object> source) override {
+    if (!allow_host_) {
+      Step(state_, CloneStage::Failed, 0, "Native object could not be cloned");
+      return Nothing<bool>();
+    }
     const auto handle = state_.Unwrap(source);
     auto port = std::find(port_sources_.begin(), port_sources_.end(), handle);
     if (port != port_sources_.end()) {
@@ -244,6 +250,7 @@ class Message final : public ValueSerializer::Delegate, public ValueDeserializer
   std::vector<CompiledWasmModule> modules_;
   bool cross_owner_ = false;
   bool owns_ports_ = true;
+  bool allow_host_ = true;
 
   template<class T> static void Append(std::vector<std::uint8_t>& out, T value) {
     for (std::size_t i=0;i<sizeof(T);++i) out.push_back(static_cast<std::uint8_t>(value >> (i*8)));
@@ -355,6 +362,17 @@ MaybeLocal<Value> Deserialize(State& state, Local<Context> ctx, std::span<const 
   return message.Decode(ctx, bytes, objects, ports, own_ports);
 }
 
+std::optional<std::vector<std::uint8_t>> CloneEncode(State& state, Local<Context> ctx, Local<Value> value) {
+  Message message(state, false);
+  LocalVector<ArrayBuffer> empty(state.vm);
+  return message.Encode(ctx, value, empty, false);
+}
+
+MaybeLocal<Value> CloneDecode(State& state, Local<Context> ctx, std::span<const std::uint8_t> bytes) {
+  Message message(state, false);
+  return message.Decode(ctx, bytes, {}, {});
+}
+
 const char* DeliverMessage(State& state, Local<Context> ctx, std::uint64_t target,
                            const Delivery& delivery, bool top_level) {
   struct Finish {
@@ -394,6 +412,8 @@ const char* DeliverMessage(State& state, Local<Context> ctx, std::uint64_t targe
       return "could not deserialize message data";
     Local<Value> details[]{data, ports};
     event->SetInternalField(1, Array::New(state.vm, details, 2));
+  } else if (event->InternalFieldCount() > 1) {
+    event->SetInternalField(1, Null(state.vm));
   }
   // The Rust event dispatcher marks browser-scheduled message events trusted.
   return DispatchNativeEvent(state, target, event, top_level) ? nullptr : "could not initialize MessageEvent dispatch";

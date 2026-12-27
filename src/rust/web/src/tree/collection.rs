@@ -13,6 +13,16 @@ pub enum Filter {
     AllNamed(String),
     ChildNodes,
     Children,
+    Scripts,
+    Forms,
+    Images,
+    Links,
+    FormElements,
+    FormNamed(String),
+    FieldSetElements,
+    SelectOptions,
+    SelectedOptions,
+    Labels,
     Tag(String),
     Name(String),
     Namespace(String, String),
@@ -41,7 +51,7 @@ pub struct Collection {
     pub root: NodeId,
     pub filter: Filter,
     members: Vec<NodeId>,
-    version: Option<(u64, u64)>,
+    version: Option<(u64, u64, u64)>,
 }
 impl Collection {
     pub(super) fn new(root: NodeId, filter: Filter) -> Self {
@@ -61,7 +71,10 @@ impl Collection {
     pub fn brand(&self) -> &'static str {
         match self.filter {
             Filter::All => "HTMLAllCollection",
-            Filter::ChildNodes | Filter::Name(_) | Filter::Static => "NodeList",
+            Filter::ChildNodes | Filter::Name(_) | Filter::Labels | Filter::Static => "NodeList",
+            Filter::FormNamed(_) => "RadioNodeList",
+            Filter::FormElements => "HTMLFormControlsCollection",
+            Filter::SelectOptions => "HTMLOptionsCollection",
             _ => "HTMLCollection",
         }
     }
@@ -82,9 +95,21 @@ impl Collection {
             tree.structure,
             if matches!(
                 self.filter,
-                Filter::Classes(_) | Filter::Name(_) | Filter::AllNamed(_)
+                Filter::Classes(_)
+                    | Filter::Name(_)
+                    | Filter::AllNamed(_)
+                    | Filter::Links
+                    | Filter::FormElements
+                    | Filter::FormNamed(_)
+                    | Filter::FieldSetElements
+                    | Filter::Labels
             ) {
                 tree.attributes
+            } else {
+                0
+            },
+            if matches!(self.filter, Filter::SelectedOptions | Filter::FormNamed(_)) {
+                tree.form_version
             } else {
                 0
             },
@@ -99,6 +124,30 @@ impl Collection {
                         .copied()
                         .filter(|&id| tree[id].kind == 1),
                 ),
+                Filter::FormElements => self.members.extend(tree.form_controls(self.root)),
+                Filter::FormNamed(name) => {
+                    self.members
+                        .extend(tree.form_controls(self.root).into_iter().filter(|&id| {
+                            let node = &tree[id];
+                            node.attr("id") == Some(name.as_str())
+                                || node.attr("name") == Some(name.as_str())
+                        }))
+                }
+                Filter::FieldSetElements => self.members.extend(tree.fieldset_controls(self.root)),
+                Filter::SelectOptions => self.members.extend(tree.select_options(self.root)),
+                Filter::SelectedOptions => self.members.extend(
+                    tree.select_options(self.root)
+                        .into_iter()
+                        .filter(|&id| tree.selected(id)),
+                ),
+                Filter::Labels => {
+                    let doc_root = tree.root(self.root);
+                    self.members
+                        .extend(tree.subtree(doc_root).skip(1).filter(|&id| {
+                            tree.is_html_tag(id, "label")
+                                && tree.label_control(id) == Some(self.root)
+                        }));
+                }
                 filter => self
                     .members
                     .extend(tree.subtree(self.root).skip(1).filter(|&id| {
@@ -109,6 +158,14 @@ impl Collection {
                         match filter {
                             Filter::All => true,
                             Filter::AllNamed(name) => all_matches(node, name),
+                            Filter::Scripts => node.namespace == HTML && node.name == "script",
+                            Filter::Forms => node.namespace == HTML && node.name == "form",
+                            Filter::Images => node.namespace == HTML && node.name == "img",
+                            Filter::Links => {
+                                node.namespace == HTML
+                                    && matches!(node.name.as_str(), "a" | "area")
+                                    && node.attr("href").is_some()
+                            }
                             Filter::Name(name) => {
                                 node.namespace == HTML && node.attr("name") == Some(name.as_str())
                             }
@@ -144,7 +201,15 @@ impl Collection {
         self.members(tree).get(index as usize).copied()
     }
     pub fn named(&mut self, tree: &Tree, name: &str) -> Option<ResultValue> {
-        if name.is_empty() || self.brand() == "NodeList" {
+        if name.is_empty()
+            || !matches!(
+                self.brand(),
+                "HTMLCollection"
+                    | "HTMLAllCollection"
+                    | "HTMLOptionsCollection"
+                    | "HTMLFormControlsCollection"
+            )
+        {
             return None;
         }
         if self.filter == Filter::All {
@@ -174,6 +239,12 @@ impl Collection {
         }
         by_name.map(ResultValue::Node)
     }
+    pub fn named_value(&mut self, tree: &Tree, name: &str) -> Option<ResultValue> {
+        if self.filter == Filter::FormElements {
+            return tree.form_named_item(self.root, name);
+        }
+        self.named(tree, name)
+    }
     pub fn names(&mut self, tree: &Tree) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut names = vec![];
@@ -198,12 +269,49 @@ impl Collection {
         }
         names
     }
-    pub fn invoke(&mut self, tree: &Tree, key: &str, args: &[Argument]) -> Option<ResultValue> {
-        let value = match (key, args) {
-            ("length", []) => return Some(ResultValue::Number(self.members(tree).len() as f64)),
-            ("item", [Argument::Index(i)]) => self.item(tree, *i).map(ResultValue::Node),
-            ("item", [Argument::Missing]) => None,
-            ("item" | "namedItem", [Argument::Text(s)]) => self.named(tree, s),
+    pub fn invoke(
+        &mut self,
+        tree: &mut Tree,
+        key: &str,
+        write: bool,
+        args: &[Argument],
+    ) -> Option<ResultValue> {
+        let value = match (key, write, args) {
+            ("length", false, []) => {
+                return Some(ResultValue::Number(self.members(tree).len() as f64));
+            }
+            ("length", true, [Argument::Index(count)]) if self.filter == Filter::SelectOptions => {
+                tree.set_select_length(self.root, *count);
+                return Some(ResultValue::Undefined);
+            }
+            ("selectedIndex", false, []) if self.filter == Filter::SelectOptions => {
+                return Some(ResultValue::Number(
+                    tree.select_selected_index(self.root) as f64
+                ));
+            }
+            ("selectedIndex", true, [Argument::Index(index)])
+                if self.filter == Filter::SelectOptions =>
+            {
+                tree.set_select_selected_index(self.root, *index as i32);
+                return Some(ResultValue::Undefined);
+            }
+            ("remove", false, [Argument::Index(index)]) if self.filter == Filter::SelectOptions => {
+                tree.select_remove_index(self.root, *index as i32);
+                return Some(ResultValue::Undefined);
+            }
+            ("item", false, [Argument::Index(i)]) => self.item(tree, *i).map(ResultValue::Node),
+            ("item", false, [Argument::Missing]) => None,
+            ("item" | "namedItem", false, [Argument::Text(s)]) => self.named_value(tree, s),
+            ("value", false, []) if matches!(self.filter, Filter::FormNamed(_)) => {
+                return Some(ResultValue::Text(
+                    tree.radio_node_list_value(self.members(tree)),
+                ));
+            }
+            ("value", true, [Argument::Text(s)]) if matches!(self.filter, Filter::FormNamed(_)) => {
+                let ids = self.members(tree).to_vec();
+                tree.set_radio_node_list_value(&ids, s);
+                return Some(ResultValue::Undefined);
+            }
             _ => return None,
         };
         Some(value.unwrap_or(ResultValue::Null))

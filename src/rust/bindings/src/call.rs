@@ -87,7 +87,12 @@ pub(crate) struct Session {
     pub(crate) objects: HashMap<u64, Object>,
     pub(crate) timelines: HashMap<u32, crate::timing::Timeline>,
     pub(crate) effects: crate::events::Effects,
+    pub(crate) input: crate::input::State,
+    pub(crate) custom_elements: crate::custom_elements::RegistryState,
     pub(crate) storage: crate::storage::State,
+    pub(crate) performance: crate::data::performance::State,
+    pub(crate) crypto: crate::data::crypto::State,
+    pub(crate) geometry: crate::data::geometry::State,
     pub(crate) messages: crate::messaging::State,
     pub(crate) services: crate::service::Services,
     pub(crate) trace: crate::trace::State,
@@ -257,7 +262,12 @@ unsafe extern "C" fn bindings_open(
             plan: p,
             objects: HashMap::new(),
             effects: Default::default(),
+            input: Default::default(),
+            custom_elements: Default::default(),
             storage: Default::default(),
+            performance: Default::default(),
+            crypto: Default::default(),
+            geometry: Default::default(),
             messages,
             timelines: Default::default(),
             trace: Default::default(),
@@ -423,8 +433,14 @@ unsafe extern "C" fn bindings_release(s: *mut Session, id: u64) {
     if let Some(s) = unsafe { s.as_mut() } {
         let removed = s.objects.remove(&id);
         s.services.release(id);
+        s.storage.release(id);
+        s.performance.release(id);
+        s.crypto.release(id);
+        s.geometry.release(id);
         s.effects.release(id);
-        s.messages.release(id);
+        s.custom_elements.release(id);
+        s.messages
+            .release_with_hub(id, &s.storage.profile.broadcast);
         if let Some(obj) = removed
             && obj.interface() == "XMLHttpRequest"
         {
@@ -437,6 +453,12 @@ unsafe extern "C" fn bindings_release(s: *mut Session, id: u64) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bindings_close(s: *mut Session) {
     if !s.is_null() {
-        drop(unsafe { Box::from_raw(s) });
+        let mut session = unsafe { Box::from_raw(s) };
+        let hub = session.storage.profile.broadcast.clone();
+        let realms: Vec<u32> = session.timelines.keys().copied().collect();
+        for realm in realms {
+            session.messages.retire_with_hub(realm, &hub);
+        }
+        drop(session);
     }
 }

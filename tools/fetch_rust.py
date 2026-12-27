@@ -1,18 +1,38 @@
-"""Populate the Windows Cargo cache without fetching BoringSSL's full history."""
+"""Populate the Cargo cache without fetching BoringSSL's full history."""
 
 import os
+import platform
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 # Gitlink in btls-sys/deps/boringssl. Cargo still checks the pinned gitlink.
 BORINGSSL = "https://github.com/google/boringssl.git"
 REVISION = "427ec40cc8edc545253289232e885708c409e5ea"
-TARGET = "x86_64-pc-windows-msvc"
+
+
+def _default_target() -> str:
+    if sys.platform == "win32":
+        return "x86_64-pc-windows-msvc"
+    if sys.platform == "darwin":
+        return (
+            "aarch64-apple-darwin"
+            if platform.machine().lower() in {"arm64", "aarch64"}
+            else "x86_64-apple-darwin"
+        )
+    output = subprocess.check_output(["rustc", "-vV"], text=True)
+    for line in output.splitlines():
+        if line.startswith("host: "):
+            return line.removeprefix("host: ").strip()
+    raise RuntimeError("Could not determine Rust host target")
+
+
+TARGET = _default_target()
 
 
 def main():
-    fetch = ["cargo", "fetch", "--locked", "--target", TARGET]
+    fetch = ["cargo", "fetch", "--locked"]
     if not subprocess.run([*fetch, "--offline"], stderr=subprocess.PIPE).returncode:
         return
     # Keep the redirect scoped to Cargo and its git children. The lockfile always

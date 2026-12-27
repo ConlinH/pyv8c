@@ -1,4 +1,5 @@
 #include "host.h"
+#include "bridge.h"
 #include "bridge/bindings.h"
 #include "bridge/effects.h"
 #include "runtime/realm.h"
@@ -50,8 +51,8 @@ struct EngineSession {
                 OwnerWake wake, void *wake_data, LogSink log, void* log_data,
                 const EngineProfile *profile)
       : bindings(engine, idl, worker_id, worker_url, wake, wake_data, log, log_data) {
-    if (environment)
-      bindings.Environment(environment, profile);
+    if (environment || profile)
+      bindings.Environment(environment ? environment : "", profile);
     for (std::size_t i = 0; i < count; ++i) {
       const auto &e = entries[i];
       bindings.Override(e.interface_name, e.member, e.kind, e.fixed, e.callback,
@@ -67,7 +68,7 @@ struct EngineSession {
   }
 };
 
-std::uint32_t nr_engine_abi() noexcept { return 0x4e520010U; }
+std::uint32_t nr_engine_abi() noexcept { return 0x4e520015U; }
 
 std::int32_t nr_engine_initialize(const char *directory) noexcept {
   if (!directory)
@@ -75,7 +76,11 @@ std::int32_t nr_engine_initialize(const char *directory) noexcept {
   try {
     std::lock_guard guard(service_mutex);
     if (!platform) {
+#if defined(_WIN32)
       auto path = std::filesystem::u8path(directory) / "icudtl.dat";
+#else
+      auto path = std::filesystem::path(directory) / "icudtl.dat";
+#endif
       if (!std::filesystem::is_regular_file(path))
         return 7;
       platform = std::make_unique<pyv8c::Platform>(path.string().c_str());
@@ -115,18 +120,91 @@ std::int32_t nr_engine_create(const uint8_t *idl, std::size_t len,
 }
 std::int32_t nr_engine_eval(EngineSession *session, const char *source,
                             std::size_t size, const char *filename,
-                            std::size_t filename_len, bool stringify,
+                            std::size_t filename_len, std::uint8_t mode,
                             Sink sink, void *data) noexcept {
-  if (!session || !source || !filename || !sink)
+  if (!session || !source || !filename || !sink || mode > 4)
     return 1;
   return Invoke(sink, data, [&] {
     auto &realm = session->Current();
-    const auto result = stringify
-        ? realm.Evaluate({source, size}, {filename, filename_len})
-        : realm.Execute({source, size}, {filename, filename_len});
+    if (mode == 4) {
+      auto *vm = session->vm;
+      v8::Isolate::Scope entered(vm);
+      v8::HandleScope handles(vm);
+      const auto ctx = realm.context();
+      const bool top_level = !vm->InContext();
+      v8::Context::Scope scope(ctx);
+      v8::TryCatch catcher(vm);
+      std::string_view src(source, size);
+      std::string_view file(filename, filename_len);
+      v8::Local<v8::String> text, name;
+      v8::Local<v8::Script> compiled;
+      v8::Local<v8::Value> ignored;
+      std::optional<v8::ScriptOrigin> origin;
+      bool ok = src.size() <= v8::String::kMaxLength &&
+                file.size() <= v8::String::kMaxLength &&
+                v8::String::NewFromUtf8(vm, src.empty() ? "" : src.data(),
+                                        v8::NewStringType::kNormal,
+                                        static_cast<int>(src.size()))
+                    .ToLocal(&text);
+      if (ok && !file.empty() &&
+          v8::String::NewFromUtf8(vm, file.data(), v8::NewStringType::kNormal,
+                                  static_cast<int>(file.size()))
+              .ToLocal(&name)) {
+        origin.emplace(name);
+      }
+      if (ok) {
+        ok = v8::Script::Compile(ctx, text, origin ? &*origin : nullptr)
+                 .ToLocal(&compiled) &&
+             compiled->Run(ctx).ToLocal(&ignored);
+      }
+      if (catcher.HasTerminated() || vm->IsExecutionTerminating()) {
+        return session->Status(pyv8c::Result::Terminated);
+      }
+      if (!ok && catcher.HasCaught()) {
+        session->bindings.ReportError(ctx, catcher, file);
+        if (catcher.HasTerminated() || vm->IsExecutionTerminating()) {
+          return session->Status(pyv8c::Result::Terminated);
+        }
+      }
+      if (top_level) session->agent.queue()->PerformCheckpoint(vm);
+      if (catcher.HasTerminated() || vm->IsExecutionTerminating()) {
+        return session->Status(pyv8c::Result::Terminated);
+      }
+      return session->Status(pyv8c::Result::Ok);
+    }
+    const auto result = realm.Evaluate({source, size}, {filename, filename_len},
+                                       static_cast<pyv8c::EvalMode>(mode));
     sink(data, result.text.data(), result.text.size());
     return session->Status(result.status);
   });
+}
+std::int32_t nr_engine_selector_matches(EngineSession *session,
+                                        const char *selector,
+                                        std::size_t size, Sink sink,
+                                        void *data) noexcept {
+  if (!session || !session->realm || !sink || (size && !selector)) {
+    if (sink) {
+      const std::string_view message("Invalid selector call");
+      sink(data, message.data(), message.size());
+    }
+    return -1;
+  }
+  return pyv8c::bridge::bindings_selector_matches(
+      session->bindings.session(), session->realm->id(), selector, size, sink,
+      data);
+}
+std::int32_t nr_engine_input(EngineSession *session, const char *command,
+                             std::size_t size, Sink sink, void *data) noexcept {
+  if (!session || !session->realm || !sink || (size && !command)) {
+    if (sink) {
+      const std::string_view message("Invalid input call");
+      sink(data, message.data(), message.size());
+    }
+    return -1;
+  }
+  const auto result = session->bindings.Input(
+      *session->realm, {command ? command : "", size}, sink, data);
+  return session->Status(result.status);
 }
 // Only this operation is allowed off-owner, protected by the current JS ticket.
 void nr_engine_interrupt(EngineSession *session) noexcept {
@@ -199,6 +277,9 @@ std::int32_t nr_engine_commit(EngineSession *session, const char *snapshot,
       v8::Context::Scope scope(context);
       session->bindings.Mount(context, {snapshot, size});
     }
+    if (!pyv8c::bridge::bindings_document_meta(session->bindings.session(),
+                                               replacement->id(), sink, data))
+      throw std::runtime_error("Failed to read committed document metadata");
     session->realm.swap(replacement);
     return 0;
   });

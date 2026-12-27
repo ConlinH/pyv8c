@@ -320,19 +320,46 @@ impl Builder<'_> {
         if definition.name == "Window" {
             item.indexed = PropertyPolicy::collection(false, false);
         }
+        if definition.name == "DOMStringMap" {
+            for kind in ["indexed", "named"] {
+                ensure!(
+                    definition
+                        .handlers
+                        .iter()
+                        .any(|h| h.kind == kind && h.site == Site::Instance),
+                    "missing dataset handler"
+                );
+            }
+            item.named = PropertyPolicy::storage(true, false);
+            item.indexed = PropertyPolicy::storage(false, false);
+        }
         if matches!(
             definition.name.as_str(),
             "NodeList"
+                | "RadioNodeList"
                 | "HTMLCollection"
                 | "HTMLAllCollection"
+                | "HTMLFormControlsCollection"
+                | "HTMLOptionsCollection"
+                | "HTMLFormElement"
+                | "HTMLSelectElement"
                 | "DOMRectList"
                 | "StyleSheetList"
                 | "CSSRuleList"
                 | "CSSStyleDeclaration"
+                | "DOMTokenList"
+                | "NamedNodeMap"
+                | "FileList"
         ) {
             let named = matches!(
                 definition.name.as_str(),
-                "HTMLCollection" | "HTMLAllCollection" | "CSSStyleDeclaration"
+                "HTMLCollection"
+                    | "HTMLAllCollection"
+                    | "HTMLFormControlsCollection"
+                    | "HTMLOptionsCollection"
+                    | "HTMLFormElement"
+                    | "CSSStyleDeclaration"
+                    | "NamedNodeMap"
             );
             let has = |kind: &str| {
                 definition
@@ -359,6 +386,9 @@ impl Builder<'_> {
                 );
                 item.named = PropertyPolicy::named_text();
             } else if named {
+                if definition.name == "NamedNodeMap" {
+                    item.named_non_masking = 1;
+                }
                 item.named =
                     PropertyPolicy::collection(true, self.plan.dom_rules.hidden_collection_names);
             }
@@ -758,7 +788,24 @@ mod tests {
                     .kind,
                 SERVICE
             );
+            assert_eq!(
+                worker.slots[worker_member("WorkerGlobalScope", "importScripts").slot as usize]
+                    .kind,
+                DATA
+            );
             let plan = link(&package, Realm::Window)?;
+            for iface_name in [
+                "BroadcastChannel",
+                "NamedNodeMap",
+                "Attr",
+                "FileList",
+                "MessageEvent",
+            ] {
+                assert!(
+                    plan.classes.contains_key(iface_name),
+                    "missing {iface_name}"
+                );
+            }
             let channel = plan.classes["MessageChannel"];
             let interface = &plan.interfaces[channel as usize];
             assert_eq!(plan.slots[interface.slot as usize].kind, DATA);
@@ -827,8 +874,109 @@ mod tests {
             );
             assert_eq!(
                 plan.slots[member("DOMPointReadOnly", "matrixTransform").slot as usize].kind,
-                PLACEHOLDER
+                DATA
             );
+            for (iface, key, expected) in [
+                ("CSS", "escape", DATA),
+                ("CSS", "supports", DATA),
+                ("DOMMatrix", "invertSelf", DATA),
+                ("DOMMatrix", "a", DATA),
+                ("DOMMatrixReadOnly", "inverse", DATA),
+                ("DOMMatrixReadOnly", "toJSON", DATA),
+                ("DOMQuad", "fromRect", DATA),
+                ("CanvasGradient", "addColorStop", DATA),
+                ("ImageData", "data", DATA),
+                ("CanvasRenderingContext2D", "createLinearGradient", DATA),
+                ("CanvasRenderingContext2D", "getImageData", DATA),
+                ("CanvasRenderingContext2D", "putImageData", DATA),
+                ("CanvasRenderingContext2D", "setTransform", DATA),
+                ("SVGGraphicsElement", "getCTM", DATA),
+                ("SVGGraphicsElement", "getScreenCTM", DATA),
+                ("SVGSVGElement", "viewBox", SERVICE),
+                ("SVGAnimatedRect", "baseVal", SERVICE),
+                ("Element", "scrollTop", DATA),
+                ("StyleSheet", "title", SERVICE),
+                ("CSSStyleSheet", "addRule", SERVICE),
+                ("CSSStyleSheet", "removeRule", SERVICE),
+                ("Element", "attachShadow", DATA),
+                ("Element", "shadowRoot", SERVICE),
+                ("Element", "slot", SERVICE),
+                ("Element", "assignedSlot", SERVICE),
+                ("Text", "assignedSlot", SERVICE),
+                ("ShadowRoot", "host", SERVICE),
+                ("ShadowRoot", "mode", SERVICE),
+                ("ShadowRoot", "delegatesFocus", SERVICE),
+                ("ShadowRoot", "slotAssignment", SERVICE),
+                ("ShadowRoot", "clonable", SERVICE),
+                ("ShadowRoot", "serializable", SERVICE),
+                ("ShadowRoot", "innerHTML", SERVICE),
+                ("ShadowRoot", "styleSheets", SERVICE),
+                ("ShadowRoot", "adoptedStyleSheets", DATA),
+                ("ShadowRoot", "onslotchange", CALLBACK),
+                ("ShadowRoot", "activeElement", SERVICE),
+                ("HTMLSlotElement", "name", SERVICE),
+                ("HTMLSlotElement", "assign", DATA),
+                ("HTMLSlotElement", "assignedNodes", DATA),
+                ("HTMLSlotElement", "assignedElements", DATA),
+                ("CSSStyleSheet", "replaceSync", DATA),
+                ("CSSStyleSheet", "replace", DATA),
+                ("Document", "adoptedStyleSheets", DATA),
+                ("Window", "customElements", SERVICE),
+                ("CustomElementRegistry", "define", CALLBACK),
+                ("CustomElementRegistry", "get", CALLBACK),
+                ("CustomElementRegistry", "getName", CALLBACK),
+                ("CustomElementRegistry", "whenDefined", CALLBACK),
+                ("CustomElementRegistry", "upgrade", CALLBACK),
+                ("FormDataEvent", "formData", CALLBACK),
+                ("SubmitEvent", "submitter", CALLBACK),
+                ("HTMLFormElement", "requestSubmit", CALLBACK),
+                ("HTMLFormElement", "submit", CALLBACK),
+                ("HTMLFormElement", "checkValidity", CALLBACK),
+                ("HTMLFormElement", "reportValidity", CALLBACK),
+                ("HTMLInputElement", "validity", SERVICE),
+                ("HTMLInputElement", "willValidate", SERVICE),
+                ("HTMLInputElement", "validationMessage", SERVICE),
+                ("HTMLInputElement", "setCustomValidity", SERVICE),
+                ("HTMLInputElement", "checkValidity", CALLBACK),
+                ("HTMLInputElement", "reportValidity", CALLBACK),
+                ("ValidityState", "valid", SERVICE),
+                ("HTMLElement", "click", CALLBACK),
+                ("HTMLElement", "focus", CALLBACK),
+                ("HTMLElement", "blur", CALLBACK),
+                ("HTMLElement", "onclick", CALLBACK),
+                ("HTMLElement", "onmousedown", CALLBACK),
+                ("HTMLElement", "onpointerdown", CALLBACK),
+                ("HTMLElement", "onfocus", CALLBACK),
+                ("HTMLElement", "onblur", CALLBACK),
+                ("Document", "activeElement", SERVICE),
+                ("Document", "elementFromPoint", DATA),
+                ("Document", "elementsFromPoint", DATA),
+                ("ShadowRoot", "elementFromPoint", DATA),
+                ("ShadowRoot", "elementsFromPoint", DATA),
+                ("UIEvent", "detail", CALLBACK),
+                ("FocusEvent", "relatedTarget", CALLBACK),
+                ("MouseEvent", "clientX", CALLBACK),
+                ("MouseEvent", "getModifierState", CALLBACK),
+                ("PointerEvent", "pointerId", CALLBACK),
+                ("PointerEvent", "getCoalescedEvents", DATA),
+                ("PointerEvent", "getPredictedEvents", DATA),
+            ] {
+                assert_eq!(
+                    plan.slots[member(iface, key).slot as usize].kind,
+                    expected,
+                    "{iface}.{key}"
+                );
+            }
+            assert_eq!(
+                plan.slots[interface("HTMLElement").slot as usize].kind,
+                CALLBACK
+            );
+            let doc_ty = interface("Document");
+            let has_registry = plan.members
+                [doc_ty.first as usize..(doc_ty.first + doc_ty.count) as usize]
+                .iter()
+                .any(|m| name(m.name) == "customElementRegistry");
+            assert_eq!(has_registry, version == "154.0.8030.0");
             let factory = &plan.slots[member("DOMRect", "fromRect").slot as usize];
             assert_eq!(factory.kind, DICTIONARY);
             let fields =

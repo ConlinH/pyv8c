@@ -1,10 +1,10 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#ifdef PYV8C_V8_HOST_EXPORTS
-#define NR_API
-#else
+#if defined(_WIN32) && !defined(PYV8C_V8_HOST_EXPORTS)
 #define NR_API __declspec(dllimport)
+#else
+#define NR_API
 #endif
 inline constexpr std::uint32_t kHostAbiVersion = 16;
 

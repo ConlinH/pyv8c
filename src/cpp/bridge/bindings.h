@@ -17,12 +17,14 @@ class Bindings final {
   std::string_view Diagnostics(bool reset);
   using TraceSink = void (*)(void*, const char*, std::size_t);
   bool Trace(std::string_view command, TraceSink, void*) noexcept;
+  Result Input(Realm&, std::string_view command, TraceSink, void*) noexcept;
   ~Bindings();
   Bindings(const Bindings&) = delete;
   Bindings& operator=(const Bindings&) = delete;
   Realm::Installer installer(std::uint64_t elapsed_ns = 0);
   std::uint64_t TaskWait(const Realm&) const noexcept;
   Result RunTask(Realm&);
+  void ReportError(v8::Local<v8::Context>, v8::TryCatch&, std::string_view fallback_url);
   bridge::Session* session() const noexcept;
   using Fn = int (*)(void*, const char*, std::size_t, void (*)(void*, const char*, std::size_t), void*);
   void Override(const char* interface_name, const char* key, const char* kind, const char* fixed_json,

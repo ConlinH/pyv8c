@@ -15,6 +15,9 @@ const SHORT_OVERLOAD: u32 = 64;
 const EXTERNAL: u32 = 128;
 const FINITE_FLOAT: u32 = 256;
 const FINITE_DOUBLE: u32 = 512;
+const MUTABLE_VIEW: u32 = 2048;
+const CAPTURE_VIEW: u32 = 4096;
+const READ_INTERNAL_VIEW: u32 = 8192;
 fn optional_named(ty: &Type, name: &str) -> bool {
     ty.kind == "named"
         && ty.annotations.is_empty()
@@ -52,12 +55,22 @@ impl Input {
         }
         match self {
             Optional(p, _) | Overload(p) => p.matches(ty),
+            FormValue => named(ty, "Blob") || named(ty, "USVString"),
             ByteString => named(ty, "ByteString"),
-            Double => named(ty, "double"),
-            Float => named(ty, "float"),
+            Double | EnforceRangeLong => {
+                named(ty, "double")
+                    || named(ty, "long")
+                    || named(ty, "short")
+                    || named(ty, "unsigned short")
+                    || optional_named(ty, "double")
+                    || optional_named(ty, "long")
+                    || optional_named(ty, "short")
+                    || optional_named(ty, "unsigned short")
+            }
+            Float => named(ty, "float") || optional_named(ty, "float"),
             UnrestrictedDouble => named(ty, "unrestricted double"),
             Short => named(ty, "unsigned short"),
-            Unsigned => named(ty, "unsigned long"),
+            Unsigned => named(ty, "unsigned long") || optional_named(ty, "unsigned long"),
             AsAny(_) | Json => named(ty, "any"),
             Nullable(p) => {
                 ty.kind == "nullable"
@@ -77,11 +90,24 @@ impl Input {
                     && ty.name.as_deref() == Some("long long")
                     && ty.annotations == ["Clamp"]
             }
-            Dictionary(name, _) | SubsetDictionary(name, _) | Native(name) | Enum(name, _) => {
-                named(ty, name) || optional_named(ty, name)
-            }
+            Dictionary(name, _)
+            | SubsetDictionary(name, _)
+            | RequiredSubsetDictionary(name, _)
+            | Native(name)
+            | NativeWithView(name)
+            | Enum(name, _) => named(ty, name) || optional_named(ty, name),
             Sequence(item) => {
                 ty.kind == "sequence"
+                    && ty.annotations.is_empty()
+                    && ty.inner.as_deref().is_some_and(|t| item.matches(t))
+            }
+            ObservableArray(item) => {
+                ty.kind == "observable_array"
+                    && ty.annotations.is_empty()
+                    && ty.inner.as_deref().is_some_and(|t| item.matches(t))
+            }
+            Variadic(item) => {
+                ty.kind == "variadic"
                     && ty.annotations.is_empty()
                     && ty.inner.as_deref().is_some_and(|t| item.matches(t))
             }
@@ -106,7 +132,8 @@ impl Input {
                         .all(|(p, t)| p.matches(t))
             }
             Buffer => named(ty, "ArrayBuffer"),
-            View => named(ty, "ArrayBufferView"),
+            View | MutableView => named(ty, "ArrayBufferView"),
+            TypedView(kind, _) => named(ty, kind.idl_name()),
             Span => {
                 ty.kind == "typedef"
                     && ty.annotations == ["PassAsSpan"]
@@ -117,17 +144,25 @@ impl Input {
             }
             WriteBack(..) => named(ty, "Uint8Array"),
             Serialize | Publish(_) => named(ty, "any"),
-            Object => named(ty, "object"),
-            AnyNull => named(ty, "any"),
+            Object | ObjectFields(_) => named(ty, "object"),
+            AnyNull => named(ty, "any") || optional_named(ty, "any"),
+            Overloads(_) => false,
             Callable => false, // synthetic forEach, not an ordinary IDL overload
         }
     }
     fn accepts(self, ty: &Type, optional: bool, fallback: Option<&str>) -> bool {
         let expected = match self {
+            Self::Overload(p) => return p.accepts(ty, optional, fallback),
             Self::Optional(_, default) => (true, default),
             Self::Dictionary(..) | Self::SubsetDictionary(..) => (true, Some("{}")),
             _ => (false, None),
         };
+        if matches!(self, Self::EnforceRangeLong) {
+            return ty.kind == "named"
+                && ty.name.as_deref() == Some("long")
+                && ty.annotations == ["EnforceRange"]
+                && expected == (optional, fallback);
+        }
         self.matches(ty) && expected == (optional, fallback)
     }
 }
@@ -177,19 +212,58 @@ impl Builder<'_> {
             }
             Action::Method | Action::Static => {
                 let m = member.context("missing operation")?;
+                let namespace_op = owner.kind == "namespace";
                 ensure!(
-                    m.is_static == (action == Action::Static),
+                    (m.is_static || namespace_op) == (action == Action::Static),
                     "wrong operation site"
                 );
                 Some(&m.overloads)
             }
         };
+        if let Some(overloads) = overloads
+            && let [Input::Overloads(arms)] = inputs
+        {
+            let mut min_required = usize::MAX;
+            let mut arm_nodes = Vec::with_capacity(arms.len());
+            for &arm in *arms {
+                let mut matches = overloads.iter().filter(|s| {
+                    s.arguments.len() == arm.len()
+                        && s.arguments.iter().zip(arm).all(|(a, p)| {
+                            ((a.optionality == Optionality::Variadic)
+                                == matches!(p, Input::Variadic(_)))
+                                && p.accepts(
+                                    &a.ty,
+                                    a.optionality == Optionality::Optional,
+                                    a.default.as_deref(),
+                                )
+                        })
+                });
+                let s = matches.next().context("incompatible overload arguments")?;
+                ensure!(matches.next().is_none(), "ambiguous overload arguments");
+                min_required = min_required.min(s.required_arguments);
+                let children = arm
+                    .iter()
+                    .map(|&p| self.data_node(p, None))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut node = self.composite(C::Overload, children)?;
+                node.flags |= u32::try_from(s.required_arguments)?;
+                arm_nodes.push(node);
+            }
+            ensure!(min_required != usize::MAX, "empty overload list");
+            let root = self.composite(C::Overloads, arm_nodes)?;
+            slot.required = min_required.try_into()?;
+            slot.first = self.plan.parameters.len().try_into()?;
+            slot.count = 1;
+            self.plan.parameters.push(root);
+            return Ok(());
+        }
         let mut shorter = None;
         if let Some(overloads) = overloads {
             let mut matches = overloads.iter().filter(|s| {
                 s.arguments.len() == inputs.len()
                     && s.arguments.iter().zip(inputs).all(|(a, p)| {
-                        a.optionality != Optionality::Variadic
+                        ((a.optionality == Optionality::Variadic)
+                            == matches!(p, Input::Variadic(_)))
                             && p.accepts(
                                 &a.ty,
                                 a.optionality == Optionality::Optional,
@@ -203,29 +277,32 @@ impl Builder<'_> {
             // Both the options signature and its positional overload must match.
             if let Some(Input::Publish(positional)) = inputs.first() {
                 ensure!(
-                    overloads.len() == 2
-                        && overloads.iter().any(|alt| {
-                            alt.arguments.len() == positional.len() + 1
-                                && alt.required_arguments == 2
-                                && alt.arguments[0].optionality == Optionality::Required
-                                && Input::Serialize.matches(&alt.arguments[0].ty)
-                                && alt.arguments[1..].iter().zip(*positional).all(|(a, p)| {
-                                    a.optionality != Optionality::Variadic
-                                        && p.accepts(
-                                            &a.ty,
-                                            a.optionality == Optionality::Optional,
-                                            a.default.as_deref(),
-                                        )
-                                })
-                        }),
+                    (positional.is_empty() && overloads.len() == 1)
+                        || (overloads.len() == 2
+                            && overloads.iter().any(|alt| {
+                                alt.arguments.len() == positional.len() + 1
+                                    && alt.required_arguments == 2
+                                    && alt.arguments[0].optionality == Optionality::Required
+                                    && Input::Serialize.matches(&alt.arguments[0].ty)
+                                    && alt.arguments[1..].iter().zip(*positional).all(|(a, p)| {
+                                        a.optionality != Optionality::Variadic
+                                            && p.accepts(
+                                                &a.ty,
+                                                a.optionality == Optionality::Optional,
+                                                a.default.as_deref(),
+                                            )
+                                    })
+                            })),
                     "missing graph overload"
                 );
             }
             // Only a trusted signature can opt in to an omitted argument.
             // A missing argument is distinct from an explicit JS undefined.
             if let Some(pos) = inputs.iter().position(|p| matches!(p, Input::Overload(_))) {
+                let trailing_optional = pos == s.required_arguments
+                    && matches!(inputs[pos], Input::Overload(Input::Optional(..)));
                 ensure!(
-                    pos + 1 == s.required_arguments
+                    (pos + 1 == s.required_arguments || trailing_optional)
                         && overloads.iter().any(|short| {
                             short.arguments.len() == pos
                                 && short.required_arguments == pos
@@ -330,7 +407,12 @@ impl Builder<'_> {
         for &option in options {
             match option {
                 Input::Union(nested) => self.union_members(nested, default, out)?,
-                _ => out.push(self.data_node(option, default)?),
+                Input::Dictionary(..) | Input::SubsetDictionary(..) => {
+                    let mut node = self.data_node(option, default)?;
+                    node.flags |= OPTIONAL;
+                    out.push(node);
+                }
+                _ => out.push(self.data_node(option, default.filter(|&d| d != "{}"))?),
             }
         }
         Ok(())
@@ -349,14 +431,15 @@ impl Builder<'_> {
                 node
             }
             AsAny(p) | Overload(p) => self.data_node(*p, default)?,
+            FormValue => self.data_node(Union(&[Native("Blob"), Text]), default)?,
             Json => leaf(C::Json),
             Nullable(p) => {
                 let mut node = self.data_node(*p, default.filter(|&d| d != "null"))?;
                 node.flags |= NULLABLE;
                 node
             }
-            Text | ByteString | Short | Double | Float | UnrestrictedDouble | Unsigned
-            | Integer | ClampedInteger => {
+            Text | ByteString | Short | Double | Float | UnrestrictedDouble | EnforceRangeLong
+            | Unsigned | Integer | ClampedInteger => {
                 let mut p = leaf(if matches!(input, ByteString) {
                     C::ByteString
                 } else if matches!(input, Text) {
@@ -366,7 +449,7 @@ impl Builder<'_> {
                 });
                 p.flags |= match input {
                     Float => FINITE_FLOAT,
-                    Double => FINITE_DOUBLE,
+                    Double | EnforceRangeLong => FINITE_DOUBLE,
                     _ => 0,
                 };
                 if let Some(default) = default {
@@ -379,7 +462,7 @@ impl Builder<'_> {
                 p
             }
             Boolean => leaf(C::Boolean),
-            SubsetDictionary(name, expected) => {
+            SubsetDictionary(name, expected) | RequiredSubsetDictionary(name, expected) => {
                 let fields = self.dictionary_fields(name, expected, true)?;
                 self.composite(C::Dictionary, fields)?
             }
@@ -409,9 +492,21 @@ impl Builder<'_> {
                 p.reserved_field = self.offset(name)?;
                 p
             }
-            Sequence(item) => {
+            NativeWithView(name) => {
+                let mut p = leaf(C::Native);
+                p.reserved_field = self.offset(name)?;
+                p.flags |= READ_INTERNAL_VIEW;
+                p
+            }
+            Sequence(item) | ObservableArray(item) => {
                 let child = self.data_node(*item, None)?;
                 self.composite(C::Sequence, vec![child])?
+            }
+            Variadic(item) => {
+                let child = self.data_node(*item, None)?;
+                let mut node = self.composite(C::Sequence, vec![child])?;
+                node.flags |= super::parameters::VARIADIC;
+                node
             }
             ByteRecord => {
                 self.composite(C::Record, vec![leaf(C::ByteString), leaf(C::ByteString)])?
@@ -435,6 +530,31 @@ impl Builder<'_> {
             }
             Buffer => leaf(C::ArrayBuffer),
             View => leaf(C::View),
+            MutableView => {
+                let mut p = leaf(C::View);
+                p.flags |= MUTABLE_VIEW;
+                p
+            }
+            TypedView(kind, capture) => {
+                let mut p = leaf(C::View);
+                p.reserved_field = kind.input_tag();
+                if capture {
+                    p.flags |= CAPTURE_VIEW;
+                }
+                p
+            }
+            Overloads(_) => bail!("nested overloads are unsupported"),
+            ObjectFields(fields) => {
+                let children = fields
+                    .iter()
+                    .map(|&(name, p)| {
+                        let mut field = self.data_node(p, None)?;
+                        field.name = self.offset(name)?;
+                        Ok(field)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.composite(C::Dictionary, children)?
+            }
             WriteBack(result, keys) => {
                 let d = self
                     .package

@@ -1,13 +1,22 @@
 // Public v16 client: no V8 headers, Python, or runtime-private entry points.
 #include "host_abi.h"
 #include "resource_abi.h"
+#ifdef _WIN32
 #include <winsock2.h>
+#pragma comment(lib, "Ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
 #include <atomic>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#pragma comment(lib, "Ws2_32.lib")
 
 namespace {
 using Id = std::uint64_t;
@@ -42,6 +51,7 @@ int Title(void*, const char*, std::size_t, ExtensionResult* out) {
 // A single loopback HTTP exchange covers the borrowed request and binary HPR1
 // response contracts without an external server or a background test worker.
 void TestRequest(PageHost* page, Id id) {
+#ifdef _WIN32
   struct Winsock { ~Winsock() { WSACleanup(); } };
   struct Socket { SOCKET value; ~Socket() { closesocket(value); } };
   WSADATA data{};
@@ -52,6 +62,15 @@ void TestRequest(PageHost* page, Id id) {
   local.sin_family = AF_INET;
   local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   int size = sizeof(local);
+#else
+  struct Socket { int value; ~Socket() { if (value >= 0) close(value); } };
+  Socket server{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+  Check(server.value >= 0, "socket");
+  sockaddr_in local{};
+  local.sin_family = AF_INET;
+  local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t size = sizeof(local);
+#endif
   auto* address = reinterpret_cast<sockaddr*>(&local);
   OK(bind(server.value, address, size));
   OK(getsockname(server.value, address, &size));
@@ -69,20 +88,36 @@ void TestRequest(PageHost* page, Id id) {
   fd_set ready{};
   FD_SET(server.value, &ready);
   timeval wait{5, 0};
+#ifdef _WIN32
   Check(select(0, &ready, nullptr, nullptr, &wait) == 1, "missing loopback request");
   Socket client{accept(server.value, nullptr, nullptr)};
   DWORD timeout = 5000;
   OK(setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)));
+#else
+  Check(select(server.value + 1, &ready, nullptr, nullptr, &wait) == 1, "missing loopback request");
+  Socket client{accept(server.value, nullptr, nullptr)};
+  Check(client.value >= 0, "accept");
+  timeval timeout{5, 0};
+  OK(setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)));
+#endif
   std::string request;
   while (request.find("\r\n\r\n") == std::string::npos) {
     char chunk[1024];
+#ifdef _WIN32
     int n = recv(client.value, chunk, sizeof(chunk), 0);
+#else
+    ssize_t n = recv(client.value, chunk, sizeof(chunk), 0);
+#endif
     Check(n > 0 && request.size() < 65536, "invalid header");
     request.append(chunk, n);
   }
   Check(request.find("GET /echo ") == 0, "bad request line");
   const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na\0b";
+#ifdef _WIN32
   constexpr int length = sizeof(response) - 1;
+#else
+  constexpr ssize_t length = sizeof(response) - 1;
+#endif
   Check(send(client.value, response, length, 0) == length, "send");
   Reply reply;
   OK(nr_operation_wait(op, budget, reply.out()));

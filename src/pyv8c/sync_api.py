@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import weakref
 from concurrent.futures import Executor
 from enum import Enum, auto
 from os import PathLike
 from pathlib import Path
-from typing import Self, Unpack
+from typing import Any, Literal, Self, Unpack
 
 from . import _pyv8c
 from .logging import LogBackpressureError, LogConfig, LogError, LogReceipt, Logs, LogStats
 from .network import (
     CipherSuites,
+    Cookie,
+    Cookies,
+    FetchOptions,
+    HeaderInput,
     Hook,
+    QueryParams,
     Request,
     RequestOptions,
     Response,
@@ -24,6 +30,8 @@ from .network import (
     TransportCapabilities,
     TransportInput,
     _bind,
+    _prepare_fetch_payload,
+    _prepare_request_payload,
 )
 from .operation import OperationHandle
 from .trace import TraceConfig, TraceReader, TraceReport, _resolve, _toggle
@@ -34,6 +42,10 @@ __all__ = [
     "Browser",
     "Profile",
     "Page",
+    "Mouse",
+    "Cookie",
+    "Cookies",
+    "FetchOptions",
     "Request",
     "Response",
     "Transport",
@@ -93,6 +105,7 @@ def _shutdown() -> None:
 
 type Environment = dict[str, dict[str, object]]
 type Input = str | PathLike[str] | Environment | None
+type LoadState = Literal["commit", "domcontentloaded", "load"]
 
 
 def _input(value: Input | TransportInput) -> str | None:
@@ -188,6 +201,10 @@ class Browser:
     def transport(self) -> Transport | None:
         return None if self._transport is None else json.loads(self._transport.json)
 
+    @property
+    def closed(self) -> bool:
+        return self._state is _State.CLOSED
+
     def __enter__(self) -> Self:
         return self
 
@@ -208,6 +225,8 @@ class Browser:
         loader: Hook | None = None,
         interceptor: Hook | None = None,
         trace: bool | TraceConfig | None = None,
+        user_data_dir: str | PathLike[str] | None = None,
+        persist_session_cookies: bool = False,
     ) -> Profile:
         _pyv8c.guard()
         with self._lock:
@@ -220,6 +239,8 @@ class Browser:
                 loader=loader,
                 interceptor=interceptor,
                 trace=trace,
+                user_data_dir=user_data_dir,
+                persist_session_cookies=persist_session_cookies,
             )
             self._profiles.add(profile)
         return profile
@@ -269,7 +290,22 @@ class Profile:
         loader: Hook | None = None,
         interceptor: Hook | None = None,
         trace: bool | TraceConfig | None = None,
+        user_data_dir: str | PathLike[str] | None = None,
+        persist_session_cookies: bool = False,
     ):
+        if not isinstance(persist_session_cookies, bool):
+            raise TypeError("persist_session_cookies must be a bool")
+        resolved_dir: str | None = None
+        if user_data_dir is None:
+            if persist_session_cookies:
+                raise ValueError("persist_session_cookies requires user_data_dir")
+        else:
+            raw_dir = os.fspath(user_data_dir)
+            if not isinstance(raw_dir, str):
+                raise TypeError("user_data_dir must be a str or os.PathLike[str]")
+            if not raw_dir:
+                raise ValueError("user_data_dir must be non-empty")
+            resolved_dir = raw_dir
         self.browser = browser
         self._trace = _resolve(trace, browser._trace)
         if self._trace is not None:
@@ -284,37 +320,86 @@ class Profile:
         self._network: _pyv8c.Network | None
         if self._transport is not None:
             self._hooks = (_bind(interceptor), _bind(loader))
-            self._network = self._make_network(self._environment)
-        elif interceptor is not None or loader is not None:
+            self._network = self._make_network(
+                self._environment,
+                user_data_dir=resolved_dir,
+                persist_session_cookies=persist_session_cookies,
+            )
+        elif interceptor is not None or loader is not None or resolved_dir is not None:
             raise _pyv8c.NativeError("Network support was not built into this wheel")
         else:
             self._network = None
-        self.web_api_overrides = WebAPIOverrides(self)
-        self._state = _State.OPEN
-        self._closing = threading.Lock()
-        self._pages: weakref.WeakSet[Page] | set[Page] = weakref.WeakSet()
+        try:
+            self.web_api_overrides = WebAPIOverrides(self)
+            self._cookies = Cookies(self, self._require_network)
+            self._state = _State.OPEN
+            self._closing = threading.Lock()
+            self._pages: weakref.WeakSet[Page] | set[Page] = weakref.WeakSet()
+        except BaseException:
+            if self._network is not None:
+                self._network.release_persistence()
+            raise
+
+    def _require_network(self) -> _pyv8c.Network:
+        with self._lock:
+            if self._closed:
+                raise _closed("Profile")
+            if self._network is None:
+                raise _pyv8c.NativeError("Network support was not built into this wheel")
+            return self._network
+
+    @property
+    def cookies(self) -> Cookies:
+        return self._cookies
 
     @property
     def _closed(self) -> bool:
         return self._state is not _State.OPEN or self.browser._state is not _State.OPEN
 
-    def _make_network(self, environment: _pyv8c.Environment) -> _pyv8c.Network:
+    @property
+    def closed(self) -> bool:
+        return self._state is _State.CLOSED
+
+    def _make_network(
+        self,
+        environment: _pyv8c.Environment,
+        *,
+        user_data_dir: str | None = None,
+        persist_session_cookies: bool = False,
+    ) -> _pyv8c.Network:
         assert self._transport is not None
         return _pyv8c.Network(
             environment,
             self._transport,
             *(weakref.proxy(fn) if fn else None for fn in self._hooks),
             logs=None if self.browser._logs is None else self.browser._logs._native,
+            user_data_dir=user_data_dir,
+            persist_session_cookies=persist_session_cookies,
         )
 
     def _apply_override_environment(
         self, environment: _pyv8c.Environment, headers_changed: bool
     ) -> None:
         if headers_changed and self._network is not None:
-            network = self._make_network(environment)
+            assert self._transport is not None
+            network = self._network.reconfigure(
+                environment,
+                self._transport,
+                *(weakref.proxy(fn) if fn else None for fn in self._hooks),
+                logs=None if self.browser._logs is None else self.browser._logs._native,
+            )
             self._network.close()
             self._network = network
         self._environment = environment
+
+    def flush(self) -> None:
+        _pyv8c.guard()
+        with self._lock:
+            if self._closed:
+                raise _closed("Profile")
+            network = self._network
+        if network is not None:
+            network.flush()
 
     @property
     def environment(self) -> Environment:
@@ -372,11 +457,88 @@ class Profile:
                 _lifecycle(self.browser, "profile.close.incomplete", python_object=id(self))
                 raise
             with self._lock:
+                network = self._network
+            if network is not None:
+                try:
+                    network.flush()
+                except BaseException:
+                    _lifecycle(self.browser, "profile.close.incomplete", python_object=id(self))
+                    raise
+                network.release_persistence()
+            with self._lock:
                 self._network = None
                 self._hooks = (None, None)
                 self.web_api_overrides._close()
                 self._state = _State.CLOSED
             _lifecycle(self.browser, "profile.closed", python_object=id(self))
+
+
+type LoadState = Literal["commit", "domcontentloaded", "load"]
+type MouseButton = Literal["left", "middle", "right"]
+
+
+class Mouse:
+    def __init__(self, page: Page):
+        self._page = page
+
+    def move(self, x: float, y: float, *, steps: int = 1, timeout: float = 30) -> None:
+        self._page._page.mouse_move(x, y, steps, timeout)
+
+    def _move(
+        self, x: float, y: float, *, steps: int = 1, timeout: float = 30
+    ) -> OperationHandle[None]:
+        return OperationHandle(self._page, self._page._page.submit_mouse_move(x, y, steps, timeout))
+
+    def down(
+        self, *, button: MouseButton = "left", click_count: int = 1, timeout: float = 30
+    ) -> None:
+        self._page._page.mouse_down(button, click_count, timeout)
+
+    def _down(
+        self, *, button: MouseButton = "left", click_count: int = 1, timeout: float = 30
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_mouse_down(button, click_count, timeout)
+        )
+
+    def up(
+        self, *, button: MouseButton = "left", click_count: int = 1, timeout: float = 30
+    ) -> None:
+        self._page._page.mouse_up(button, click_count, timeout)
+
+    def _up(
+        self, *, button: MouseButton = "left", click_count: int = 1, timeout: float = 30
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_mouse_up(button, click_count, timeout)
+        )
+
+    def click(
+        self,
+        x: float,
+        y: float,
+        *,
+        button: MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        timeout: float = 30,
+    ) -> None:
+        self._page._page.mouse_click(x, y, button, click_count, delay, timeout)
+
+    def _click(
+        self,
+        x: float,
+        y: float,
+        *,
+        button: MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        timeout: float = 30,
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page,
+            self._page._page.submit_mouse_click(x, y, button, click_count, delay, timeout),
+        )
 
 
 class Page:
@@ -393,6 +555,38 @@ class Page:
             self._trace._command() if self._trace is not None else None,
             profile.browser._logs._native if profile.browser._logs is not None else None,
         )
+        self._state = _State.OPEN
+        self._mouse = Mouse(self)
+        self._lock = threading.RLock()
+        self._closing = threading.Lock()
+
+    @property
+    def mouse(self) -> Mouse:
+        return self._mouse
+
+    @property
+    def closed(self) -> bool:
+        return self._state is _State.CLOSED
+
+    @property
+    def url(self) -> str:
+        return self._page.url
+
+    @property
+    def origin(self) -> str:
+        return self._page.origin
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        try:
+            self.close()
+        except BaseException as close_error:
+            if exc is None:
+                raise
+            exc.add_note(f"Page close failed: {close_error}")
+        return False
 
     @property
     def trace(self) -> bool:
@@ -409,13 +603,25 @@ class Page:
             )
         self._page.trace(_toggle(enabled))
 
-    def goto(self, url: str, timeout: float = 30) -> str:
+    def goto(self, url: str, timeout: float = 30, *, wait_until: LoadState = "load") -> str:
         self._check_network()
-        return self._page.goto(url, timeout)
+        return self._page.goto(url, timeout, wait_until)
 
-    def _navigate(self, url: str, timeout: float) -> OperationHandle[str]:
+    def _navigate(
+        self, url: str, timeout: float, wait_until: LoadState = "load"
+    ) -> OperationHandle[str]:
         self._check_network()
-        return OperationHandle(self, self._page.submit_navigation(url, timeout))
+        return OperationHandle(self, self._page.submit_navigation(url, timeout, wait_until))
+
+    def wait_for_load_state(self, state: LoadState = "load", timeout: float = 30) -> None:
+        self._check_network()
+        self._page.wait_for_load_state(state, timeout)
+
+    def _wait_for_load_state(
+        self, state: LoadState = "load", timeout: float = 30
+    ) -> OperationHandle[None]:
+        self._check_network()
+        return OperationHandle(self, self._page.submit_load_state(state, timeout))
 
     def _check_network(self) -> None:
         if self.profile._closed:
@@ -427,6 +633,84 @@ class Page:
         self, source: str, timeout: float | None = 30, *, filename: str | None = None
     ) -> str:
         return self._page.evaluate(source, timeout, filename)
+
+    def evaluate_json(
+        self, source: str, timeout: float | None = 30, *, filename: str | None = None
+    ) -> Any:
+        return json.loads(self._page.evaluate_json(source, timeout, filename))
+
+    def _submit_json(
+        self, source: str, timeout: float | None = 30, *, filename: str | None = None
+    ) -> OperationHandle[str]:
+        return OperationHandle(self, self._page.submit_json(source, timeout, filename))
+
+    def set_content(
+        self,
+        html: str,
+        *,
+        url: str = "about:blank",
+        timeout: float = 30,
+        wait_until: LoadState = "load",
+    ) -> None:
+        self._check_network()
+        self._page.set_content(html, url, timeout, wait_until)
+
+    def _set_content(
+        self,
+        html: str,
+        url: str = "about:blank",
+        timeout: float = 30,
+        wait_until: LoadState = "load",
+    ) -> OperationHandle[str]:
+        self._check_network()
+        return OperationHandle(self, self._page.submit_content(html, url, timeout, wait_until))
+
+    def wait_for(self, expression: str, timeout: float = 30) -> None:
+        self._page.wait_for(expression, timeout)
+
+    def _wait_for(self, expression: str, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(self, self._page.submit_wait_for(expression, timeout))
+
+    def wait_for_selector(self, selector: str, *, timeout: float = 30) -> None:
+        self._page.wait_for_selector(selector, timeout)
+
+    def _wait_for_selector(self, selector: str, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(self, self._page.submit_wait_for_selector(selector, timeout))
+
+    def hover(self, selector: str, *, force: bool = False, timeout: float = 30) -> None:
+        self._page.hover(selector, force, timeout)
+
+    def _hover(
+        self, selector: str, *, force: bool = False, timeout: float = 30
+    ) -> OperationHandle[None]:
+        return OperationHandle(self, self._page.submit_hover(selector, force, timeout))
+
+    def click(
+        self,
+        selector: str,
+        *,
+        button: MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        self._page.click(selector, button, click_count, delay, force, timeout)
+
+    def _click(
+        self,
+        selector: str,
+        *,
+        button: MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self,
+            self._page.submit_click(selector, button, click_count, delay, force, timeout),
+        )
 
     def submit(
         self, source: str, timeout: float | None = 30, *, filename: str | None = None
@@ -448,8 +732,10 @@ class Page:
         url: str,
         *,
         method: str = "GET",
-        headers: list[tuple[str, str]] | None = None,
-        body: bytes | None = None,
+        headers: HeaderInput | None = None,
+        params: QueryParams | None = None,
+        json: Any = None,
+        body: bytes | bytearray | memoryview | None = None,
         cors_origin: str | None = None,
         credentials: str = "include",
         timeout: float = 30,
@@ -457,8 +743,43 @@ class Page:
         if cors_origin is not None or credentials != "include":
             raise NotImplementedError("CORS and custom credentials modes are not available")
         self._check_network()
-        request = Request(url, method, tuple(headers or ()), b"" if body is None else body)
+        target, header_pairs, payload = _prepare_request_payload(
+            url,
+            headers=headers,
+            params=params,
+            json_body=json,
+            body=body,
+        )
+        request = Request(target, method, header_pairs, payload)
         return request, timeout
+
+    def _fetch_args(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: HeaderInput | None = None,
+        params: QueryParams | None = None,
+        json: Any = None,
+        body: bytes | bytearray | memoryview | str | None = None,
+        mode: Literal["cors", "no-cors", "same-origin"] | None = None,
+        credentials: Literal["omit", "same-origin", "include"] | None = None,
+        redirect: Literal["follow", "error", "manual"] | None = None,
+        timeout: float = 30,
+    ):
+        self._check_network()
+        payload = _prepare_fetch_payload(
+            url,
+            method=method,
+            headers=headers,
+            params=params,
+            json_body=json,
+            body=body,
+            mode=mode,
+            credentials=credentials,
+            redirect=redirect,
+        )
+        return payload, timeout
 
     def request(self, url: str, **kwargs: Unpack[RequestOptions]) -> Response:
         return self._response(*self._page.request(*self._request(url, **kwargs)))
@@ -469,13 +790,28 @@ class Page:
         op = self._page.submit_request(*self._request(url, **kwargs))
         return OperationHandle(self, op, self._response)
 
+    def fetch(self, url: str, **kwargs: Unpack[FetchOptions]) -> Response:
+        return self._response(*self._page.fetch(*self._fetch_args(url, **kwargs)))
+
+    def _fetch(self, url: str, **kwargs: Unpack[FetchOptions]) -> OperationHandle[Response]:
+        op = self._page.submit_fetch(*self._fetch_args(url, **kwargs))
+        return OperationHandle(self, op, self._response)
+
     def close(self) -> None:
-        _lifecycle(self.profile.browser, "page.closing", python_object=id(self))
-        try:
-            self._page.close()
-        except BaseException:
-            _lifecycle(self.profile.browser, "page.close.incomplete", python_object=id(self))
-            raise
-        _lifecycle(self.profile.browser, "page.closed", python_object=id(self))
-        with self.profile._lock:
-            self.profile._pages.discard(self)
+        _pyv8c.guard()
+        with self._closing:
+            with self._lock:
+                if self._state is _State.CLOSED:
+                    return
+                self._state = _State.CLOSING
+            _lifecycle(self.profile.browser, "page.closing", python_object=id(self))
+            try:
+                self._page.close()
+            except BaseException:
+                _lifecycle(self.profile.browser, "page.close.incomplete", python_object=id(self))
+                raise
+            with self._lock:
+                self._state = _State.CLOSED
+            _lifecycle(self.profile.browser, "page.closed", python_object=id(self))
+            with self.profile._lock:
+                self.profile._pages.discard(self)

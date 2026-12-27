@@ -21,6 +21,12 @@ pub(crate) enum EffectInput {
     Value,
     NativeSequence,
     Scalar,
+    Positional,
+    RegisterClass,
+    SuperConstruct,
+    RegistryText,
+    RegistryLookup,
+    RegistryNode,
 }
 
 const FALSE: Input = Optional(&Boolean, Some("false"));
@@ -55,7 +61,17 @@ impl Builder<'_> {
                 (NativeSequence, 1)
             }
             ("AbortSignal", "timeout", Static) => (Scalar, 1),
-            ("Window" | "HTMLElement" | "Document", "onload" | "onerror", Get | Set)
+            (
+                "Window" | "HTMLElement" | "Document",
+                "onload" | "onerror" | "onreset" | "onclick" | "ondblclick" | "oncontextmenu"
+                | "onmousedown" | "onmouseup" | "onmousemove" | "onmouseover" | "onmouseout"
+                | "onmouseenter" | "onmouseleave" | "onpointerdown" | "onpointerup"
+                | "onpointermove" | "onpointerover" | "onpointerout" | "onpointerenter"
+                | "onpointerleave" | "onfocus" | "onblur" | "oninput" | "onchange" | "onsubmit",
+                Get | Set,
+            )
+            | ("ShadowRoot", "onslotchange", Get | Set)
+            | ("Performance", "onresourcetimingbufferfull", Get | Set)
             | ("Document", "onreadystatechange", Get | Set)
             | ("AbortSignal", "onabort", Get | Set)
             | ("XMLHttpRequest", "onreadystatechange", Get | Set)
@@ -85,6 +101,7 @@ impl Builder<'_> {
             (
                 "Worker"
                 | "MessagePort"
+                | "BroadcastChannel"
                 | "DedicatedWorkerGlobalScope"
                 | "WorkerGlobalScope"
                 | "Window",
@@ -99,6 +116,56 @@ impl Builder<'_> {
                 "data" | "ports" | "source" | "origin" | "lastEventId" | "isTrusted",
                 Get,
             ) => (Empty, 0),
+            ("MessageEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "MessageEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("data", Optional(&AnyNull, Some("null"))),
+                        ("lastEventId", Optional(&Text, Some(r#""""#))),
+                        ("origin", Optional(&Text, Some(r#""""#))),
+                        (
+                            "ports",
+                            Optional(&Sequence(&Native("MessagePort")), Some("[]")),
+                        ),
+                        (
+                            "source",
+                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                        ),
+                        (
+                            "userActivation",
+                            Optional(&Nullable(&Native("UserActivation")), Some("null")),
+                        ),
+                    ],
+                )?;
+                (TextOptions, 1)
+            }
+            ("MessageEvent", "initMessageEvent", Method) => {
+                let mut src = super::Parameter::leaf(super::Conversion::Native);
+                src.flags |= super::parameters::OPTIONAL | super::parameters::NULLABLE;
+                src.reserved_field = self.offset("EventTarget")?;
+                let mut port = super::Parameter::leaf(super::Conversion::Native);
+                port.reserved_field = self.offset("MessagePort")?;
+                let mut ports = self.composite(super::Conversion::Sequence, vec![port])?;
+                ports.flags |= super::parameters::OPTIONAL;
+                let mut origin = super::Parameter::leaf(super::Conversion::Text);
+                origin.flags |= super::parameters::OPTIONAL;
+                let mut last_id = super::Parameter::leaf(super::Conversion::Text);
+                last_id.flags |= super::parameters::OPTIONAL;
+                fields = vec![
+                    super::Parameter::leaf(super::Conversion::Text),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                    super::Parameter::leaf(super::Conversion::AnyNull),
+                    origin,
+                    last_id,
+                    src,
+                    ports,
+                ];
+                (Positional, 1)
+            }
             ("EventTarget", "constructor", Construct) => (Empty, 0),
             ("EventTarget", "addEventListener", Method) => {
                 fields = self.fields(
@@ -133,21 +200,250 @@ impl Builder<'_> {
                 )?;
                 (TextOptions, 1)
             }
+            ("ErrorEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "ErrorEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("colno", Optional(&Unsigned, Some("0"))),
+                        ("error", Optional(&AnyNull, None)),
+                        ("filename", Optional(&Text, Some(r#""""#))),
+                        ("lineno", Optional(&Unsigned, Some("0"))),
+                        ("message", Optional(&Text, Some(r#""""#))),
+                    ],
+                )?;
+                (TextOptions, 1)
+            }
+            ("Event", "initEvent", Method) => {
+                fields = vec![
+                    super::Parameter::leaf(super::Conversion::Text),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                ];
+                (Positional, 1)
+            }
+            ("CustomEvent", "initCustomEvent", Method) => {
+                fields = vec![
+                    super::Parameter::leaf(super::Conversion::Text),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                    super::Parameter::leaf(super::Conversion::Boolean),
+                    super::Parameter::leaf(super::Conversion::AnyNull),
+                ];
+                (Positional, 1)
+            }
             ("Event", "cancelBubble" | "returnValue", Set) => (Flag, 0),
             (
                 "Event",
                 "type" | "bubbles" | "cancelable" | "composed" | "target" | "currentTarget"
                 | "eventPhase" | "isTrusted" | "defaultPrevented" | "cancelBubble" | "returnValue"
-                | "srcElement",
+                | "srcElement" | "timeStamp",
                 Get,
             )
             | ("CustomEvent", "detail", Get)
+            | (
+                "ErrorEvent",
+                "message" | "filename" | "lineno" | "colno" | "error" | "isTrusted",
+                Get,
+            )
             | (
                 "Event",
                 "preventDefault" | "stopPropagation" | "stopImmediatePropagation" | "composedPath",
                 Method,
             )
-            | ("MutationObserver", "disconnect" | "takeRecords", Method) => (Empty, 0),
+            | ("MutationObserver", "disconnect" | "takeRecords", Method)
+            | (
+                "HTMLFormElement",
+                "reset" | "submit" | "checkValidity" | "reportValidity",
+                Method,
+            )
+            | (
+                "HTMLInputElement"
+                | "HTMLTextAreaElement"
+                | "HTMLSelectElement"
+                | "HTMLButtonElement"
+                | "HTMLFieldSetElement",
+                "checkValidity" | "reportValidity",
+                Method,
+            )
+            | ("HTMLElement", "click" | "blur", Method) => (Empty, 0),
+            ("HTMLElement", "focus", Method) => {
+                fields =
+                    self.dictionary_fields("FocusOptions", &[("preventScroll", FALSE)], true)?;
+                (Empty, 0)
+            }
+            ("UIEvent", "constructor", Construct) => {
+                fields = self.dictionary_fields(
+                    "UIEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("detail", Optional(&Double, Some("0"))),
+                        ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                    ],
+                    true,
+                )?;
+                (TextOptions, 1)
+            }
+            ("UIEvent", "view" | "detail" | "which" | "isTrusted", Get) => (Empty, 0),
+            ("FocusEvent", "constructor", Construct) => {
+                fields = self.dictionary_fields(
+                    "FocusEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("detail", Optional(&Double, Some("0"))),
+                        ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                        (
+                            "relatedTarget",
+                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                        ),
+                    ],
+                    true,
+                )?;
+                (TextOptions, 1)
+            }
+            ("FocusEvent", "relatedTarget" | "isTrusted", Get) => (Empty, 0),
+            ("MouseEvent", "constructor", Construct) => {
+                fields = self.dictionary_fields(
+                    "MouseEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("detail", Optional(&Double, Some("0"))),
+                        ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                        ("altKey", FALSE),
+                        ("ctrlKey", FALSE),
+                        ("metaKey", FALSE),
+                        ("shiftKey", FALSE),
+                        ("button", Optional(&Double, Some("0"))),
+                        ("buttons", Optional(&Double, Some("0"))),
+                        ("clientX", Optional(&Double, Some("0"))),
+                        ("clientY", Optional(&Double, Some("0"))),
+                        ("movementX", Optional(&Double, Some("0"))),
+                        ("movementY", Optional(&Double, Some("0"))),
+                        (
+                            "relatedTarget",
+                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                        ),
+                        ("screenX", Optional(&Double, Some("0"))),
+                        ("screenY", Optional(&Double, Some("0"))),
+                    ],
+                    true,
+                )?;
+                (TextOptions, 1)
+            }
+            (
+                "MouseEvent",
+                "clientX" | "clientY" | "x" | "y" | "pageX" | "pageY" | "screenX" | "screenY"
+                | "offsetX" | "offsetY" | "movementX" | "movementY" | "button" | "buttons"
+                | "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "relatedTarget" | "which"
+                | "isTrusted",
+                Get,
+            ) => (Empty, 0),
+            ("MouseEvent", "getModifierState", Method) => {
+                fields = vec![super::Parameter::leaf(super::Conversion::Text)];
+                (Positional, 1)
+            }
+            ("PointerEvent", "constructor", Construct) => {
+                fields = self.dictionary_fields(
+                    "PointerEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("detail", Optional(&Double, Some("0"))),
+                        ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                        ("altKey", FALSE),
+                        ("ctrlKey", FALSE),
+                        ("metaKey", FALSE),
+                        ("shiftKey", FALSE),
+                        ("button", Optional(&Double, Some("0"))),
+                        ("buttons", Optional(&Double, Some("0"))),
+                        ("clientX", Optional(&Double, Some("0"))),
+                        ("clientY", Optional(&Double, Some("0"))),
+                        ("movementX", Optional(&Double, Some("0"))),
+                        ("movementY", Optional(&Double, Some("0"))),
+                        (
+                            "relatedTarget",
+                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                        ),
+                        ("screenX", Optional(&Double, Some("0"))),
+                        ("screenY", Optional(&Double, Some("0"))),
+                        ("height", Optional(&Double, Some("1"))),
+                        ("isPrimary", FALSE),
+                        ("pointerId", Optional(&Double, Some("0"))),
+                        ("pointerType", Optional(&Text, Some(r#""""#))),
+                        ("pressure", Optional(&Float, Some("0"))),
+                        ("tangentialPressure", Optional(&Float, Some("0"))),
+                        ("tiltX", Optional(&Double, None)),
+                        ("tiltY", Optional(&Double, None)),
+                        ("twist", Optional(&Double, Some("0"))),
+                        ("width", Optional(&Double, Some("1"))),
+                    ],
+                    true,
+                )?;
+                (TextOptions, 1)
+            }
+            (
+                "PointerEvent",
+                "pointerId" | "width" | "height" | "pressure" | "tangentialPressure" | "tiltX"
+                | "tiltY" | "twist" | "pointerType" | "isPrimary" | "isTrusted",
+                Get,
+            ) => (Empty, 0),
+            ("FormDataEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "FormDataEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("formData", Native("FormData")),
+                    ],
+                )?;
+                (TextOptions, 2)
+            }
+            ("FormDataEvent", "formData" | "isTrusted", Get) => (Empty, 0),
+            ("SubmitEvent", "constructor", Construct) => {
+                fields = self.dictionary_fields(
+                    "SubmitEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        (
+                            "submitter",
+                            Optional(&Nullable(&Native("HTMLElement")), Some("null")),
+                        ),
+                    ],
+                    true,
+                )?;
+                (TextOptions, 1)
+            }
+            ("SubmitEvent", "submitter" | "isTrusted", Get) => (Empty, 0),
+            ("HTMLFormElement", "requestSubmit", Method) => {
+                let mut sub = super::Parameter::leaf(super::Conversion::Native);
+                sub.flags |= super::parameters::OPTIONAL | super::parameters::NULLABLE;
+                sub.reserved_field = self.offset("HTMLElement")?;
+                fields = vec![sub];
+                (Positional, 0)
+            }
+            ("HTMLElement", "constructor", Construct) => (SuperConstruct, 0),
+            ("CustomElementRegistry", "constructor", Construct) => (RegisterClass, 0),
+            ("CustomElementRegistry", "define", Method) => {
+                fields = self.fields(
+                    "ElementDefinitionOptions",
+                    &[("extends", Optional(&Nullable(&Text), Some("null")))],
+                )?;
+                (RegisterClass, 2)
+            }
+            ("CustomElementRegistry", "get" | "whenDefined", Method) => (RegistryText, 1),
+            ("CustomElementRegistry", "getName", Method) => (RegistryLookup, 1),
+            ("CustomElementRegistry", "upgrade", Method) => (RegistryNode, 1),
             ("MutationObserver", "constructor", Construct) => (RealmFunction, 1),
             ("MutationObserver", "observe", Method) => {
                 fields = self.fields(

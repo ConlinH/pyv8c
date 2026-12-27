@@ -1,10 +1,12 @@
 //! Links an untrusted Window surface with executable Rust capabilities.
 mod call;
 mod collections;
+mod custom_elements;
 mod data;
 mod diagnostics;
 mod environment;
 mod events;
+mod input;
 mod messaging;
 mod overrides;
 mod plan;

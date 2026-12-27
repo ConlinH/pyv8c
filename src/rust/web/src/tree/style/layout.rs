@@ -49,6 +49,19 @@ struct Ancestors {
     offset: usize,
 }
 
+fn flat_children(tree: &Tree, id: NodeId) -> Vec<NodeId> {
+    if let Some(sr) = tree.shadow_root(id) {
+        return tree[sr].children.clone();
+    }
+    if tree.is_slot(id) && tree.is_shadow_root(tree.root(id)) {
+        let assigned = tree.slot_assigned_nodes(id, false);
+        if !assigned.is_empty() {
+            return assigned;
+        }
+    }
+    tree[id].children.clone()
+}
+
 fn inline_run(tree: &Tree, id: NodeId, styles: &HashMap<NodeId, Properties>) -> bool {
     if matches!(
         prop(&styles[&id], "display"),
@@ -57,8 +70,8 @@ fn inline_run(tree: &Tree, id: NodeId, styles: &HashMap<NodeId, Properties>) -> 
         return false;
     }
     let mut has_inline = false;
-    for child in &tree[id].children {
-        if let Some(style) = styles.get(child) {
+    for child in flat_children(tree, id) {
+        if let Some(style) = styles.get(&child) {
             let display = prop(style, "display");
             if display == "none" || matches!(prop(style, "position"), "absolute" | "fixed") {
                 continue;
@@ -67,7 +80,7 @@ fn inline_run(tree: &Tree, id: NodeId, styles: &HashMap<NodeId, Properties>) -> 
                 return false;
             }
             has_inline = true;
-        } else if tree[*child].kind == 3 && !tree[*child].text.trim().is_empty() {
+        } else if tree[child].kind == 3 && !tree[child].text.trim().is_empty() {
             has_inline = true;
         }
     }
@@ -79,7 +92,7 @@ pub(super) fn solve(
     document: NodeId,
     viewport: Viewport,
     styles: &mut HashMap<NodeId, Properties>,
-) -> HashMap<NodeId, Geometry> {
+) -> (HashMap<NodeId, Geometry>, Vec<NodeId>) {
     let mut taffy = TaffyTree::<Text>::with_capacity(styles.len() + 1);
     taffy.disable_rounding();
     let basis = Size {
@@ -125,7 +138,12 @@ pub(super) fn solve(
         match prop(properties, "display") {
             "none" => continue,
             "contents" => {
-                stack.extend(node.children.iter().rev().map(|&c| (c, parents)));
+                stack.extend(
+                    flat_children(tree, id)
+                        .into_iter()
+                        .rev()
+                        .map(|c| (c, parents)),
+                );
                 continue;
             }
             _ => {}
@@ -187,7 +205,7 @@ pub(super) fn solve(
             },
         };
         let base = stack.len();
-        stack.extend(node.children.iter().rev().map(|&c| (c, next)));
+        stack.extend(flat_children(tree, id).into_iter().rev().map(|c| (c, next)));
         if ordered {
             stack[base..].sort_by_key(|(id, _)| {
                 std::cmp::Reverse(
@@ -265,7 +283,7 @@ fn collect(
     boxes: &[BoxEntry],
     viewport: Viewport,
     styles: &mut HashMap<NodeId, Properties>,
-) -> HashMap<NodeId, Geometry> {
+) -> (HashMap<NodeId, Geometry>, Vec<NodeId>) {
     let mut origins = Vec::with_capacity(boxes.len());
     origins.push(Origin::default());
     let mut result = HashMap::with_capacity(boxes.len());
@@ -383,7 +401,126 @@ fn collect(
             .scroll_height
             .max((projected.y + projected.height - border.top).round());
     }
-    result
+    let hit_order = build_hit_order(boxes, styles);
+    (result, hit_order)
+}
+
+fn box_z_index(css: &Properties) -> (bool, i32) {
+    let position = prop(css, "position");
+    let transformed = !matches!(prop(css, "transform"), "" | "none");
+    let positioned = !matches!(position, "" | "static");
+    let z = prop(css, "z-index").parse::<i32>().ok();
+    let creates_ctx = (positioned && z.is_some()) || transformed;
+    (creates_ctx || positioned, z.unwrap_or(0))
+}
+
+fn build_hit_order(boxes: &[BoxEntry], styles: &HashMap<NodeId, Properties>) -> Vec<NodeId> {
+    let mut children = vec![Vec::<usize>::new(); boxes.len()];
+    for (idx, entry) in boxes.iter().enumerate().skip(1) {
+        children[entry.parent].push(idx);
+    }
+    let mut out = Vec::with_capacity(boxes.len());
+    paint_context(0, boxes, &children, styles, &mut out);
+    out
+}
+
+fn paint_context(
+    root: usize,
+    boxes: &[BoxEntry],
+    children: &[Vec<usize>],
+    styles: &HashMap<NodeId, Properties>,
+    out: &mut Vec<NodeId>,
+) {
+    if root != 0 {
+        out.push(boxes[root].node);
+    }
+    let mut neg = Vec::<(i32, usize)>::new();
+    let mut normal = Vec::<usize>::new();
+    let mut zero_pos = Vec::<usize>::new();
+    let mut pos = Vec::<(i32, usize)>::new();
+    // Collect direct stacking-context layers; positioned z-index:auto children
+    // paint in the zero/auto layer and hoist explicit z-index descendants.
+    let mut stack = Vec::from_iter(children[root].iter().copied().rev());
+    let mut hoisted = Vec::<usize>::new();
+    while let Some(idx) = stack.pop() {
+        let css = &styles[&boxes[idx].node];
+        let (is_positioned, z) = box_z_index(css);
+        let has_explicit_z = prop(css, "z-index").parse::<i32>().is_ok();
+        let transformed = !matches!(prop(css, "transform"), "" | "none");
+        let is_ctx = (is_positioned && has_explicit_z) || transformed;
+        if is_ctx {
+            if z < 0 {
+                neg.push((z, idx));
+            } else if z > 0 {
+                pos.push((z, idx));
+            } else {
+                zero_pos.push(idx);
+            }
+        } else {
+            if is_positioned {
+                zero_pos.push(idx);
+            } else {
+                normal.push(idx);
+            }
+            // Hoist explicit z-index, transformed, or positioned descendants out of non-stacking boxes.
+            hoisted.clear();
+            let mut inner = Vec::from_iter(children[idx].iter().copied().rev());
+            while let Some(c) = inner.pop() {
+                let c_css = &styles[&boxes[c].node];
+                let (c_pos, c_z) = box_z_index(c_css);
+                let c_has_z = prop(c_css, "z-index").parse::<i32>().is_ok();
+                let c_tr = !matches!(prop(c_css, "transform"), "" | "none");
+                if (c_pos && c_has_z) || c_tr {
+                    if c_z < 0 {
+                        neg.push((c_z, c));
+                    } else if c_z > 0 {
+                        pos.push((c_z, c));
+                    } else {
+                        hoisted.push(c);
+                    }
+                } else {
+                    if c_pos {
+                        hoisted.push(c);
+                    }
+                    inner.extend(children[c].iter().copied().rev());
+                }
+            }
+            zero_pos.append(&mut hoisted);
+        }
+    }
+    neg.sort_by_key(|&(z, idx)| (z, idx));
+    pos.sort_by_key(|&(z, idx)| (z, idx));
+    for (_, idx) in neg {
+        paint_context(idx, boxes, children, styles, out);
+    }
+    for idx in normal {
+        paint_normal(idx, boxes, children, styles, out);
+    }
+    for idx in zero_pos {
+        paint_normal(idx, boxes, children, styles, out);
+    }
+    for (_, idx) in pos {
+        paint_context(idx, boxes, children, styles, out);
+    }
+}
+
+fn paint_normal(
+    idx: usize,
+    boxes: &[BoxEntry],
+    children: &[Vec<usize>],
+    styles: &HashMap<NodeId, Properties>,
+    out: &mut Vec<NodeId>,
+) {
+    out.push(boxes[idx].node);
+    for &c in &children[idx] {
+        let css = &styles[&boxes[c].node];
+        let (is_positioned, _) = box_z_index(css);
+        let transformed = !matches!(prop(css, "transform"), "" | "none");
+        if is_positioned || transformed {
+            continue; // Already painted in parent stacking context.
+        }
+        paint_normal(c, boxes, children, styles, out);
+    }
 }
 
 fn scroll_extent(taffy: &TaffyTree<Text>, handle: BoxId, layout: &Layout) -> Size<f32> {

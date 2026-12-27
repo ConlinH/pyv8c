@@ -103,6 +103,58 @@ bool ReadStrings(Local<Context> ctx, Local<Value> value, std::vector<std::uint16
   });
 }
 
+bool ResolveNullableNative(State& state, Local<Value> item, Id required_brand, std::uint64_t& out) {
+  auto* vm = state.vm;
+  if (item->IsNullOrUndefined()) {
+    out = 0;
+    return true;
+  }
+  if (!item->IsObject()) {
+    TypeError(vm, "Invalid dictionary member type");
+    return false;
+  }
+  auto obj = item.As<Object>();
+  std::uint64_t handle = state.Unwrap(obj);
+  if (!handle) {
+    Local<Context> target;
+    if (obj->GetCreationContext().ToLocal(&target) &&
+        target->GetNumberOfEmbedderDataFields() > State::kState &&
+        target->GetEmbedderData(State::kState)->IsExternal() &&
+        target->GetEmbedderData(State::kState).As<v8::External>()->Value(
+            v8::kExternalPointerTypeTagDefault) == &state &&
+        obj == target->Global()) {
+      handle = GlobalId(state, target);
+    }
+  }
+  if (!handle || !bindings_is_native(state.session, handle, required_brand)) {
+    TypeError(vm, "Invalid dictionary member type");
+    return false;
+  }
+  out = handle;
+  return true;
+}
+
+bool ReadNativeArray(State& state, Local<Context> ctx, Local<Value> item, Id required_brand,
+                     Local<Value>& out) {
+  auto* vm = state.vm;
+  // Each opens a HandleScope per element; store wrappers directly in a V8 array.
+  auto arr = v8::Array::New(vm);
+  if (!item->IsUndefined()) {
+    if (!Each(ctx, item, [&](Local<Value> elem) {
+          auto id = elem->IsObject() ? state.Unwrap(elem.As<Object>()) : 0;
+          if (!id || !bindings_is_native(state.session, id, required_brand)) {
+            TypeError(vm, "Invalid sequence element type");
+            return false;
+          }
+          return arr->CreateDataProperty(ctx, arr->Length(), elem).FromMaybe(false);
+        }))
+      return false;
+  }
+  if (!arr->SetIntegrityLevel(ctx, v8::IntegrityLevel::kFrozen).FromMaybe(false)) return false;
+  out = arr;
+  return true;
+}
+
 bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& args,
              std::vector<std::uint16_t>& text, std::vector<std::uint64_t>& values, Local<Value>& retained) {
   auto* vm = state.vm;
@@ -115,6 +167,8 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
     TypeError(vm, "Expected a dictionary");
     return false;
   }
+  Local<Value> any_val;
+  Local<Value> seq_val;
   Id mask = 1;
   for (const auto& field : std::span(state.view.parameters + spec.first, spec.count)) {
     Local<Value> item = v8::Undefined(vm);
@@ -125,7 +179,26 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
       if (!item->NumberValue(ctx).To(&number)) return false;
       values.push_back(std::bit_cast<std::uint64_t>(number));
     } else if (field.kind == Parameter::AnyNull) {
-      retained = item->IsUndefined() ? Local<Value>(v8::Null(vm)) : item;
+      any_val = (field.flags & Parameter::Missing) ? item
+                : (item->IsUndefined() ? Local<Value>(v8::Null(vm)) : item);
+    } else if (field.kind == Parameter::Text) {
+      if (item->IsUndefined() && field.reserved_field != absent) item = state.Text(field.reserved_field);
+      Local<String> str;
+      if (!item->ToString(ctx).ToLocal(&str)) return false;
+      const auto offset = text.size();
+      const auto len = str->Length();
+      text.resize(offset + len);
+      if (len) str->Write(vm, 0, len, text.data() + offset);
+      values.push_back((static_cast<std::uint64_t>(offset) << 32) | static_cast<std::uint32_t>(len));
+    } else if (field.kind == Parameter::Native && (field.flags & Parameter::Nullable)) {
+      std::uint64_t handle = 0;
+      if (!ResolveNullableNative(state, item, field.reserved_field, handle)) return false;
+      if (handle) args.present |= mask;
+      values.push_back(handle);
+    } else if (field.kind == Parameter::Sequence && (field.flags & Parameter::Optional) &&
+               state.view.parameters[field.reserved_field].kind == Parameter::Native) {
+      const auto type = state.view.parameters[field.reserved_field].reserved_field;
+      if (!ReadNativeArray(state, ctx, item, type, seq_val)) return false;
     } else if (!item->IsUndefined()) {
       args.present |= mask;
       switch (field.kind) {
@@ -140,12 +213,28 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
             TypeError(vm, "Invalid dictionary member type");
             return false;
           }
-          args.argument = state.Unwrap(item.As<Object>());
+          if (spec.input == ShapeIn::CallbackOptions) {
+            args.argument = state.Unwrap(item.As<Object>());
+          } else {
+            values.push_back(state.Unwrap(item.As<Object>()));
+          }
           break;
         default: throw std::logic_error("Invalid callback option");
       }
+    } else if (field.kind == Parameter::Native && !(field.flags & Parameter::Optional)) {
+      TypeError(vm, "Missing required dictionary member");
+      return false;
     }
-    mask <<= 1;
+    if (field.kind == Parameter::Native && !(field.flags & Parameter::Optional)) {
+      retained = item;
+    }
+    if (mask) mask <<= 1;
+  }
+  if (!seq_val.IsEmpty()) {
+    Local<Value> slots[]{any_val.IsEmpty() ? Local<Value>(v8::Null(vm)) : any_val, seq_val};
+    retained = v8::Array::New(vm, slots, 2);
+  } else if (!any_val.IsEmpty()) {
+    retained = any_val;
   }
   return true;
 }
@@ -162,7 +251,7 @@ struct ActiveCall {
 };
 
 void CallListener(State& state, Local<Context> ctx, Local<Value> callback, Local<Object> current,
-                  Local<Object> argument, bool handler) {
+                  Local<Object> argument, std::uint8_t handler) {
   auto* vm = state.vm;
   Local<Value> self = current;
   if (!callback->IsFunction()) {
@@ -170,10 +259,35 @@ void CallListener(State& state, Local<Context> ctx, Local<Value> callback, Local
     if (!self.As<Object>()->Get(ctx, StringKey(vm, "handleEvent")).ToLocal(&callback)) return;
   }
   if (!callback->IsFunction()) return TypeError(vm, "Expected a callable callback member");
+  if (handler == 2) {
+    const std::uint16_t* msg = nullptr;
+    const std::uint16_t* file = nullptr;
+    std::size_t msg_len = 0, file_len = 0;
+    Id lineno = 0, colno = 0;
+    const auto id = state.Unwrap(argument);
+    if (!bindings_error_details(state.session, id, &msg, &msg_len, &file, &file_len, &lineno, &colno))
+      return;
+    const std::uint16_t empty = 0;
+    Local<String> msg_str, file_str;
+    if (!String::NewFromTwoByte(vm, msg_len ? msg : &empty, v8::NewStringType::kNormal,
+                                static_cast<int>(msg_len)).ToLocal(&msg_str) ||
+        !String::NewFromTwoByte(vm, file_len ? file : &empty, v8::NewStringType::kNormal,
+                                static_cast<int>(file_len)).ToLocal(&file_str))
+      return;
+    Local<Value> err = argument->InternalFieldCount() > 1
+                           ? argument->GetInternalField(1).As<Value>()
+                           : Local<Value>(v8::Undefined(vm));
+    Local<Value> argv[]{msg_str, file_str, v8::Integer::NewFromUnsigned(vm, lineno),
+                        v8::Integer::NewFromUnsigned(vm, colno), err};
+    Local<Value> result;
+    if (!callback.As<v8::Function>()->Call(ctx, self, 5, argv).ToLocal(&result)) return;
+    bindings_handler_result(state.session, id, result->IsTrue());
+    return;
+  }
   Local<Value> argv[]{argument};
   Local<Value> result;
   if (!callback.As<v8::Function>()->Call(ctx, self, 1, argv).ToLocal(&result)) return;
-  if (handler) bindings_handler_result(state.session, state.Unwrap(argument), result->IsFalse());
+  if (handler == 1) bindings_handler_result(state.session, state.Unwrap(argument), result->IsFalse());
 }
 
 void Dispatch(State& state, Local<Object> receiver, Local<Object> argument, const EffectArgs& args,
@@ -255,17 +369,27 @@ bool Commands(State& state, const Effect& out, Local<Value> argument, bool top_l
   if (!out.length) return true;
   auto* vm = state.vm;
   auto ctx = vm->GetCurrentContext();
+  ServiceReply links{};
+  if (bindings_drain_links(state.session, &links) && links.link_count) {
+    auto doc = ctx->GetEmbedderData(State::kBrands + state.view.count);
+    auto anchor = doc->IsObject() ? doc.As<Object>() : ctx->Global();
+    if (!state.LinkObjects(ctx, anchor, links)) return false;
+  }
   const auto* begin = static_cast<const EffectCommand*>(out.data);
   // Copy before reentry; keep all existing wrappers alive across callbacks
   // and weak collection, including objects referenced by later steps.
   const std::vector<EffectCommand> work(begin, begin + out.length);
   v8::LocalVector<Object> keep(vm);
   for (const auto& step : work) {
+    if (step.op == EffectCommand::Create || step.op == EffectCommand::DispatchEvent) {
+      if (auto obj = state.Lookup(step.value); !obj.IsEmpty()) keep.push_back(obj);
+    }
     if (auto obj = state.Lookup(step.object); !obj.IsEmpty()) keep.push_back(obj);
     if (step.op == EffectCommand::CopyValue || step.op == EffectCommand::Link) {
       if (auto obj = state.Lookup(step.value); !obj.IsEmpty()) keep.push_back(obj);
     }
   }
+  bool last_accepted = true;
   for (const auto& step : work) {
     if (vm->IsExecutionTerminating()) return false;
     if (step.op == EffectCommand::Create) {
@@ -274,9 +398,25 @@ bool Commands(State& state, const Effect& out, Local<Value> argument, bool top_l
       keep.push_back(created);
       continue;
     }
+    if (step.op == EffectCommand::Continue) {
+      Effect next{};
+      if (bindings_effect_continue(state.session, step.value, last_accepted, &next) &&
+          next.kind == Effect::Commands) {
+        if (!Commands(state, next, {}, top_level)) return false;
+      }
+      continue;
+    }
     auto object = Target(state, step.object);
     if (object.IsEmpty()) return false;
     switch (step.op) {
+      case EffectCommand::DispatchEvent: {
+        auto ev = state.Lookup(step.value);
+        if (ev.IsEmpty()) return false;
+        bool accepted = false;
+        if (!DispatchNativeEvent(state, step.object, ev, top_level, &accepted)) return false;
+        last_accepted = accepted;
+        break;
+      }
       case EffectCommand::Link:
       case EffectCommand::Unlink:
         if (!Edge(state, object, step.value, step.op == EffectCommand::Unlink)) return false;
@@ -342,6 +482,10 @@ bool RetainRelated(State& state, Local<Object> owner, std::uint64_t id) {
   return state.Unwrap(owner) == id && bindings_related(state.session, id, &out) && Commands(state, out, {}, false);
 }
 
+bool RunCommands(State& state, const Effect& out, bool top_level) {
+  return Commands(state, out, {}, top_level);
+}
+
 bool DeliverDeadline(State& state, std::uint64_t id) {
   auto ctx = state.vm->GetCurrentContext();
   auto table = ctx->GetEmbedderData(state.TimerKey()).As<Map>();
@@ -356,7 +500,12 @@ bool DispatchTrusted(State& state, std::uint64_t id, const char* name, bool top_
   return Trusted(state, Target(state, id), id, name, false, top_level);
 }
 
-bool DispatchNativeEvent(State& state, std::uint64_t target, Local<Object> event, bool top_level) {
+bool DispatchTrustedBubbles(State& state, std::uint64_t id, const char* name, bool bubbles, bool top_level) {
+  return Trusted(state, Target(state, id), id, name, bubbles, top_level);
+}
+
+bool DispatchNativeEvent(State& state, std::uint64_t target, Local<Object> event,
+                         bool top_level, bool* accepted_out) {
   if (event.IsEmpty() || state.vm->IsExecutionTerminating()) return false;
   const auto id = state.Unwrap(event);
   Effect output{};
@@ -367,7 +516,50 @@ bool DispatchNativeEvent(State& state, std::uint64_t target, Local<Object> event
   args.argument = id;
   bool accepted = false;
   Dispatch(state, Target(state, target), event, args, accepted, top_level);
+  if (accepted_out) *accepted_out = accepted;
   return !state.vm->IsExecutionTerminating();
+}
+
+void ReportUncaughtError(State& state, Local<Context> ctx, v8::TryCatch& caught,
+                         std::string_view fallback_url, bool top_level) {
+  auto* vm = state.vm;
+  Local<Value> thrown = caught.Exception();
+  Local<v8::Message> msg = caught.Message();
+  Local<String> msg_text = msg.IsEmpty()
+                               ? String::NewFromUtf8Literal(vm, "JavaScript exception")
+                               : msg->Get();
+  Local<String> file_text = String::Empty(vm);
+  if (!msg.IsEmpty()) {
+    auto res_name = msg->GetScriptOrigin().ResourceName();
+    if (!res_name.IsEmpty() && res_name->IsString()) file_text = res_name.As<String>();
+  }
+  if (!file_text->Length() && !fallback_url.empty()) {
+    Local<String> url_text;
+    if (String::NewFromUtf8(vm, fallback_url.data(), v8::NewStringType::kNormal,
+                            static_cast<int>(fallback_url.size())).ToLocal(&url_text)) {
+      file_text = url_text;
+    }
+  }
+  const Id lineno = msg.IsEmpty() ? 0 : static_cast<Id>(msg->GetLineNumber(ctx).FromMaybe(0));
+  const int col = msg.IsEmpty() ? -1 : msg->GetStartColumn(ctx).FromMaybe(-1);
+  const Id colno = col >= 0 ? static_cast<Id>(col + 1) : 0;
+  std::vector<std::uint16_t> msg_u16(msg_text->Length()), file_u16(file_text->Length());
+  if (!msg_u16.empty()) msg_text->Write(vm, 0, static_cast<int>(msg_u16.size()), msg_u16.data());
+  if (!file_u16.empty()) file_text->Write(vm, 0, static_cast<int>(file_u16.size()), file_u16.data());
+  caught.Reset();
+  Id brand = 0;
+  std::uint64_t handle = 0;
+  if (bindings_script_error(state.session, state.RealmId(ctx),
+                            msg_u16.data(), msg_u16.size(),
+                            file_u16.data(), file_u16.size(),
+                            lineno, colno, &brand, &handle)) {
+    auto event = state.Wrap(ctx, brand, handle);
+    if (!event.IsEmpty()) {
+      if (event->InternalFieldCount() > 1) event->SetInternalField(1, thrown);
+      DispatchNativeEvent(state, GlobalId(state, ctx), event, top_level);
+      bindings_finish_error_event(state.session, state.RealmId(ctx), handle);
+    }
+  }
 }
 
 bool DispatchLifecycle(Local<Context> ctx, bool window, const char* name, bool bubbles, bool top_level) {
@@ -385,6 +577,10 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
   EffectArgs args{};
   args.receiver = global ? GlobalId(state, ctx) : state.Unwrap(receiver);
   const auto& spec = state.view.slots[slot];
+  if (spec.input == ShapeIn::RegisterClass || spec.input == ShapeIn::SuperConstruct ||
+      spec.input == ShapeIn::RegistryText || spec.input == ShapeIn::RegistryLookup ||
+      spec.input == ShapeIn::RegistryNode)
+    return ExecuteRegister(state, slot, info);
   if (!info.IsConstructCall() && !bindings_receiver(state.session, slot, args.receiver, global))
     return TypeError(vm, "Illegal invocation");
   if (static_cast<Id>(info.Length()) < spec.required) return TypeError(vm, "Missing argument");
@@ -472,6 +668,7 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
     case ShapeIn::CallbackOptions: {
       if (!append(info[0])) return;
       const bool listener = spec.input == ShapeIn::CallbackOptions;
+      if (!listener) args.argument = state.RealmId(ctx);
       if (listener && !info[1]->IsNullOrUndefined() && !info[1]->IsObject())
         return TypeError(vm, "Expected a listener object");
       if (!Options(state, info[listener ? 2 : 1], spec, args, text, inputs, retained)) return;
@@ -486,6 +683,52 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
       }
       break;
     }
+    case ShapeIn::Positional: {
+      const auto params = std::span(state.view.parameters + spec.first, spec.count);
+      Local<Value> any_val;
+      Local<Value> seq_val;
+      for (Id i = 0; i < params.size(); ++i) {
+        const auto& field = params[i];
+        Local<Value> item = info[i];
+        if (field.kind == Parameter::Text) {
+          if (item->IsUndefined() && (field.flags & Parameter::Optional)) {
+            item = field.reserved_field != absent ? Local<Value>(state.Text(field.reserved_field))
+                                                  : Local<Value>(String::Empty(vm));
+          }
+          const auto offset = text.size();
+          if (!append(item)) return;
+          const auto len = text.size() - offset;
+          inputs.push_back((static_cast<std::uint64_t>(offset) << 32) | static_cast<std::uint32_t>(len));
+        } else if (field.kind == Parameter::Boolean) {
+          const Id mask = 1u << i;
+          if (!item->IsUndefined()) {
+            args.present |= mask;
+            if (item->BooleanValue(vm)) args.bits |= mask;
+          }
+        } else if (field.kind == Parameter::AnyNull) {
+          any_val = (field.flags & Parameter::Missing) ? item
+                    : (item->IsUndefined() ? Local<Value>(v8::Null(vm)) : item);
+        } else if (field.kind == Parameter::Native && (field.flags & Parameter::Nullable)) {
+          std::uint64_t handle = 0;
+          if (!ResolveNullableNative(state, item, field.reserved_field, handle)) return;
+          if (handle) args.present |= 1u << i;
+          inputs.push_back(handle);
+        } else if (field.kind == Parameter::Sequence &&
+                   state.view.parameters[field.reserved_field].kind == Parameter::Native) {
+          const auto type = state.view.parameters[field.reserved_field].reserved_field;
+          if (!ReadNativeArray(state, ctx, item, type, seq_val)) return;
+        } else {
+          throw std::logic_error("Invalid positional effect conversion");
+        }
+      }
+      if (!seq_val.IsEmpty()) {
+        Local<Value> slots[]{any_val.IsEmpty() ? Local<Value>(v8::Null(vm)) : any_val, seq_val};
+        retained = v8::Array::New(vm, slots, 2);
+      } else if (!any_val.IsEmpty()) {
+        retained = any_val;
+      }
+      break;
+    }
     case ShapeIn::Wrapped:
       if (info[0]->IsObject()) args.argument = state.Unwrap(info[0].As<Object>());
       if (!args.argument) return TypeError(vm, "Expected a native object");
@@ -494,6 +737,7 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
       if (!info[0]->IsFunction()) return TypeError(vm, "Expected a function");
       break;
     case ShapeIn::Empty:
+      if (spec.count && !Options(state, info[0], spec, args, text, inputs, retained)) return;
       break;
     default:
       return TypeError(vm, "Unsupported input");
@@ -512,6 +756,7 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
         if (!vm->IsExecutionTerminating()) TypeError(vm, "Failed to apply engine actions");
         return;
       }
+      if (output.handler == 1) return info.GetReturnValue().Set(output.value != 0);
       if (output.value) info.GetReturnValue().Set(state.Lookup(output.value));
       return;
     case Effect::ThrowValue: {
@@ -558,6 +803,9 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
     case Effect::Bind:
       state.Bind(receiver, output.value, state.view.slots[slot].owner);
       if (output.related && !RetainRelated(state, receiver, output.value)) return;
+      if (!retained.IsEmpty()) receiver->SetInternalField(1, retained);
+      return;
+    case Effect::StoreDetail:
       if (!retained.IsEmpty()) receiver->SetInternalField(1, retained);
       return;
     case Effect::Detail:

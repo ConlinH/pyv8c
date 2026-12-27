@@ -6,8 +6,8 @@ use super::{
     result::Read,
 };
 use pyv8c_web::{
-    events,
-    http::{Request, Response, method, resolve, token},
+    encoding, events,
+    http::{MimeType, Request, Response, method, parse_mime_type, resolve, token},
 };
 use std::{
     collections::VecDeque,
@@ -34,10 +34,11 @@ pub(super) fn signature(key: &str, action: Action) -> Option<Inputs> {
         | ("abort" | "getAllResponseHeaders", Method)
         | (
             "readyState" | "response" | "responseText" | "responseType" | "responseURL" | "status"
-            | "statusText" | "timeout" | "withCredentials",
+            | "statusText" | "timeout" | "withCredentials" | "upload",
             Get,
         ) => &[],
         ("open", Method) => &[ByteString, Text, Overload(&Boolean), CREDENTIAL, CREDENTIAL],
+        ("overrideMimeType", Method) => &[Text],
         ("send", Method) => &[Optional(&Nullable(&BODY), Some("null"))],
         ("setRequestHeader", Method) => &[ByteString, ByteString],
         ("getResponseHeader", Method) => &[ByteString],
@@ -59,6 +60,11 @@ pub(super) struct Client {
     credentials: bool,
     kind: &'static str,
     cached_blob: Option<u64>,
+    override_mime: Option<MimeType>,
+    upload: Option<u64>,
+    upload_loaded: u64,
+    upload_total: u64,
+    upload_complete: bool,
 }
 impl Client {
     pub(super) fn interrupt(&mut self) {
@@ -71,6 +77,9 @@ impl Client {
         self.reply = None;
         self.request = None;
         self.cached_blob = None;
+        self.upload_loaded = 0;
+        self.upload_total = 0;
+        self.upload_complete = false;
     }
     fn busy(&self) -> bool {
         self.ticket.is_some() || matches!(self.state, 2 | 3)
@@ -93,9 +102,16 @@ impl Client {
                 .filter(|_| self.state >= 3)
                 .and_then(|r| r.body.as_ref())
                 .map_or(&[][..], |b| b.bytes());
-            return text(&String::from_utf8_lossy(
-                bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes),
-            ));
+            let parsed_ct = self
+                .reply
+                .as_ref()
+                .and_then(|r| r.headers.get("content-type"))
+                .and_then(parse_mime_type);
+            let charset = self.override_mime.as_ref().map_or_else(
+                || parsed_ct.as_ref().and_then(MimeType::charset),
+                MimeType::charset,
+            );
+            return text(&encoding::decode_response_text(bytes, charset));
         }
         let Some(reply) = self.reply.as_ref().filter(|_| self.state == 4) else {
             return Return::Null;
@@ -114,10 +130,15 @@ impl Client {
                 Return::Json(decoded.encode_utf16().collect())
             }
             "blob" => {
-                let id = *self.cached_blob.get_or_insert_with(|| {
-                    let mime = reply.headers.get("content-type").unwrap_or("text/xml");
-                    s.insert(body.into_body(mime).into_object())
-                });
+                let mime = self
+                    .override_mime
+                    .as_ref()
+                    .map(|m| m.normalized.as_str())
+                    .or_else(|| reply.headers.get("content-type"))
+                    .unwrap_or("text/xml");
+                let id = *self
+                    .cached_blob
+                    .get_or_insert_with(|| s.insert(body.into_body(mime).into_object()));
                 Return::SameObject(id)
             }
             _ => Return::Null,
@@ -126,24 +147,35 @@ impl Client {
 }
 
 pub(crate) fn progress(s: &Session, id: u64) -> Option<(u64, Option<u64>)> {
+    if let Some(c) = s
+        .timelines
+        .values()
+        .find_map(|t| t.resources.clients.get(&id))
+    {
+        let Some(reply) = &c.reply else {
+            return Some((0, None));
+        };
+        let loaded = if c.state >= 3 {
+            reply.body.as_ref().map_or(0, |b| b.bytes().len() as u64)
+        } else {
+            0
+        };
+        let total = reply
+            .headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .filter(|&n| n > 0);
+        return Some((loaded, total));
+    }
     let c = s
         .timelines
         .values()
-        .find_map(|t| t.resources.clients.get(&id))?;
-    let Some(reply) = &c.reply else {
-        return Some((0, None));
-    };
-    let loaded = if c.state >= 3 {
-        reply.body.as_ref().map_or(0, |b| b.bytes().len() as u64)
-    } else {
-        0
-    };
-    let total = reply
-        .headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n > 0);
-    Some((loaded, total))
+        .flat_map(|t| t.resources.clients.values())
+        .find(|c| c.upload == Some(id))?;
+    Some((
+        c.upload_loaded,
+        (c.upload_total > 0).then_some(c.upload_total),
+    ))
 }
 fn invalid() -> Return {
     Return::Exception("InvalidStateError", "Invalid request state")
@@ -259,12 +291,14 @@ fn operate(
             if c.credentials {
                 request.credentials = "include";
             }
+            let mut upload_total = 0u64;
             if !matches!(request.method.as_str(), "GET" | "HEAD") {
                 match http::body(s, input) {
                     Ok(Some(body)) => {
                         if let Err(e) = http::infer_type(s, &mut request.headers, &body, input) {
                             return Some(e);
                         }
+                        upload_total = body.bytes().len() as u64;
                         request.body = Some(body);
                     }
                     Err(e) => return Some(e),
@@ -274,7 +308,31 @@ fn operate(
             let ticket = network::send(s, realm, id, request, c.timeout)?;
             c.request = None;
             c.ticket = Some(ticket);
+            c.upload_total = upload_total;
+            c.upload_loaded = 0;
+            c.upload_complete = false;
             steps.extend([Step::Retain(ticket), Step::Event(c"loadstart")]);
+            if upload_total > 0 {
+                steps.push_back(Step::UploadEvent(c"loadstart"));
+            }
+        }
+        ("overrideMimeType", [Arg::Text(raw)]) => {
+            if c.state >= 3 {
+                return Some(invalid());
+            }
+            let mime = String::from_utf16_lossy(raw);
+            c.override_mime = Some(parse_mime_type(&mime).unwrap_or_else(|| MimeType {
+                essence: "application/octet-stream".into(),
+                normalized: "application/octet-stream".into(),
+                params: Vec::new(),
+            }));
+            return Some(Return::Undefined);
+        }
+        ("upload", []) => {
+            let upload_id = *c
+                .upload
+                .get_or_insert_with(|| s.insert(events::target_for("XMLHttpRequestUpload")));
+            return Some(Return::SameObject(upload_id));
         }
         ("abort", []) => {
             let active = c.busy();
@@ -285,12 +343,12 @@ fn operate(
             c.epoch = s.allocate_id();
             c.invalidate(&mut steps);
             if active {
-                steps.extend([
-                    Step::State(4),
-                    Step::Event(c"abort"),
-                    Step::Event(c"loadend"),
-                    Step::Reset,
-                ]);
+                steps.push_back(Step::State(4));
+                if c.upload_total > 0 && !c.upload_complete {
+                    c.upload_complete = true;
+                    steps.extend([Step::UploadEvent(c"abort"), Step::UploadEvent(c"loadend")]);
+                }
+                steps.extend([Step::Event(c"abort"), Step::Event(c"loadend"), Step::Reset]);
             } else if c.state == 4 {
                 c.clear();
             }
@@ -355,6 +413,8 @@ enum Step {
     Invalidate(&'static CStr),
     State(u8),
     Event(&'static CStr),
+    UploadLoaded,
+    UploadEvent(&'static CStr),
     Reset,
 }
 pub(super) struct Dispatch {
@@ -399,6 +459,15 @@ pub(super) fn complete(
     let mut steps = VecDeque::from([Step::Release(ticket)]);
     let event = match outcome {
         Ok(reply) => {
+            if c.upload_total > 0 && !c.upload_complete {
+                c.upload_complete = true;
+                steps.extend([
+                    Step::UploadLoaded,
+                    Step::UploadEvent(c"progress"),
+                    Step::UploadEvent(c"load"),
+                    Step::UploadEvent(c"loadend"),
+                ]);
+            }
             steps.push_back(Step::State(2));
             if reply.body.as_ref().is_some_and(|b| !b.bytes().is_empty()) {
                 steps.extend([Step::State(3), Step::Event(c"progress")]);
@@ -406,8 +475,20 @@ pub(super) fn complete(
             c.reply = Some(reply);
             c"load"
         }
-        Err(network::Failure::Timeout) => c"timeout",
-        Err(_) => c"error",
+        Err(network::Failure::Timeout) => {
+            if c.upload_total > 0 && !c.upload_complete {
+                c.upload_complete = true;
+                steps.extend([Step::UploadEvent(c"timeout"), Step::UploadEvent(c"loadend")]);
+            }
+            c"timeout"
+        }
+        Err(_) => {
+            if c.upload_total > 0 && !c.upload_complete {
+                c.upload_complete = true;
+                steps.extend([Step::UploadEvent(c"error"), Step::UploadEvent(c"loadend")]);
+            }
+            c"error"
+        }
     };
     steps.extend([Step::State(4), Step::Event(event), Step::Event(c"loadend")]);
     let epoch = c.epoch;
@@ -451,33 +532,46 @@ extern "C" fn bindings_next_action(
             return Some(next);
         };
         let c = resources.clients.get_mut(&dispatch.target)?;
-        if dispatch.epoch == c.epoch
-            && let Some(step) = dispatch.steps.pop_front()
-        {
-            next.target = dispatch.target;
-            match step {
-                Step::Retain(ticket) => {
-                    next.kind = Kind::Retain;
-                    next.ticket = ticket;
+        if dispatch.epoch == c.epoch {
+            while let Some(step) = dispatch.steps.pop_front() {
+                next.target = dispatch.target;
+                match step {
+                    Step::Retain(ticket) => {
+                        next.kind = Kind::Retain;
+                        next.ticket = ticket;
+                    }
+                    Step::Release(ticket) => {
+                        next.kind = Kind::Release;
+                        next.ticket = ticket;
+                    }
+                    Step::Invalidate(name) => {
+                        next.kind = Kind::Invalidate;
+                        next.name = name.as_ptr();
+                    }
+                    Step::Event(name) => {
+                        next.kind = Kind::Dispatch;
+                        next.name = name.as_ptr();
+                    }
+                    Step::UploadLoaded => {
+                        c.upload_loaded = c.upload_total;
+                        continue;
+                    }
+                    Step::UploadEvent(name) => {
+                        let Some(upload) = c.upload else {
+                            continue;
+                        };
+                        next.kind = Kind::Dispatch;
+                        next.target = upload;
+                        next.name = name.as_ptr();
+                    }
+                    Step::State(state) => {
+                        c.state = state;
+                        next.kind = Kind::Dispatch;
+                        next.name = c"readystatechange".as_ptr();
+                    }
+                    Step::Reset => c.clear(),
                 }
-                Step::Release(ticket) => {
-                    next.kind = Kind::Release;
-                    next.ticket = ticket;
-                }
-                Step::Invalidate(name) => {
-                    next.kind = Kind::Invalidate;
-                    next.name = name.as_ptr();
-                }
-                Step::Event(name) => {
-                    next.kind = Kind::Dispatch;
-                    next.name = name.as_ptr();
-                }
-                Step::State(state) => {
-                    c.state = state;
-                    next.kind = Kind::Dispatch;
-                    next.name = c"readystatechange".as_ptr();
-                }
-                Step::Reset => c.clear(),
+                break;
             }
         }
         if matches!(next.kind, Kind::Done) || dispatch.steps.is_empty() {

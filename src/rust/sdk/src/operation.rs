@@ -159,7 +159,11 @@ unsafe extern "C" fn nr_navigation_submit(
     submit(page, id, out, |p| {
         let end = deadline(ns)?;
         p.owner
-            .submit_navigation(unsafe { text(url) }?, end)
+            .submit_navigation(
+                unsafe { text(url) }?,
+                end,
+                pyv8c_host_client::LoadState::Load,
+            )
             .map(Task::Text)
             .map_err(|e| status(&e))
     })

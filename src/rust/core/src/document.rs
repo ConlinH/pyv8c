@@ -44,6 +44,10 @@ impl Document {
         })
     }
 
+    pub fn parse_url(url: &str) -> Result<String> {
+        Ok(Url::parse(url)?.into())
+    }
+
     pub fn submit(
         session: &Session,
         url: String,
@@ -57,6 +61,23 @@ impl Document {
             cancel,
             deadline,
             move |client| async move { Self::load_url(&profile, client, url, None).await },
+            reply,
+        )
+    }
+
+    pub fn submit_html(
+        session: &Session,
+        url: String,
+        html: String,
+        deadline: Instant,
+        cancel: Cancel,
+        reply: impl FnOnce(Result<Self>) + Send + 'static,
+    ) -> Result<()> {
+        let url: String = Url::parse(&url)?.into();
+        session.spawn(
+            cancel,
+            deadline,
+            move |_client| async move { Self::from_html(url, html, 200).await },
             reply,
         )
     }

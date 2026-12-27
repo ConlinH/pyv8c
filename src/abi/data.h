@@ -5,7 +5,7 @@ namespace pyv8c::bridge {
 // A Group's payload counts its following argument cells, including nested groups.
 // The engine never validates a sequence's domain-specific length while iterating.
 struct DataArg {
-  enum Tag : Id { Missing, Text, Bytes, Handle, Number, Boolean, Group, Enum } tag;
+  enum Tag : Id { Missing, Text, Bytes, Handle, Number, Boolean, Group, Enum, Serialized } tag;
   Id size;
   std::uint64_t payload;
   const void* data;
@@ -18,15 +18,29 @@ struct Slice {
   const char* data;
   std::size_t size;
 };
+struct DataItem {
+  DataObject object;
+  Slice text;
+};
+struct DataField {
+  const char* name;
+  std::size_t size;
+  Id kind;   // 0 = Number, 1 = Boolean, 2 = Object
+  Id brand;
+  std::uint64_t handle;
+  double number;
+};
 struct Iteration {
   Slice items[2];
+  DataObject objects[2];
   Id count;
 };
 struct DataReply {
   enum Kind : Id {
     Undefined, Null, Boolean, Number, Text, Strings, Bind, Object, SameObject,
     TypeError, RangeError, Throw, Iterator, ForEach, Bytes, Encoded, Date, Deferred, Buffer,
-    Json, RejectReason, Actions, Deadline, ExternalBytes
+    Json, RejectReason, Actions, Deadline, ExternalBytes, Objects, Serialized, WriteView, Items,
+    RunScripts, Record, Retained, BindView, ObjectView, Observable
   } kind;
   Id brand;
   std::uint64_t handle;
@@ -37,7 +51,7 @@ struct DataReply {
   void* storage;
 };
 static_assert(sizeof(DataArg) == 24 && sizeof(DataObject) == 16 && sizeof(DataReply) == 56);
-static_assert(sizeof(Slice) == 16 && sizeof(Iteration) == 40);
+static_assert(sizeof(Slice) == 16 && sizeof(DataItem) == 32 && sizeof(DataField) == 40 && sizeof(Iteration) == 72);
 struct EngineAction {
   enum Kind : Id { Done, Retain, Release, Dispatch, Invalidate } kind;
   std::uint64_t target, ticket;
@@ -73,6 +87,11 @@ bool bindings_commit_transfer(Session*, Id realm, const std::uint64_t*, const Da
 bool bindings_publish_graph(Session*, const ClonePacket*, DataReply*) noexcept;
 bool bindings_clone_step(Session*, CloneStage, Id facts, const char* reason, std::size_t length, DataReply*) noexcept;
 bool bindings_next(Session*, std::uint64_t source, std::uint64_t cursor, Iteration*) noexcept;
+bool bindings_next_script(Session*, std::uint64_t cursor, DataReply*) noexcept;
 void bindings_discard_delivery(Session*, Id realm, std::uint64_t ticket) noexcept;
+bool bindings_drain_links(Session*, ServiceReply*) noexcept;
+bool bindings_observable_sync(Session*, Id slot, Id realm, std::uint64_t owner,
+                              const std::uint64_t* items, std::size_t count,
+                              DataReply* out) noexcept;
 }
 }  // namespace pyv8c::bridge

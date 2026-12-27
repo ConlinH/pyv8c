@@ -2,11 +2,13 @@
 //! on the journal path. Console-only output instead acknowledges each batch.
 use super::{Event, journal::format::Clock};
 use std::io::{self, IsTerminal, Write};
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
+#[cfg(windows)]
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
     SetConsoleCtrlHandler, SetConsoleMode,
@@ -17,11 +19,13 @@ const MAX_PENDING: usize = 512;
 const MIRROR_GRACE: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(windows)]
 unsafe extern "system" fn on_control(event: u32) -> i32 {
     // The host owns Ctrl+C. Its process handle wakes the writer for final sync.
     i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
 }
 
+#[cfg(windows)]
 fn colors(stream: &io::Stderr) -> bool {
     if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
@@ -39,6 +43,17 @@ fn colors(stream: &io::Stderr) -> bool {
     }
 }
 
+#[cfg(unix)]
+fn colors(stream: &io::Stderr) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if !stream.is_terminal() {
+        return std::env::var_os("FORCE_COLOR").is_some_and(|v| v != "0" && !v.is_empty());
+    }
+    std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
+}
+
 pub(super) struct Console {
     batches: SyncSender<Vec<Event>>,
     results: Receiver<io::Result<()>>,
@@ -50,11 +65,24 @@ pub(super) struct Console {
 impl Console {
     pub fn start(mirror: bool) -> io::Result<Self> {
         let stream = io::stderr();
-        if stream.as_raw_handle().is_null() {
-            return Err(io::Error::other("stderr unavailable"));
+        #[cfg(windows)]
+        {
+            if stream.as_raw_handle().is_null() {
+                return Err(io::Error::other("stderr unavailable"));
+            }
+            if stream.is_terminal() {
+                unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
+            }
         }
-        if stream.is_terminal() {
-            unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
+        #[cfg(unix)]
+        {
+            if unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETFD) } == -1 {
+                return Err(io::Error::other("stderr unavailable"));
+            }
+            if stream.is_terminal() {
+                // The host owns SIGINT; its exit wakes the writer for final sync.
+                unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+            }
         }
         let color = colors(&stream);
         let (batches, queue) = mpsc::sync_channel::<Vec<Event>>(MAX_PENDING);

@@ -55,7 +55,7 @@ v8::MaybeLocal<v8::Script> ScriptCache::Compile(v8::Local<v8::Context> ctx,
   return script;
 }
 
-Result RunScript(v8::Local<v8::Context> ctx, std::string_view source, std::string_view filename, bool stringify, ScriptCache* cache) {
+Result RunScript(v8::Local<v8::Context> ctx, std::string_view source, std::string_view filename, EvalMode mode, ScriptCache* cache) {
   auto* vm = v8::Isolate::GetCurrent();
   v8::TryCatch catcher(vm);
   if (source.size() > v8::String::kMaxLength) return {Result::Exception, "Source exceeds V8 string limit"};
@@ -63,20 +63,38 @@ Result RunScript(v8::Local<v8::Context> ctx, std::string_view source, std::strin
   v8::Local<v8::String> text;
   v8::Local<v8::Script> script;
   v8::Local<v8::Value> value;
-  const bool ok = (cache ? cache->Compile(ctx, source, filename) : Compile(ctx, source, filename)).ToLocal(&script) &&
-                  script->Run(ctx).ToLocal(&value) &&
-                  (!stringify || value->ToString(ctx).ToLocal(&text));
+  bool ok = (cache ? cache->Compile(ctx, source, filename) : Compile(ctx, source, filename)).ToLocal(&script) &&
+            script->Run(ctx).ToLocal(&value);
+  if (catcher.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  if (ok) {
+    if (mode == EvalMode::Discard) return {Result::Ok, {}};
+    if (mode == EvalMode::Boolean) return {Result::Ok, value->BooleanValue(vm) ? "1" : "0"};
+    if (mode == EvalMode::Json) {
+      if (value->IsUndefined() || value->IsSymbol() || value->IsFunction()) {
+        return {Result::Exception, "Result is not JSON-serializable"};
+      }
+      if (!v8::JSON::Stringify(ctx, value).ToLocal(&text)) {
+        if (catcher.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+        if (!catcher.HasCaught()) return {Result::Exception, "Result is not JSON-serializable"};
+        ok = false;
+      }
+    } else {
+      ok = value->ToString(ctx).ToLocal(&text);
+    }
+  }
   if (catcher.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
   if (!ok) {
     const auto message = catcher.Message();
     text = message.IsEmpty() ? v8::String::NewFromUtf8Literal(vm, "JavaScript exception") : message->Get();
     catcher.Reset();
   }
-  if (ok && !stringify) return {Result::Ok, {}};
   std::string output(text->Utf8Length(vm), '\0');
   const auto written = text->WriteUtf8(vm, output.data(), output.size(),
                                       v8::String::WriteFlags::kReplaceInvalidUtf8);
   if (written != output.size()) throw std::runtime_error("Incomplete V8 UTF-8 result");
+  if (ok && mode == EvalMode::Json && output == "undefined") {
+    return {Result::Exception, "Result is not JSON-serializable"};
+  }
   return {ok ? Result::Ok : Result::Exception, std::move(output)};
 }
 }  // namespace pyv8c

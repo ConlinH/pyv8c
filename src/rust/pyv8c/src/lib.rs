@@ -172,6 +172,45 @@ fn deadline(seconds: f64) -> PyResult<Instant> {
         .and_then(|d| Instant::now().checked_add(d))
         .ok_or_else(|| PyValueError::new_err("timeout must be finite and positive"))
 }
+fn mouse_button(value: &str) -> PyResult<host::MouseButton> {
+    match value {
+        "left" => Ok(host::MouseButton::Left),
+        "middle" => Ok(host::MouseButton::Middle),
+        "right" => Ok(host::MouseButton::Right),
+        _ => Err(PyValueError::new_err(
+            "button must be 'left', 'middle', or 'right'",
+        )),
+    }
+}
+fn finite_coord(value: f64, name: &str) -> PyResult<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(PyValueError::new_err(format!("{name} must be finite")))
+    }
+}
+fn delay_duration(seconds: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_| PyValueError::new_err("delay must be finite and non-negative"))
+}
+fn positive_u32(value: i64, name: &str) -> PyResult<u32> {
+    if value >= 1 && value <= i64::from(u32::MAX) {
+        Ok(value as u32)
+    } else {
+        Err(PyValueError::new_err(format!("{name} must be >= 1")))
+    }
+}
+#[cfg(feature = "navigation")]
+fn load_state(value: &str, name: &str) -> PyResult<host::LoadState> {
+    match value {
+        "commit" => Ok(host::LoadState::Commit),
+        "domcontentloaded" => Ok(host::LoadState::DomContentLoaded),
+        "load" => Ok(host::LoadState::Load),
+        _ => Err(PyValueError::new_err(format!(
+            "{name} must be 'commit', 'domcontentloaded', or 'load'"
+        ))),
+    }
+}
 fn operation_error(error: Error) -> PyErr {
     match error {
         Error::Timeout => {
@@ -274,18 +313,397 @@ impl NativePage {
             .map_err(operation_error)?;
         Ok(Pending(Kind::Script(op)))
     }
+    #[pyo3(signature=(source, timeout=Some(30.0), filename=None))]
+    fn evaluate_json(
+        &self,
+        py: Python<'_>,
+        source: String,
+        timeout: Option<f64>,
+        filename: Option<String>,
+    ) -> PyResult<String> {
+        guard()?;
+        if source.contains('\0') {
+            return Err(PyValueError::new_err("source contains NUL"));
+        }
+        let deadline = timeout.map(deadline).transpose()?;
+        py.detach(|| self.owner().evaluate_json(source, deadline, filename))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(source, timeout, filename=None))]
+    fn submit_json(
+        &self,
+        py: Python<'_>,
+        source: String,
+        timeout: Option<f64>,
+        filename: Option<String>,
+    ) -> PyResult<Pending> {
+        guard()?;
+        if source.contains('\0') {
+            return Err(PyValueError::new_err("source contains NUL"));
+        }
+        let end = timeout.map(deadline).transpose()?;
+        let op = py
+            .detach(|| self.owner().submit_json(source, end, filename))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Script(op)))
+    }
+    #[pyo3(signature=(expression, timeout=30.0))]
+    fn wait_for(&self, py: Python<'_>, expression: String, timeout: f64) -> PyResult<()> {
+        guard()?;
+        if expression.contains('\0') {
+            return Err(PyValueError::new_err("expression contains NUL"));
+        }
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().wait_for(expression, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(expression, timeout=30.0))]
+    fn submit_wait_for(
+        &self,
+        py: Python<'_>,
+        expression: String,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        if expression.contains('\0') {
+            return Err(PyValueError::new_err("expression contains NUL"));
+        }
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_wait_for(expression, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, timeout=30.0))]
+    fn wait_for_selector(&self, py: Python<'_>, selector: String, timeout: f64) -> PyResult<()> {
+        guard()?;
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().wait_for_selector(selector, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, timeout=30.0))]
+    fn submit_wait_for_selector(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_wait_for_selector(selector, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, force=false, timeout=30.0))]
+    fn hover(&self, py: Python<'_>, selector: String, force: bool, timeout: f64) -> PyResult<()> {
+        guard()?;
+        let end = deadline(timeout)?;
+        let spec = host::InputSpec::Hover { selector, force };
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, force=false, timeout=30.0))]
+    fn submit_hover(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let end = deadline(timeout)?;
+        let spec = host::InputSpec::Hover { selector, force };
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, button="left", click_count=1, delay=0.0, force=false, timeout=30.0))]
+    fn click(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        button: &str,
+        click_count: i64,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::ClickSelector {
+            selector,
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, button="left", click_count=1, delay=0.0, force=false, timeout=30.0))]
+    fn submit_click(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        button: &str,
+        click_count: i64,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::ClickSelector {
+            selector,
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(x, y, steps=1, timeout=30.0))]
+    fn mouse_move(&self, py: Python<'_>, x: f64, y: f64, steps: i64, timeout: f64) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::MouseMove {
+            x: finite_coord(x, "x")?,
+            y: finite_coord(y, "y")?,
+            steps: positive_u32(steps, "steps")?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(x, y, steps=1, timeout=30.0))]
+    fn submit_mouse_move(
+        &self,
+        py: Python<'_>,
+        x: f64,
+        y: f64,
+        steps: i64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::MouseMove {
+            x: finite_coord(x, "x")?,
+            y: finite_coord(y, "y")?,
+            steps: positive_u32(steps, "steps")?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(button="left", click_count=1, timeout=30.0))]
+    fn mouse_down(
+        &self,
+        py: Python<'_>,
+        button: &str,
+        click_count: i64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::MouseDown {
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(button="left", click_count=1, timeout=30.0))]
+    fn submit_mouse_down(
+        &self,
+        py: Python<'_>,
+        button: &str,
+        click_count: i64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::MouseDown {
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(button="left", click_count=1, timeout=30.0))]
+    fn mouse_up(
+        &self,
+        py: Python<'_>,
+        button: &str,
+        click_count: i64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::MouseUp {
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(button="left", click_count=1, timeout=30.0))]
+    fn submit_mouse_up(
+        &self,
+        py: Python<'_>,
+        button: &str,
+        click_count: i64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::MouseUp {
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(x, y, button="left", click_count=1, delay=0.0, timeout=30.0))]
+    fn mouse_click(
+        &self,
+        py: Python<'_>,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: i64,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::MouseClick {
+            x: finite_coord(x, "x")?,
+            y: finite_coord(y, "y")?,
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(x, y, button="left", click_count=1, delay=0.0, timeout=30.0))]
+    fn submit_mouse_click(
+        &self,
+        py: Python<'_>,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: i64,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::MouseClick {
+            x: finite_coord(x, "x")?,
+            y: finite_coord(y, "y")?,
+            button: mouse_button(button)?,
+            click_count: positive_u32(click_count, "click_count")?,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[cfg(feature = "navigation")]
+    #[pyo3(signature=(html, url="about:blank", timeout=30.0, wait_until="load"))]
+    fn set_content(
+        &self,
+        py: Python<'_>,
+        html: String,
+        url: &str,
+        timeout: f64,
+        wait_until: &str,
+    ) -> PyResult<()> {
+        let stage = load_state(wait_until, "wait_until")?;
+        let end = deadline(timeout)?;
+        let url = url.to_owned();
+        guard()?;
+        py.detach(|| self.owner().set_content(html, url, end, stage))
+            .map_err(operation_error)
+    }
+    #[cfg(feature = "navigation")]
+    #[pyo3(signature=(html, url="about:blank", timeout=30.0, wait_until="load"))]
+    fn submit_content(
+        &self,
+        py: Python<'_>,
+        html: String,
+        url: &str,
+        timeout: f64,
+        wait_until: &str,
+    ) -> PyResult<Pending> {
+        let stage = load_state(wait_until, "wait_until")?;
+        let end = deadline(timeout)?;
+        let url = url.to_owned();
+        guard()?;
+        let op = py
+            .detach(|| self.owner().submit_content(html, url, end, stage))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Script(op)))
+    }
     #[cfg(feature = "navigation")]
     fn replace_document(&self, py: Python<'_>) -> PyResult<u64> {
         guard()?;
         py.detach(|| self.owner().replace_document())
             .map_err(operation_error)
     }
+    #[getter]
+    fn url(&self, py: Python<'_>) -> String {
+        py.detach(|| self.owner().url())
+    }
+    #[getter]
+    fn origin(&self, py: Python<'_>) -> String {
+        py.detach(|| self.owner().origin())
+    }
     #[cfg(feature = "navigation")]
-    fn goto(&self, py: Python<'_>, url: String, timeout: f64) -> PyResult<String> {
+    #[pyo3(signature=(url, timeout=30.0, wait_until="load"))]
+    fn goto(
+        &self,
+        py: Python<'_>,
+        url: String,
+        timeout: f64,
+        wait_until: &str,
+    ) -> PyResult<String> {
+        let stage = load_state(wait_until, "wait_until")?;
         let end = deadline(timeout)?;
         guard()?;
-        py.detach(|| self.owner().goto(&url, end))
+        py.detach(|| self.owner().goto(&url, end, stage))
             .map_err(operation_error)
+    }
+    #[cfg(feature = "navigation")]
+    #[pyo3(signature=(state="load", timeout=30.0))]
+    fn wait_for_load_state(&self, py: Python<'_>, state: &str, timeout: f64) -> PyResult<()> {
+        let target = load_state(state, "state")?;
+        let end = deadline(timeout)?;
+        guard()?;
+        py.detach(|| self.owner().wait_for_load_state(target, end))
+            .map_err(operation_error)
+    }
+    #[cfg(feature = "navigation")]
+    #[pyo3(signature=(state="load", timeout=30.0))]
+    fn submit_load_state(&self, py: Python<'_>, state: &str, timeout: f64) -> PyResult<Pending> {
+        let target = load_state(state, "state")?;
+        let end = deadline(timeout)?;
+        guard()?;
+        let op = py
+            .detach(|| self.owner().submit_load_state(target, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
     }
     fn diagnostics(&self, py: Python<'_>, reset: bool) -> PyResult<String> {
         guard()?;
@@ -306,11 +724,19 @@ impl NativePage {
     }
 
     #[cfg(feature = "navigation")]
-    fn submit_navigation(&self, py: Python<'_>, url: String, timeout: f64) -> PyResult<Pending> {
-        guard()?;
+    #[pyo3(signature=(url, timeout=30.0, wait_until="load"))]
+    fn submit_navigation(
+        &self,
+        py: Python<'_>,
+        url: String,
+        timeout: f64,
+        wait_until: &str,
+    ) -> PyResult<Pending> {
+        let stage = load_state(wait_until, "wait_until")?;
         let end = deadline(timeout)?;
+        guard()?;
         let op = py
-            .detach(|| self.owner().submit_navigation(url, end))
+            .detach(|| self.owner().submit_navigation(url, end, stage))
             .map_err(operation_error)?;
         Ok(Pending(Kind::Script(op)))
     }
@@ -340,6 +766,30 @@ impl NativePage {
         let request = navigation::input(request);
         let op = py
             .detach(|| self.owner().submit_request(request, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Request(op)))
+    }
+    #[cfg(feature = "navigation")]
+    fn fetch(
+        &self,
+        py: Python<'_>,
+        request: navigation::FetchInput,
+        timeout: f64,
+    ) -> PyResult<Py<PyAny>> {
+        self.submit_fetch(py, request, timeout)?.result(py, None)
+    }
+    #[cfg(feature = "navigation")]
+    fn submit_fetch(
+        &self,
+        py: Python<'_>,
+        request: navigation::FetchInput,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let end = deadline(timeout)?;
+        let spec = navigation::fetch_spec(request)?;
+        let op = py
+            .detach(|| self.owner().submit_page_fetch(spec, end))
             .map_err(operation_error)?;
         Ok(Pending(Kind::Request(op)))
     }

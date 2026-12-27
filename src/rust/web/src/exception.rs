@@ -28,6 +28,14 @@ impl DomException {
         Self { message, name }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub fn construct(args: &[Argument]) -> Option<Self> {
         let [message, name] = args else { return None };
         Some(Self::new(

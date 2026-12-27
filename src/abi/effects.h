@@ -37,9 +37,15 @@ struct Effect {
     SetHandler,
     Commands,
     ThrowValue,
-    Number
+    Number,
+    StoreDetail,
+    RegistryGet,
+    RegistryGetName,
+    RegistryWhenDefined
   } kind;
-  bool release, checkpoint, handler, refresh;
+  bool release, checkpoint;
+  std::uint8_t handler;
+  bool refresh;
   std::uint64_t value;
   // Synchronous borrow. Text: UTF-16; Take/Sequence/observer Invoke: wrapper IDs;
   // Disconnect: ObserverRelease. Consume before calling JS or Rust again.
@@ -51,7 +57,8 @@ struct Effect {
 struct EffectCommand {
   enum Op : Id {
     Create, Link, Unlink, StoreArgument, StoreObject, CopyValue,
-    Release, Reject, Dispatch, Hold, Subscribe, Unsubscribe
+    Release, Reject, Dispatch, Hold, Subscribe, Unsubscribe,
+    DispatchEvent, Continue
   } op;
   Id destination;  // Brand for Create/StoreObject; resolver Realm for Reject.
   std::uint64_t object, value;
@@ -92,5 +99,55 @@ void bindings_handler_result(Session*, std::uint64_t event, bool returned_false)
 bool bindings_related(Session*, std::uint64_t owner, Effect*) noexcept;
 bool bindings_deadline(Session*, std::uint64_t target, Effect*) noexcept;
 bool bindings_resume(Session*, std::uint64_t receiver, std::uint64_t argument, bool cancel, Effect*) noexcept;
+bool bindings_script_error(Session*, Id realm,
+                           const std::uint16_t* message, std::size_t message_len,
+                           const std::uint16_t* filename, std::size_t filename_len,
+                           Id lineno, Id colno, Id* brand, std::uint64_t* handle) noexcept;
+bool bindings_error_details(const Session*, std::uint64_t event,
+                            const std::uint16_t** message, std::size_t* message_len,
+                            const std::uint16_t** filename, std::size_t* filename_len,
+                            Id* lineno, Id* colno) noexcept;
+bool bindings_finish_error_event(Session*, Id realm, std::uint64_t event) noexcept;
+bool bindings_microtask_event(Session*, Id realm, std::uint64_t* target, const char** name,
+                              bool* bubbles, ServiceReply* links) noexcept;
+bool bindings_effect_continue(Session*, std::uint64_t token, bool accepted, Effect* out) noexcept;
+struct ReactionStep {
+  enum Kind : Id { Done, Upgrade, Callback, ResolvePromise, DispatchEvent } kind;
+  Id realm, callback_index, fallback_brand;
+  std::uint64_t registry, entry_id, target, args[2], ticket;
+  const char* attr_name;
+  std::size_t attr_len;
+  const char* old_val;
+  std::size_t old_len;
+  const char* new_val;
+  std::size_t new_len;
+  bool has_old, has_new;
+  ServiceReply links;
+};
+static_assert(sizeof(ReactionStep) == 184 && offsetof(ReactionStep, links) == 120);
+std::uint64_t bindings_default_registry(const Session*, Id realm) noexcept;
+bool bindings_define_begin(Session*, Id realm, std::uint64_t registry,
+                           const std::uint16_t* name, std::size_t name_len,
+                           std::uint64_t existing_entry, bool is_ctor, bool has_extends,
+                           const char* const** proto_props, std::size_t* proto_count,
+                           const char* const** ctor_props, std::size_t* ctor_count,
+                           Effect* error) noexcept;
+bool bindings_define_commit(Session*, Id realm, std::uint64_t registry,
+                            const std::uint16_t* name, std::size_t name_len,
+                            const std::uint16_t* attrs, std::size_t attrs_len,
+                            Id callback_mask, bool ok, std::uint64_t* entry_id,
+                            Effect* error) noexcept;
+bool bindings_super_construct(Session*, Id realm, std::uint64_t registry,
+                              std::uint64_t entry_id, ServiceReply* out) noexcept;
+bool bindings_construct_fallback(Session*, Id realm, std::uint64_t registry,
+                                 std::uint64_t entry_id, ServiceReply* out) noexcept;
+bool bindings_drain_reaction(Session*, Id realm, ReactionStep* step) noexcept;
+void bindings_reaction_result(Session*, Id realm, std::uint64_t target,
+                              std::uint64_t entry_id, bool ok) noexcept;
+bool bindings_has_reactions(const Session*, Id realm) noexcept;
+std::int32_t bindings_input(Session*, Id realm, const char* command, std::size_t size,
+                            Effect* out,
+                            void (*sink)(void*, const char*, std::size_t),
+                            void* data) noexcept;
 }
 }  // namespace pyv8c::bridge

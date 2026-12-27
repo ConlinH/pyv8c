@@ -4,8 +4,10 @@ pub(super) mod format;
 use super::Event;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 pub struct Journal {
@@ -36,12 +38,32 @@ impl Journal {
         }
         // The writer is the only process allowed to append while this handle is
         // open. Readers may inspect the ordinary log file at any time.
+        #[cfg(windows)]
         let body = OpenOptions::new()
             .read(true)
             .append(true)
             .create(true)
             .share_mode(FILE_SHARE_READ)
             .open(path)?;
+        #[cfg(unix)]
+        let body = {
+            use std::os::fd::AsRawFd;
+            let file = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(path)?;
+            loop {
+                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            file
+        };
         Ok(Self {
             body,
             loguru,

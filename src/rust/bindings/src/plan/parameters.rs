@@ -30,6 +30,8 @@ pub(crate) enum Conversion {
     Json,
     ByteString,
     ArrayIndexOrText,
+    Overloads,
+    Overload,
 }
 
 #[repr(C)]
@@ -42,7 +44,7 @@ pub(crate) struct Parameter {
 const _: () = assert!(size_of::<Parameter>() == 16);
 pub(super) const OPTIONAL: u32 = 1;
 pub(super) const NULLABLE: u32 = 2;
-const VARIADIC: u32 = 4;
+pub(super) const VARIADIC: u32 = 4;
 const SKIP_NULL: u32 = 8;
 const PERMISSIVE: u32 = 1024;
 impl Parameter {
@@ -76,27 +78,62 @@ fn union(ty: &Type, names: &[&str]) -> bool {
 
 fn matches_type(param: Param, ty: &Type) -> bool {
     use Param::*;
+    let html_union = |ty: &Type, null_to_empty: bool| {
+        if ty.kind != "union" || ty.members.len() != 2 || !ty.annotations.is_empty() {
+            return false;
+        }
+        let is_trusted = |t: &Type| named(t, "TrustedHTML");
+        let is_dom = |t: &Type| {
+            if null_to_empty {
+                t.kind == "named"
+                    && t.name.as_deref() == Some("DOMString")
+                    && t.annotations == ["LegacyNullToEmptyString"]
+            } else {
+                named(t, "DOMString")
+            }
+        };
+        (is_trusted(&ty.members[0]) && is_dom(&ty.members[1]))
+            || (is_dom(&ty.members[0]) && is_trusted(&ty.members[1]))
+    };
     if matches!(param, NullToEmpty | OptionalNullToEmpty) {
         return ty.kind == "named"
             && ty.name.as_deref() == Some("DOMString")
             && ty.annotations == ["LegacyNullToEmptyString"];
+    }
+    if param == HtmlNullToEmpty {
+        return html_union(ty, true);
+    }
+    if param == ScriptNullToEmpty {
+        if ty.kind != "union" || ty.members.len() != 2 || !ty.annotations.is_empty() {
+            return false;
+        }
+        let is_trusted = |t: &Type| named(t, "TrustedScript");
+        let is_dom = |t: &Type| {
+            t.kind == "named"
+                && t.name.as_deref() == Some("DOMString")
+                && t.annotations == ["LegacyNullToEmptyString"]
+        };
+        return (is_trusted(&ty.members[0]) && is_dom(&ty.members[1]))
+            || (is_dom(&ty.members[0]) && is_trusted(&ty.members[1]));
     }
     if !ty.annotations.is_empty() {
         return false;
     }
     let nested = ty.inner.as_deref();
     match param {
-        NullToEmpty | OptionalNullToEmpty => unreachable!(),
+        NullToEmpty | OptionalNullToEmpty | HtmlNullToEmpty | ScriptNullToEmpty => unreachable!(),
         Index | OptionalIndex => named(ty, "unsigned long"),
         OptionalIndexOrName => named(ty, "any"),
+        Long | OptionalLong => named(ty, "long"),
         CanvasOptions => named(ty, "CanvasContextCreationAttributesModule"),
         CreationOptions => union(ty, &["DOMString", "ElementCreationOptions"]),
         ImportOptions => named(ty, "boolean") || union(ty, &["boolean", "ImportNodeOptions"]),
         String | OptionalString(_) | OptionalText => named(ty, "DOMString"),
+        Enum(name) => named(ty, name),
         UsvString => named(ty, "USVString"),
         ScriptUrl => union(ty, &["TrustedScriptURL", "USVString"]),
         ScriptText => union(ty, &["TrustedScript", "DOMString"]),
-        HtmlText => union(ty, &["DOMString", "TrustedHTML"]),
+        HtmlText => html_union(ty, false),
         OptionalNullableString => {
             ty.kind == "nullable" && nested.is_some_and(|inner| named(inner, "DOMString"))
         }
@@ -109,6 +146,7 @@ fn matches_type(param: Param, ty: &Type) -> bool {
         Boolean | OptionalBool | DefaultFalse => named(ty, "boolean"),
         Node => named(ty, "Node"),
         Element => named(ty, "Element"),
+        Attr => named(ty, "Attr"),
         NullableNode => ty.kind == "nullable" && nested.is_some_and(|t| named(t, "Node")),
         BoolOptions { dictionary, .. } => named(ty, dictionary),
         NodesOrStrings => {
@@ -118,6 +156,7 @@ fn matches_type(param: Param, ty: &Type) -> bool {
                         || union(inner, &["Node", "DOMString", "TrustedScript"])
                 })
         }
+        Strings => ty.kind == "variadic" && nested.is_some_and(|inner| named(inner, "DOMString")),
     }
 }
 
@@ -136,7 +175,7 @@ fn compatible(signature: &Signature, params: &[Param]) -> bool {
                 | Param::ImportOptions
                 | Param::OptionalString(_)
                 | Param::BoolOptions { .. } => Optionality::Optional,
-                Param::NodesOrStrings => Optionality::Variadic,
+                Param::NodesOrStrings | Param::Strings => Optionality::Variadic,
                 _ => Optionality::Required,
             };
             arg.optionality == optionality && matches_type(param, &arg.ty)
@@ -164,6 +203,7 @@ impl Builder<'_> {
                     "navigator" => 1,
                     "screen" => 2,
                     "performance" => 3,
+                    "customElements" => 4,
                     _ => 0,
                 };
             } else if owner.name == "WorkerGlobalScope" {
@@ -202,6 +242,14 @@ impl Builder<'_> {
                                     .extended_attributes
                                     .iter()
                                     .any(|a| a == "PutForwards=cssText")
+                                && params == [Param::String]
+                        }
+                        "classList" => {
+                            named(&item.result, "DOMTokenList")
+                                && item
+                                    .extended_attributes
+                                    .iter()
+                                    .any(|a| a == "PutForwards=value")
                                 && params == [Param::String]
                         }
                         "location" => {
@@ -248,12 +296,20 @@ impl Builder<'_> {
                 "missing short creation overload"
             );
         }
-        let mut candidates = overloads.iter().filter(|s| compatible(s, params));
+        let optional_long =
+            params == [Param::OptionalLong] && overloads.iter().any(|s| s.arguments.is_empty());
+        let match_params: &[Param] = if optional_long {
+            &[Param::Long]
+        } else {
+            params
+        };
+        let mut candidates = overloads.iter().filter(|s| compatible(s, match_params));
         let signature = candidates
             .next()
             .context("missing compatible service signature")?;
         ensure!(candidates.next().is_none(), "ambiguous service signature");
-        slot.required = (signature.required_arguments - usize::from(creation)).try_into()?;
+        slot.required =
+            (signature.required_arguments - usize::from(creation || optional_long)).try_into()?;
         if action == Action::Construct
             && matches!(owner.name.as_str(), "DocumentFragment" | "Text" | "Comment")
         {
@@ -266,7 +322,7 @@ impl Builder<'_> {
             let default = signature.arguments[i].default.as_deref();
             let valid = match param {
                 Param::DefaultFalse | Param::ImportOptions => default == Some("false"),
-                Param::OptionalIndex => default == Some("0"),
+                Param::OptionalIndex => matches!(default, None | Some("0")),
                 Param::OptionalNullToEmpty => default == Some("\"\""),
                 Param::OptionalNullableString => matches!(default, None | Some("null")),
                 Param::BoolOptions { .. } | Param::CanvasOptions => default == Some("{}"),
@@ -296,15 +352,18 @@ impl Builder<'_> {
         use Conversion::*;
         let (kind, flags) = match param {
             Param::String
+            | Param::Enum(_)
             | Param::UsvString
             | Param::ScriptUrl
             | Param::ScriptText
             | Param::HtmlText => (Text, 0),
-            Param::Index => (Index, 0),
-            Param::OptionalIndex => (Index, OPTIONAL),
+            Param::Index | Param::Long => (Index, 0),
+            Param::OptionalIndex | Param::OptionalLong => (Index, OPTIONAL),
             Param::OptionalIndexOrName => (ArrayIndexOrText, OPTIONAL),
             Param::Boolean => (Boolean, 0),
-            Param::NullToEmpty => (NullToEmpty, 0),
+            Param::NullToEmpty | Param::HtmlNullToEmpty | Param::ScriptNullToEmpty => {
+                (NullToEmpty, 0)
+            }
             Param::OptionalNullToEmpty => (NullToEmpty, OPTIONAL),
             Param::DefaultFalse | Param::OptionalBool => (Boolean, OPTIONAL),
             Param::OptionalText | Param::OptionalString(_) => (Text, OPTIONAL),
@@ -317,8 +376,15 @@ impl Builder<'_> {
                     ..Parameter::leaf(Node)
                 });
             }
+            Param::Attr => {
+                return Ok(Parameter {
+                    reserved_field: self.offset("Attr")?,
+                    ..Parameter::leaf(Node)
+                });
+            }
             Param::NullableNode => (Node, NULLABLE),
             Param::NodesOrStrings => (NodeOrText, VARIADIC),
+            Param::Strings => (Text, VARIADIC),
             Param::CanvasOptions => {
                 use crate::data::Input;
                 let mut fields = self.dictionary_fields(

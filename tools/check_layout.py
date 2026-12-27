@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from fetch_rust import TARGET
+
 ROOT = Path(__file__).resolve().parents[1] / "src"
 REPO = ROOT.parent
 # These crates are sufficient for the isolated binding target. Inspect the
@@ -74,7 +76,7 @@ def cargo_graph():
             "--locked",
             "--offline",
             "--filter-platform",
-            "x86_64-pc-windows-msvc",
+            TARGET,
         ],
         cwd=REPO,
         timeout=90,

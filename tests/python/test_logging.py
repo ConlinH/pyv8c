@@ -55,13 +55,16 @@ def test_relative_log_output_is_resolved_at_configuration_time(tmp_path, monkeyp
 def test_writer_drains_published_batch_after_host_termination(tmp_path, format):
     path = tmp_path / "terminated.log"
     script = """
-import ctypes, sys
+import ctypes, os, sys
 from pyv8c import Browser, LogConfig
 browser = Browser(log=LogConfig(output=sys.argv[1], format=sys.argv[2]))
 for i in range(512):
     receipt = browser.logs.write("before-exit", message=f"record-{i:04}", fields={"i": i})
 assert receipt.publish_sequence == 512
-ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)
+if sys.platform == "win32":
+    ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)
+else:
+    os._exit(0)
 """
     subprocess.run([sys.executable, "-I", "-c", script, str(path), format], check=True, timeout=20)
     deadline = time.monotonic() + 10

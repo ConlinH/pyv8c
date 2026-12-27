@@ -1,8 +1,7 @@
-"""Build the locked btls-sys libraries once for the Windows release targets."""
+"""Build the locked btls-sys libraries once for the current release target."""
 
 import hashlib
 import json
-import msvcrt
 import os
 import shutil
 import subprocess
@@ -12,11 +11,45 @@ from pathlib import Path
 
 from fetch_rust import REVISION, TARGET
 
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock_file(stream) -> None:
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+
+    LIB_NAMES = ("ssl.lib", "crypto.lib")
+else:
+    import fcntl
+
+    def _lock_file(stream) -> None:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    LIB_NAMES = ("libssl.a", "libcrypto.a")
+
+
+def find_libclang_dir() -> str | None:
+    if sys.platform == "win32":
+        clang = shutil.which("clang")
+        return str(Path(clang).parent) if clang else None
+    if sys.platform == "darwin":
+        candidates: list[Path] = []
+        try:
+            developer = subprocess.check_output(
+                ["xcode-select", "-p"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            candidates.append(Path(developer) / "Toolchains/XcodeDefault.xctoolchain/usr/lib")
+        except OSError, subprocess.CalledProcessError:
+            pass
+        candidates.append(Path("/Library/Developer/CommandLineTools/usr/lib"))
+        for directory in candidates:
+            if (directory / "libclang.dylib").is_file():
+                return str(directory)
+    return None
+
 
 def check_cache(dest: Path) -> Path:
     for name in (
-        "lib/ssl.lib",
-        "lib/crypto.lib",
+        *(f"lib/{lib}" for lib in LIB_NAMES),
         "include/openssl/ssl.h",
         "include/openssl/x509v3.h",
     ):
@@ -26,6 +59,17 @@ def check_cache(dest: Path) -> Path:
                 f"Incomplete BoringSSL cache, rebuild {dest}: missing or empty {name}"
             )
     return dest
+
+
+def _find_built_lib(build_dir: Path, name: str) -> Path:
+    direct = build_dir / name
+    if direct.is_file():
+        return direct
+    subdir = "ssl" if "ssl" in name else "crypto"
+    nested = build_dir / subdir / name
+    if nested.is_file():
+        return nested
+    raise FileNotFoundError(f"Missing built BoringSSL library {name} in {build_dir}")
 
 
 def prepare(target: Path) -> Path:
@@ -57,9 +101,15 @@ def prepare(target: Path) -> Path:
         for k in (
             "VCToolsVersion",
             "WindowsSDKVersion",
+            "SDKROOT",
+            "MACOSX_DEPLOYMENT_TARGET",
             "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS",
             "RUSTFLAGS",
+            "CC",
+            "CXX",
             "CFLAGS",
             "CXXFLAGS",
             "CL",
@@ -87,7 +137,7 @@ def prepare(target: Path) -> Path:
         (dest.parent / "prepare.lock").open("a+b") as lock,
         tempfile.TemporaryDirectory(dir=dest.parent) as tmp,
     ):
-        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        _lock_file(lock)
         if dest.is_dir():
             return check_cache(dest)
         work = Path(tmp)
@@ -100,6 +150,10 @@ def prepare(target: Path) -> Path:
         subprocess.run(["tar", "-xf", work / "src.tar", "-C", source], check=True)
         env = dict(os.environ, BORING_BSSL_SOURCE_PATH=str(source), CMAKE_GENERATOR="Ninja")
         env.pop("BORING_BSSL_PATH", None)
+        if not env.get("LIBCLANG_PATH"):
+            libclang = find_libclang_dir()
+            if libclang:
+                env["LIBCLANG_PATH"] = libclang
         messages = subprocess.check_output(
             [
                 *cargo,
@@ -120,8 +174,8 @@ def prepare(target: Path) -> Path:
         )
         staged = work / "staged"
         (staged / "lib").mkdir(parents=True)
-        for name in ("ssl.lib", "crypto.lib"):
-            shutil.copyfile(out / "build" / name, staged / "lib" / name)
+        for name in LIB_NAMES:
+            shutil.copyfile(_find_built_lib(out / "build", name), staged / "lib" / name)
         shutil.copytree(source / "include", staged / "include")
         check_cache(staged).rename(dest)
     return dest

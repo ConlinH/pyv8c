@@ -81,13 +81,7 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
             true
         }
         "data" => {
-            let value = url.as_str().strip_prefix("data:")?;
-            let (mime, data) = value.split_once(',')?;
-            body = if mime.ends_with(";base64") {
-                decode_base64(data)?
-            } else {
-                decode_percent(data)?
-            };
+            body = pyv8c_web::http::decode_data_url(url.as_str())?;
             true
         }
         _ => false,
@@ -120,6 +114,111 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
     Some(Return::Bound(object.handle))
 }
 
+pub(crate) fn import_scripts(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Option<Return> {
+    let [Arg::Group(n), rest @ ..] = arguments else {
+        return Some(Return::TypeError("Invalid importScripts arguments"));
+    };
+    if *n != rest.len() {
+        return Some(Return::TypeError("Invalid importScripts arguments"));
+    }
+    if rest.is_empty() {
+        return Some(Return::Undefined);
+    }
+    let base = s.messages.worker()?.url.clone();
+    let mut urls = std::collections::VecDeque::with_capacity(rest.len());
+    for arg in rest {
+        let Arg::Text(raw) = arg else {
+            return Some(Return::TypeError("Expected a script URL string"));
+        };
+        let raw = String::from_utf16_lossy(raw);
+        let Ok(url) = resolve(&raw, Some(&base)) else {
+            return Some(Return::Exception(
+                "SyntaxError",
+                "Failed to execute 'importScripts': invalid URL.",
+            ));
+        };
+        urls.push_back(url.into());
+    }
+    let id = s.insert(Object::host_object("ImportScriptsCursor"));
+    s.messages.import_cursors.insert(
+        id,
+        ImportCursor {
+            realm,
+            referrer: base,
+            urls,
+        },
+    );
+    Some(Return::RunScripts(id))
+}
+
+fn next_script(s: &mut Session, cursor: u64) -> Option<Return> {
+    let (realm, referrer, url) = {
+        let entry = s.messages.import_cursors.get_mut(&cursor)?;
+        let Some(url) = entry.urls.pop_front() else {
+            return Some(Return::Undefined);
+        };
+        (entry.realm, entry.referrer.clone(), url)
+    };
+    let bytes = if url.starts_with("blob:") {
+        let Some(blob) = s.timelines.get_mut(&realm)?.object_urls.acquire(&url) else {
+            return Some(Return::Exception(
+                "NetworkError",
+                "Failed to load imported script.",
+            ));
+        };
+        blob.bytes().to_vec()
+    } else if url.starts_with("data:") {
+        let Some(decoded) = pyv8c_web::http::decode_data_url(&url) else {
+            return Some(Return::Exception(
+                "NetworkError",
+                "Failed to load imported script.",
+            ));
+        };
+        decoded
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        let Some((status, content_type, body)) = s.storage.profile.fetch_sync(&url, &referrer)
+        else {
+            return Some(Return::Exception(
+                "NetworkError",
+                "Failed to load imported script.",
+            ));
+        };
+        if !(200..300).contains(&status) {
+            return Some(Return::Exception(
+                "NetworkError",
+                "Failed to load imported script.",
+            ));
+        }
+        if !content_type.is_empty() && !pyv8c_web::http::is_javascript_mime(&content_type) {
+            return Some(Return::Exception(
+                "NetworkError",
+                "Imported script has an unsupported MIME type.",
+            ));
+        }
+        body
+    } else {
+        return Some(Return::Exception(
+            "NetworkError",
+            "Unsupported script URL scheme.",
+        ));
+    };
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let source = String::from_utf8_lossy(body).into_owned();
+    Some(Return::Strings(vec![url, source]))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bindings_next_script(
+    session: *mut Session,
+    cursor: u64,
+    out: *mut crate::data::result::DataReply,
+) -> bool {
+    crate::reply(out, || {
+        let s = unsafe { session.as_mut() }?;
+        next_script(s, cursor)?.lower(s, 0)
+    })
+}
+
 pub(crate) fn operation(
     s: &mut Session,
     owner: &str,
@@ -127,8 +226,53 @@ pub(crate) fn operation(
     action: Action,
     receiver: u64,
     realm: u32,
+    arguments: &[Arg<'_>],
 ) -> Option<Return> {
     match (owner, key, action) {
+        ("BroadcastChannel", "constructor", Action::Construct) => {
+            let [Arg::Text(raw)] = arguments else {
+                return Some(Return::TypeError("Expected a channel name"));
+            };
+            if !s.timelines.contains_key(&realm) {
+                return Some(Return::TypeError("Invalid channel realm"));
+            }
+            let name = String::from_utf16_lossy(raw);
+            let origin = s
+                .services
+                .loading
+                .serialized_origin(realm)
+                .or_else(|| s.messages.worker().map(|w| w.origin.as_str()))
+                .unwrap_or("null");
+            let scope = if origin == "null" {
+                BroadcastScope::Opaque(
+                    s.diagnostic_id,
+                    s.services.document_token(realm).unwrap_or(realm),
+                )
+            } else {
+                BroadcastScope::Origin(origin.to_owned())
+            };
+            let id = s.insert(events::target_for("BroadcastChannel"));
+            let endpoint = broker().pair(None);
+            s.storage
+                .profile
+                .broadcast
+                .register(scope.clone(), name.clone(), endpoint);
+            s.messages
+                .broadcast_channels
+                .insert(id, BroadcastMeta { name, scope });
+            s.messages.bind(realm, id, endpoint, Kind::Broadcast);
+            s.messages.start(id);
+            Some(Return::Bound(id))
+        }
+        ("BroadcastChannel", "name", Action::Get) => {
+            let meta = s.messages.broadcast_channels.get(&receiver)?;
+            Some(Return::Text(meta.name.encode_utf16().collect()))
+        }
+        ("BroadcastChannel", "close", Action::Method) => {
+            let hub = s.storage.profile.broadcast.clone();
+            s.messages.close_broadcast(&hub, receiver);
+            Some(Return::Undefined)
+        }
         ("MessageChannel", "constructor", Action::Construct) => State::create_channel(s, realm),
         ("MessageChannel", "port1", Action::Get) => State::port(s, receiver, 0),
         ("MessageChannel", "port2", Action::Get) => State::port(s, receiver, 1),
@@ -152,68 +296,4 @@ pub(crate) fn operation(
         }
         _ => None,
     }
-}
-
-fn decode_percent(value: &str) -> Option<Vec<u8>> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let digits = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(digits, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Some(out)
-}
-fn decode_base64(value: &str) -> Option<Vec<u8>> {
-    fn digit(b: u8) -> Option<u8> {
-        Some(match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => return None,
-            _ => return None,
-        })
-    }
-    let bytes = value
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect::<Vec<_>>();
-    let (chunks, tail) = bytes.as_chunks::<4>();
-    if !tail.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len() * 3);
-    for (n, chunk) in chunks.iter().enumerate() {
-        let a = digit(chunk[0])? as u32;
-        let b = digit(chunk[1])? as u32;
-        let c = if chunk[2] == b'=' {
-            0
-        } else {
-            digit(chunk[2])? as u32
-        };
-        let d = if chunk[3] == b'=' {
-            0
-        } else {
-            digit(chunk[3])? as u32
-        };
-        out.push(((a << 2) | (b >> 4)) as u8);
-        if chunk[2] != b'=' {
-            out.push(((b << 4) | (c >> 2)) as u8);
-        }
-        if chunk[3] != b'=' {
-            out.push(((c << 6) | d) as u8);
-        }
-        if n + 1 < chunks.len() && (chunk[2] == b'=' || chunk[3] == b'=') {
-            return None;
-        }
-    }
-    Some(out)
 }

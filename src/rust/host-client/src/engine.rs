@@ -21,9 +21,33 @@ unsafe extern "C" {
     #[cfg(feature = "navigation")]
     fn nr_engine_profile_create(
         read: unsafe extern "C" fn(*const c_void, *const u8, usize, Sink, *mut c_void) -> bool,
+        write: unsafe extern "C" fn(*const c_void, *const u8, usize, *const u8, usize) -> bool,
         jar: *const c_void,
+        fetch: Option<
+            unsafe extern "C" fn(
+                *const c_void,
+                *const u8,
+                usize,
+                *const u8,
+                usize,
+                *mut u16,
+                Sink,
+                *mut c_void,
+                Sink,
+                *mut c_void,
+            ) -> bool,
+        >,
+        host: *const c_void,
     ) -> *mut c_void;
     fn nr_engine_profile_destroy(profile: *mut c_void);
+    #[cfg(feature = "navigation")]
+    fn nr_engine_profile_storage_load(profile: *mut c_void, data: *const u8, size: usize) -> bool;
+    #[cfg(feature = "navigation")]
+    fn nr_engine_profile_storage_export(
+        profile: *const c_void,
+        sink: Sink,
+        data: *mut c_void,
+    ) -> bool;
     fn nr_engine_create(
         idl: *const u8,
         idl_len: usize,
@@ -47,7 +71,21 @@ unsafe extern "C" {
         len: usize,
         filename: *const u8,
         filename_len: usize,
-        stringify: bool,
+        mode: u8,
+        sink: Sink,
+        data: *mut c_void,
+    ) -> i32;
+    fn nr_engine_selector_matches(
+        page: *mut c_void,
+        selector: *const u8,
+        len: usize,
+        sink: Sink,
+        data: *mut c_void,
+    ) -> i32;
+    fn nr_engine_input(
+        page: *mut c_void,
+        command: *const u8,
+        len: usize,
         sink: Sink,
         data: *mut c_void,
     ) -> i32;
@@ -101,11 +139,20 @@ unsafe extern "C" fn collect(data: *mut c_void, text: *const u8, size: usize) {
 
 pub(crate) enum TaskWait {
     #[cfg(feature = "navigation")]
+    DomContentLoaded,
+    #[cfg(feature = "navigation")]
     Loaded,
     Resources,
     Exit,
     Deadline(Duration),
     Idle,
+}
+
+#[cfg(feature = "navigation")]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct DocumentMeta {
+    pub url: String,
+    pub origin: String,
 }
 
 pub(crate) enum TaskError {
@@ -119,6 +166,8 @@ pub struct ProfileState {
     ptr: NonNull<c_void>,
     #[cfg(feature = "navigation")]
     _cookies: Arc<pyv8c_core::CookieJar>,
+    #[cfg(feature = "navigation")]
+    _network: Arc<pyv8c_core::Session>,
 }
 unsafe impl Send for ProfileState {}
 unsafe impl Sync for ProfileState {}
@@ -148,15 +197,162 @@ impl ProfileState {
             })
             .unwrap_or(false)
         }
-        let cookies = network.cookies();
-        NonNull::new(unsafe { nr_engine_profile_create(read, Arc::as_ptr(&cookies).cast()) })
-            .map(|ptr| {
-                Arc::new(Self {
-                    ptr,
-                    _cookies: cookies,
-                })
+        unsafe extern "C" fn write(
+            jar: *const c_void,
+            url: *const u8,
+            url_len: usize,
+            value: *const u8,
+            value_len: usize,
+        ) -> bool {
+            std::panic::catch_unwind(|| {
+                if jar.is_null()
+                    || url.is_null()
+                    || (value_len != 0 && value.is_null())
+                    || url_len > isize::MAX as usize
+                    || value_len > isize::MAX as usize
+                {
+                    return false;
+                }
+                let Ok(url) =
+                    std::str::from_utf8(unsafe { std::slice::from_raw_parts(url, url_len) })
+                else {
+                    return false;
+                };
+                let value_bytes = if value_len == 0 {
+                    &[][..]
+                } else {
+                    unsafe { std::slice::from_raw_parts(value, value_len) }
+                };
+                let Ok(value) = std::str::from_utf8(value_bytes) else {
+                    return false;
+                };
+                unsafe { &*jar.cast::<pyv8c_core::CookieJar>() }.store_script(url, value);
+                true
             })
-            .ok_or_else(|| "Profile creation failed".into())
+            .unwrap_or(false)
+        }
+        #[allow(clippy::too_many_arguments)]
+        unsafe extern "C" fn fetch_sync(
+            host: *const c_void,
+            url: *const u8,
+            url_len: usize,
+            referrer: *const u8,
+            referrer_len: usize,
+            status_out: *mut u16,
+            ct_sink: Sink,
+            ct_data: *mut c_void,
+            body_sink: Sink,
+            body_data: *mut c_void,
+        ) -> bool {
+            use std::sync::mpsc;
+            use std::time::Instant;
+            std::panic::catch_unwind(|| {
+                if host.is_null()
+                    || url.is_null()
+                    || referrer.is_null()
+                    || status_out.is_null()
+                    || url_len > isize::MAX as usize
+                    || referrer_len > isize::MAX as usize
+                {
+                    return false;
+                }
+                let Ok(url) =
+                    std::str::from_utf8(unsafe { std::slice::from_raw_parts(url, url_len) })
+                else {
+                    return false;
+                };
+                let Ok(referrer) = std::str::from_utf8(unsafe {
+                    std::slice::from_raw_parts(referrer, referrer_len)
+                }) else {
+                    return false;
+                };
+                let net = unsafe { &*host.cast::<pyv8c_core::Session>() };
+                let Ok(policy) =
+                    pyv8c_core::FetchOptions::new(referrer, "no-cors", "same-origin", "follow")
+                else {
+                    return false;
+                };
+                let request = pyv8c_core::Request {
+                    url: url.to_owned(),
+                    method: "GET".into(),
+                    ..pyv8c_core::Request::default()
+                };
+                let cancel = pyv8c_core::Cancel::new();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                let (tx, rx) = mpsc::sync_channel(1);
+                if net
+                    .submit_fetch(request, policy, deadline, cancel.clone(), move |res| {
+                        let _ = tx.send(res);
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                loop {
+                    if crate::owner::is_owner_stopped() || Instant::now() >= deadline {
+                        cancel.cancel();
+                        return false;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(25)) {
+                        Ok(Ok(fetched)) => {
+                            unsafe { *status_out = fetched.response.status };
+                            if let Some((_, ct)) = fetched
+                                .response
+                                .headers
+                                .iter()
+                                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                            {
+                                unsafe { ct_sink(ct_data, ct.as_ptr(), ct.len()) };
+                            }
+                            let body = &fetched.response.body;
+                            unsafe { body_sink(body_data, body.as_ptr(), body.len()) };
+                            return true;
+                        }
+                        Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    }
+                }
+            })
+            .unwrap_or(false)
+        }
+        let cookies = network.cookies();
+        let net = Arc::new(network.clone());
+        NonNull::new(unsafe {
+            nr_engine_profile_create(
+                read,
+                write,
+                Arc::as_ptr(&cookies).cast(),
+                Some(fetch_sync),
+                Arc::as_ptr(&net).cast(),
+            )
+        })
+        .map(|ptr| Self {
+            ptr,
+            _cookies: cookies,
+            _network: net,
+        })
+        .map(Arc::new)
+        .ok_or_else(|| "Profile creation failed".into())
+    }
+    pub fn load_storage(&self, json: &str) -> Result<(), String> {
+        let ok =
+            unsafe { nr_engine_profile_storage_load(self.ptr.as_ptr(), json.as_ptr(), json.len()) };
+        ok.then_some(())
+            .ok_or_else(|| "Failed to load profile localStorage snapshot".into())
+    }
+    pub fn export_storage(&self) -> Result<String, String> {
+        let mut text: Result<String, std::str::Utf8Error> = Ok(String::new());
+        let ok = unsafe {
+            nr_engine_profile_storage_export(
+                self.ptr.as_ptr().cast_const(),
+                collect,
+                std::ptr::from_mut(&mut text).cast(),
+            )
+        };
+        if !ok {
+            return Err("Failed to export profile localStorage snapshot".into());
+        }
+        text.map_err(|e| format!("Invalid storage snapshot UTF-8: {e}"))
     }
 }
 impl Drop for ProfileState {
@@ -361,6 +557,8 @@ impl Session {
             n if n == u64::MAX - 1 => TaskWait::Resources,
             n if n == u64::MAX - 3 => TaskWait::Exit,
             #[cfg(feature = "navigation")]
+            n if n == u64::MAX - 4 => TaskWait::DomContentLoaded,
+            #[cfg(feature = "navigation")]
             n if n == u64::MAX - 2 => TaskWait::Loaded,
             nanos => TaskWait::Deadline(Duration::from_nanos(nanos)),
         }
@@ -374,7 +572,7 @@ impl Session {
                     source.len(),
                     url.as_ptr(),
                     url.len(),
-                    false,
+                    4,
                     sink,
                     data,
                 )
@@ -392,8 +590,8 @@ impl Session {
         unsafe { nr_engine_reset(self.ptr.as_ptr()) }
     }
     #[cfg(feature = "navigation")]
-    pub fn commit(&self, snapshot: &[u8], elapsed: Duration) -> Result<String, String> {
-        self.call(|p, sink, data| unsafe {
+    pub fn commit_meta(&self, snapshot: &[u8], elapsed: Duration) -> Result<DocumentMeta, String> {
+        let json = self.call(|p, sink, data| unsafe {
             nr_engine_commit(
                 p,
                 snapshot.as_ptr(),
@@ -402,7 +600,9 @@ impl Session {
                 sink,
                 data,
             )
-        })
+        })?;
+        serde_json::from_str(&json)
+            .map_err(|error| format!("Invalid committed document metadata: {error}"))
     }
     #[cfg(feature = "navigation")]
     pub fn cancel_load(&self) {
@@ -416,11 +616,66 @@ impl Session {
                 source.len(),
                 filename.as_ptr(),
                 filename.len(),
-                true,
+                1,
                 sink,
                 data,
             )
         })
+    }
+    pub fn evaluate_bool(&self, source: &str) -> Result<bool, TaskError> {
+        let (status, text) = self.invoke(|p, sink, data| unsafe {
+            nr_engine_eval(
+                p,
+                source.as_ptr(),
+                source.len(),
+                "".as_ptr(),
+                0,
+                2,
+                sink,
+                data,
+            )
+        });
+        match status {
+            0 if text == "1" => Ok(true),
+            0 if text == "0" => Ok(false),
+            0 => Err(TaskError::Failed(format!("Invalid boolean result: {text}"))),
+            2 => Err(TaskError::Terminated),
+            _ => Err(TaskError::Failed(text)),
+        }
+    }
+    pub fn evaluate_json(&self, source: &str, filename: &str) -> Result<String, String> {
+        self.call(|p, sink, data| unsafe {
+            nr_engine_eval(
+                p,
+                source.as_ptr(),
+                source.len(),
+                filename.as_ptr(),
+                filename.len(),
+                3,
+                sink,
+                data,
+            )
+        })
+    }
+    pub fn selector_matches(&self, selector: &str) -> Result<bool, String> {
+        let (status, text) = self.invoke(|p, sink, data| unsafe {
+            nr_engine_selector_matches(p, selector.as_ptr(), selector.len(), sink, data)
+        });
+        match status {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(text),
+        }
+    }
+    pub fn input(&self, command: &str) -> Result<String, TaskError> {
+        let (status, text) = self.invoke(|p, sink, data| unsafe {
+            nr_engine_input(p, command.as_ptr(), command.len(), sink, data)
+        });
+        match status {
+            0 => Ok(text),
+            2 => Err(TaskError::Terminated),
+            _ => Err(TaskError::Failed(text)),
+        }
     }
     fn invoke(&self, run: impl FnOnce(*mut c_void, Sink, *mut c_void) -> i32) -> (i32, String) {
         let mut text: Result<String, std::str::Utf8Error> = Ok(String::new());

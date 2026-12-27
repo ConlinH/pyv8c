@@ -125,3 +125,33 @@ impl TextDecoder {
         valid.then_some(out)
     }
 }
+
+/// Decode XHR response text using BOM sniffing first, then the given charset
+/// label, defaulting to UTF-8.
+pub fn decode_response_text(bytes: &[u8], charset: Option<&str>) -> String {
+    if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
+        return encoding
+            .decode_without_bom_handling(&bytes[bom_len..])
+            .0
+            .into_owned();
+    }
+    let encoding = charset
+        .and_then(|label| Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode_without_bom_handling(bytes).0.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_response_text;
+
+    #[test]
+    fn decode_response_text_handles_charset_and_bom() {
+        assert_eq!(decode_response_text(b"caf\xe9", Some("iso-8859-1")), "café");
+        assert_eq!(
+            decode_response_text(b"\xef\xbb\xbfhi", Some("iso-8859-1")),
+            "hi"
+        );
+        assert_eq!(decode_response_text(b"hello", None), "hello");
+    }
+}

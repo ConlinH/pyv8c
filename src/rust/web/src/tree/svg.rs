@@ -6,8 +6,20 @@ use crate::Object;
 #[derive(Clone, Copy, Default)]
 pub struct Point([f32; 2]);
 
-#[derive(Clone, Copy, Default)]
-pub struct Rect([f32; 4]);
+#[derive(Clone, Copy)]
+enum RectBacking {
+    Detached([f32; 4]),
+    ViewBox { node: NodeId, readonly: bool },
+}
+
+#[derive(Clone, Copy)]
+pub struct Rect(RectBacking);
+
+impl Default for Rect {
+    fn default() -> Self {
+        Self(RectBacking::Detached([0.; 4]))
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Transform(Matrix<f64>);
@@ -23,27 +35,64 @@ impl Point {
 }
 
 impl Rect {
+    pub fn view_box(node: NodeId, readonly: bool) -> Self {
+        Self(RectBacking::ViewBox { node, readonly })
+    }
+
     pub fn object(self) -> Object {
         Object::new("SVGRect", None, self)
     }
 
+    pub fn parse_view_box(raw: &str) -> Option<[f32; 4]> {
+        let vals: Vec<f32> = raw
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<f32>().ok().filter(|n| n.is_finite()))
+            .collect::<Option<Vec<_>>>()?;
+        if vals.len() != 4 || vals[2] < 0. || vals[3] < 0. {
+            return None;
+        }
+        Some([vals[0], vals[1], vals[2], vals[3]])
+    }
+
+    pub fn format_view_box(v: [f32; 4]) -> String {
+        let fmt = |n: f32| {
+            let n = if n == 0. { 0. } else { n };
+            format!("{n}")
+        };
+        format!("{} {} {} {}", fmt(v[0]), fmt(v[1]), fmt(v[2]), fmt(v[3]))
+    }
+
     fn union(self, other: Self) -> Self {
-        let Self([x, y, w, h]) = self;
-        let Self([u, v, a, b]) = other;
+        let Self(RectBacking::Detached([x, y, w, h])) = self else {
+            return other;
+        };
+        let Self(RectBacking::Detached([u, v, a, b])) = other else {
+            return self;
+        };
         let left = x.min(u);
         let top = y.min(v);
-        Self([
+        Self(RectBacking::Detached([
             left,
             top,
             (x + w).max(u + a) - left,
             (y + h).max(v + b) - top,
-        ])
+        ]))
     }
 }
 
 /// Scalar fields on points and rectangles are IDL floats. Only the six
 /// matrix components retain the full precision of a JavaScript Number.
 pub fn scalar(object: &mut Object, key: &str, write: Option<f64>) -> Option<f64> {
+    scalar_with_tree(None, object, key, write).ok().flatten()
+}
+
+pub fn scalar_with_tree(
+    tree: Option<&mut Tree>,
+    object: &mut Object,
+    key: &str,
+    write: Option<f64>,
+) -> Result<Option<f64>, (&'static str, &'static str)> {
     let n = match key {
         "a" | "x" => 0,
         "b" | "y" => 1,
@@ -51,24 +100,82 @@ pub fn scalar(object: &mut Object, key: &str, write: Option<f64>) -> Option<f64>
         "d" | "height" => 3,
         "e" => 4,
         "f" => 5,
-        _ => return None,
+        _ => return Ok(None),
     };
     if let Some(matrix) = object.data.downcast_mut::<Transform>() {
         let Matrix(components) = &mut matrix.0;
         if let Some(value) = write {
             components[n] = value;
         }
-        return Some(components[n]);
+        return Ok(Some(components[n]));
     }
-    let field = match object.interface() {
-        "SVGPoint" => object.data.downcast_mut::<Point>()?.0.get_mut(n)?,
-        "SVGRect" => object.data.downcast_mut::<Rect>()?.0.get_mut(n)?,
-        _ => return None,
-    };
-    if let Some(value) = write {
-        *field = value as f32;
+    match object.interface() {
+        "SVGPoint" => {
+            let Some(field) = object
+                .data
+                .downcast_mut::<Point>()
+                .and_then(|p| p.0.get_mut(n))
+            else {
+                return Ok(None);
+            };
+            if let Some(value) = write {
+                *field = value as f32;
+            }
+            Ok(Some((*field).into()))
+        }
+        "SVGRect" => {
+            let Some(rect) = object.data.downcast_mut::<Rect>() else {
+                return Ok(None);
+            };
+            match &mut rect.0 {
+                RectBacking::Detached(vals) => {
+                    let Some(field) = vals.get_mut(n) else {
+                        return Ok(None);
+                    };
+                    if let Some(value) = write {
+                        *field = value as f32;
+                    }
+                    Ok(Some((*field).into()))
+                }
+                RectBacking::ViewBox { node, readonly } => {
+                    let Some(tree) = tree else {
+                        return Ok(None);
+                    };
+                    let node = *node;
+                    let readonly = *readonly;
+                    if !tree.contains_id(node) {
+                        if write.is_some() && readonly {
+                            return Err((
+                                "NoModificationAllowedError",
+                                "Cannot modify a read-only SVGRect.",
+                            ));
+                        }
+                        return Ok(Some(0.0));
+                    }
+                    let mut vals = tree[node]
+                        .attr("viewBox")
+                        .and_then(Rect::parse_view_box)
+                        .unwrap_or([0.; 4]);
+                    if n >= 4 {
+                        return Ok(None);
+                    }
+                    if let Some(value) = write {
+                        if readonly {
+                            return Err((
+                                "NoModificationAllowedError",
+                                "Cannot modify a read-only SVGRect.",
+                            ));
+                        }
+                        vals[n] = value as f32;
+                        let formatted = Rect::format_view_box(vals);
+                        tree.set_attr(node, "viewBox", Some(&formatted));
+                    }
+                    Ok(Some(vals[n].into()))
+                }
+            }
+        }
+        _ => Ok(None),
     }
-    Some((*field).into())
 }
 
 impl Transform {
@@ -183,7 +290,12 @@ impl LiveNode {
                 .unwrap_or(0.)
         };
         let bounds = |Point([x, y]): Point, Point([u, v]): Point| {
-            Rect([x.min(u), y.min(v), (x - u).abs(), (y - v).abs()])
+            Rect(RectBacking::Detached([
+                x.min(u),
+                y.min(v),
+                (x - u).abs(),
+                (y - v).abs(),
+            ]))
         };
         let map = |x, y| transform.apply(Point([x, y]));
         Some(match self.name.as_str() {
@@ -194,7 +306,7 @@ impl LiveNode {
                     return None;
                 }
                 if transform == Transform::default() {
-                    return Some(Rect([x, y, w, h]));
+                    return Some(Rect(RectBacking::Detached([x, y, w, h])));
                 }
                 bounds(map(x, y), map(x + w, y + h)).union(bounds(map(x + w, y), map(x, y + h)))
             }
@@ -206,7 +318,7 @@ impl LiveNode {
                 let Matrix([a, b, c, d, _, _]) = transform.0;
                 let Point([x, y]) = map(length("cx"), length("cy"));
                 let (rx, ry) = (a.hypot(c) as f32 * r, b.hypot(d) as f32 * r);
-                Rect([x - rx, y - ry, 2. * rx, 2. * ry])
+                Rect(RectBacking::Detached([x - rx, y - ry, 2. * rx, 2. * ry]))
             }
             "line" => bounds(
                 map(length("x1"), length("y1")),
@@ -243,5 +355,81 @@ impl Tree {
             }
         }
         result.unwrap_or_default()
+    }
+
+    pub fn svg_viewport_element(&self, node: NodeId, farthest: bool) -> Option<NodeId> {
+        let mut current = self[node].parent;
+        let mut found = None;
+        while let Some(id) = current {
+            if self[id].kind == 1 && self[id].namespace == SVG && self[id].name == "svg" {
+                if !farthest {
+                    return Some(id);
+                }
+                found = Some(id);
+            }
+            current = self[id].parent;
+        }
+        found
+    }
+
+    pub fn svg_ctm(&mut self, node: NodeId, screen: bool, viewport: Option<Viewport>) -> Transform {
+        if !self.contains_id(node) {
+            return Transform::default();
+        }
+        let mut chain = Vec::new();
+        let mut cur = Some(node);
+        while let Some(id) = cur {
+            if self[id].kind == 1 && self[id].namespace == SVG {
+                let is_svg = self[id].name == "svg";
+                chain.push(id);
+                if is_svg && !screen {
+                    break;
+                }
+            } else {
+                break;
+            }
+            cur = self[id].parent;
+        }
+        chain.reverse();
+        let mut ctm = Transform::default();
+        if screen
+            && let Some(&first) = chain.first()
+            && self.connected(first)
+            && let Some(geom) = self.geometry(first, viewport)
+        {
+            ctm = ctm.translate(geom.x as f64, geom.y as f64);
+        }
+        for id in chain {
+            if self[id].name == "svg"
+                && let Some(vb_raw) = self[id].attr("viewBox")
+                && let Some([vb_x, vb_y, vb_w, vb_h]) = Rect::parse_view_box(vb_raw)
+                && vb_w > 0.
+                && vb_h > 0.
+            {
+                let parse_dim = |key: &str| {
+                    let s = self[id].attr(key)?.trim();
+                    s.strip_suffix("px")
+                        .unwrap_or(s)
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                };
+                let (w, h) = match (parse_dim("width"), parse_dim("height")) {
+                    (Some(w), Some(h)) => (w, h),
+                    _ => {
+                        let g = self.geometry(id, viewport).unwrap_or_default();
+                        (g.content_width as f64, g.content_height as f64)
+                    }
+                };
+                let s = (w / vb_w as f64).min(h / vb_h as f64);
+                let tx = (w - vb_w as f64 * s) * 0.5 - vb_x as f64 * s;
+                let ty = (h - vb_h as f64 * s) * 0.5 - vb_y as f64 * s;
+                ctm = ctm.translate(tx, ty).scale(s, s);
+            }
+            if let Some(tr) = self[id].attr("transform").and_then(Transform::parse) {
+                ctm = ctm.multiply(tr);
+            }
+        }
+        ctm
     }
 }

@@ -19,6 +19,7 @@ pub(super) enum Operation {
     Script(Realm, NodeId, String, String),
     Interactive(Realm),
     Pump(Realm),
+    DomContentLoaded(Realm),
     Load(Realm),
     Finish(Realm),
 }
@@ -179,11 +180,14 @@ impl Session {
                 }
                 services.graph.links.clear();
                 self.finish_links(&mut step.result)?;
-                (step.result.link_count != 0).then_some(step)
+                step.result.reactions = self.custom_elements.has_reactions(realm)
+                    || self.custom_elements.has_any_reactions();
+                (step.result.link_count != 0 || step.result.reactions).then_some(step)
             }
             Phase::Deferred => {
                 runtime_log!(reporter, 1, "document.dom_content_loaded", {"realm":realm});
                 doc.deferred();
+                run.push(Operation::DomContentLoaded(realm));
                 Some(Step::event(realm, c"DOMContentLoaded", 2))
             }
             Phase::Children => {
@@ -331,6 +335,13 @@ impl Session {
                 Pump(realm) => {
                     if let Some(step) = self.pump(realm, run) {
                         return Some(step);
+                    }
+                }
+                DomContentLoaded(realm) => {
+                    if let Some(doc) = load.documents.get_mut(&realm)
+                        && doc.dom_content_loaded()
+                    {
+                        runtime_log!(reporter, 1, "document.dom_content_loaded.finished", {"realm":realm});
                     }
                 }
                 Load(realm) => {

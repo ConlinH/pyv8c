@@ -14,7 +14,58 @@ use std::{
     ffi::c_void,
     sync::Arc,
 };
-pub(crate) use worker::{create, operation};
+pub(crate) use worker::{create, import_scripts, operation};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum BroadcastScope {
+    Origin(String),
+    Opaque(u64, u32),
+}
+
+#[derive(Default)]
+pub(crate) struct BroadcastHub {
+    channels: std::sync::Mutex<HashMap<(BroadcastScope, String), Vec<u64>>>,
+}
+
+impl BroadcastHub {
+    fn register(&self, scope: BroadcastScope, name: String, endpoint: u64) {
+        self.channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((scope, name))
+            .or_default()
+            .push(endpoint);
+    }
+
+    fn unregister(&self, scope: &BroadcastScope, name: &str, endpoint: u64) {
+        let mut map = self.channels.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (scope.clone(), name.to_owned());
+        if let Some(list) = map.get_mut(&key) {
+            list.retain(|&id| id != endpoint);
+            if list.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+
+    fn recipients(&self, scope: &BroadcastScope, name: &str, sender: u64) -> Vec<u64> {
+        let map = self.channels.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&(scope.clone(), name.to_owned()))
+            .map(|list| list.iter().copied().filter(|&id| id != sender).collect())
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) struct BroadcastMeta {
+    pub name: String,
+    pub scope: BroadcastScope,
+}
+
+pub(crate) struct ImportCursor {
+    pub realm: u32,
+    pub referrer: String,
+    pub urls: std::collections::VecDeque<String>,
+}
 
 pub(crate) struct WorkerInfo {
     pub url: String,
@@ -26,6 +77,7 @@ enum Kind {
     Port,
     Worker,
     Global,
+    Broadcast,
 }
 #[derive(Clone, Copy)]
 struct Binding {
@@ -79,6 +131,8 @@ pub(crate) struct State {
     closed: bool,
     handles: HashMap<u64, Binding>,
     channels: HashMap<u64, Channel>,
+    pub(crate) broadcast_channels: HashMap<u64, BroadcastMeta>,
+    pub(crate) import_cursors: HashMap<u64, ImportCursor>,
     queues: HashMap<u32, Arc<Queue>>,
     windows: HashMap<u32, u64>,
     worker_tickets: HashMap<u64, u64>,
@@ -89,6 +143,7 @@ pub(crate) struct State {
 }
 pub(crate) struct EventMeta {
     pub origin: Vec<u16>,
+    pub last_event_id: Vec<u16>,
     pub source: u64,
 }
 impl State {
@@ -113,6 +168,8 @@ impl State {
             closed: false,
             handles: Default::default(),
             channels: Default::default(),
+            broadcast_channels: Default::default(),
+            import_cursors: Default::default(),
             queues: Default::default(),
             windows: Default::default(),
             event_meta: Default::default(),
@@ -266,8 +323,28 @@ impl State {
             broker().discard(vec![endpoint]);
         }
     }
+    pub(crate) fn close_broadcast(&mut self, hub: &BroadcastHub, id: u64) {
+        if let Some(meta) = self.broadcast_channels.get(&id)
+            && let Some(binding) = self.handles.get_mut(&id)
+            && binding.kind == Kind::Broadcast
+            && binding.endpoint != CLOSED
+        {
+            let endpoint = std::mem::replace(&mut binding.endpoint, CLOSED);
+            binding.started = false;
+            hub.unregister(&meta.scope, &meta.name, endpoint);
+            broker().discard(vec![endpoint, endpoint ^ 1]);
+        }
+    }
+    pub fn release_with_hub(&mut self, id: u64, hub: &BroadcastHub) {
+        self.close_broadcast(hub, id);
+        self.broadcast_channels.remove(&id);
+        self.import_cursors.remove(&id);
+        self.release(id);
+    }
     pub fn release(&mut self, id: u64) {
         self.channels.remove(&id);
+        self.broadcast_channels.remove(&id);
+        self.import_cursors.remove(&id);
         self.event_meta.remove(&id);
         self.finished_workers.remove(&id);
         // Only the delivery guard may drop a borrowed message payload.
@@ -292,6 +369,17 @@ impl State {
             }
         }
     }
+    pub fn retire_with_hub(&mut self, realm: u32, hub: &BroadcastHub) {
+        let bcast_ids: Vec<u64> = self
+            .handles
+            .iter()
+            .filter_map(|(&id, b)| (b.realm == realm && b.kind == Kind::Broadcast).then_some(id))
+            .collect();
+        for id in bcast_ids {
+            self.close_broadcast(hub, id);
+        }
+        self.retire(realm);
+    }
     pub fn retire(&mut self, realm: u32) {
         let ids = self
             .handles
@@ -299,8 +387,12 @@ impl State {
             .filter_map(|(&id, b)| (b.realm == realm).then_some(id))
             .collect::<Vec<_>>();
         for id in ids {
-            if self.handles[&id].kind == Kind::Port {
-                self.close_port(id);
+            if matches!(self.handles[&id].kind, Kind::Port | Kind::Broadcast) {
+                if self.handles[&id].kind == Kind::Port {
+                    self.close_port(id);
+                } else {
+                    self.handles.remove(&id);
+                }
             } else {
                 self.release(id);
             }
@@ -473,6 +565,69 @@ pub(crate) fn post(
         broker().send(dest, packet);
     } else if !packet.ports.is_empty() {
         broker().discard(packet.ports);
+    }
+    Ok(())
+}
+
+pub(crate) fn post_broadcast(
+    s: &mut Session,
+    receiver: u64,
+    realm: u32,
+    bytes: Vec<u8>,
+    objects: Vec<Object>,
+) -> Result<(), Failure> {
+    let Some(binding) = s.messages.handles.get(&receiver) else {
+        return Err(("InvalidStateError", "BroadcastChannel is closed"));
+    };
+    if binding.kind != Kind::Broadcast || binding.endpoint == CLOSED {
+        return Err(("InvalidStateError", "BroadcastChannel is closed"));
+    }
+    let sender_endpoint = binding.endpoint;
+    let Some(meta) = s.messages.broadcast_channels.get(&receiver) else {
+        return Err(("InvalidStateError", "BroadcastChannel is closed"));
+    };
+    let origin = s
+        .services
+        .loading
+        .serialized_origin(realm)
+        .or_else(|| s.messages.worker().map(|w| w.origin.as_str()))
+        .unwrap_or("null")
+        .to_owned();
+    let recipients =
+        s.storage
+            .profile
+            .broadcast
+            .recipients(&meta.scope, &meta.name, sender_endpoint);
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    let mut bus = broker();
+    let last = recipients.len() - 1;
+    let mut bytes_opt = Some(bytes);
+    let mut objects_opt = Some(objects);
+    for (idx, dest) in recipients.into_iter().enumerate() {
+        let (pkt_bytes, pkt_objects) = if idx == last {
+            (bytes_opt.take().unwrap(), objects_opt.take().unwrap())
+        } else {
+            let cloned_objects = objects_opt
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(Object::structured_clone)
+                .collect::<Option<Vec<_>>>()
+                .ok_or(("DataCloneError", "Value could not be cloned"))?;
+            (bytes_opt.as_ref().unwrap().clone(), cloned_objects)
+        };
+        bus.send(
+            dest,
+            Packet {
+                bytes: pkt_bytes,
+                objects: pkt_objects,
+                origin: origin.clone(),
+                source: 0,
+                ..Default::default()
+            },
+        );
     }
     Ok(())
 }

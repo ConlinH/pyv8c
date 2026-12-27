@@ -74,16 +74,21 @@ impl Entry {
                         tracing::trace!(worker = id, "worker.owner.started");
                         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let _children = Children(&owner);
-                            if owner.lock().unwrap().pending.is_none() {
-                                return false;
-                            }
+                            let stopped = {
+                                let state = owner.lock().unwrap();
+                                if state.pending.is_none() {
+                                    return false;
+                                }
+                                state.stopped.clone()
+                            };
+                            let _stopped_guard = super::OwnerStoppedGuard::install(stopped);
                             let Ok(session) = Session::open(
                                 &profile.idl,
                                 profile.environment.as_deref(),
                                 Vec::new(),
                                 Some((id, &url_c)),
                                 wake,
-                                None,
+                                profile.profile_state.clone(),
                                 profile.logs.clone(),
                             ) else {
                                 return false;

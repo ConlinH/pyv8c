@@ -27,7 +27,13 @@ impl Views {
     }
 }
 impl Services {
-    pub(super) fn viewport(&mut self, node: NodeId) -> Option<Viewport> {
+    pub(crate) fn style_sheet_for(&self, handle: u64) -> Option<pyv8c_web::tree::style::Sheet> {
+        match self.styles.objects.get(&handle)? {
+            View::Sheet(_, sheet) => Some(sheet.clone()),
+            _ => None,
+        }
+    }
+    pub(crate) fn viewport(&mut self, node: NodeId) -> Option<Viewport> {
         let path = self.loading.frame_path(self.tree.document(node))?;
         let dim = |key| Some(self.env.value("Window", key)?.as_f64()? as f32);
         let mut viewport = Viewport {
@@ -54,6 +60,36 @@ impl Services {
     }
 }
 impl Session {
+    pub(crate) fn insert_sheet_view(
+        &mut self,
+        doc: NodeId,
+        sheet: pyv8c_web::tree::style::Sheet,
+    ) -> Option<u64> {
+        let view = View::Sheet(doc, sheet);
+        let key = view.identity()?;
+        let handle = self.insert(view.object());
+        self.services.styles.identities.insert(key, handle);
+        self.services.styles.objects.insert(handle, view);
+        Some(handle)
+    }
+    pub(crate) fn expose_sheet_handle(
+        &mut self,
+        doc: NodeId,
+        sheet: pyv8c_web::tree::style::Sheet,
+    ) -> Option<(u64, u32)> {
+        let view = View::Sheet(doc, sheet);
+        let brand = self.class_id(view.brand())?;
+        let key = view.identity()?;
+        let handle = if let Some(&h) = self.services.styles.identities.get(&key) {
+            h
+        } else {
+            let h = self.insert(view.object());
+            self.services.styles.identities.insert(key, h);
+            self.services.styles.objects.insert(h, view);
+            h
+        };
+        Some((handle, brand))
+    }
     fn style_reply(&mut self, receiver: u64, value: Reply) -> Option<Output> {
         let (brand, handle) = match value {
             Reply::Value(value) => return self.output(value),

@@ -1,6 +1,7 @@
 """Async wrappers. Closing must be possible even when every caller is waiting on JS."""
 
 import asyncio
+import json
 import threading
 from asyncio import run
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -25,6 +26,9 @@ from .logging import (
 )
 from .network import (
     CipherSuites,
+    Cookie,
+    Cookies,
+    FetchOptions,
     Hook,
     Request,
     RequestOptions,
@@ -41,7 +45,11 @@ __all__ = [
     "Browser",
     "Profile",
     "Page",
+    "Mouse",
     "run",
+    "Cookie",
+    "Cookies",
+    "FetchOptions",
     "Request",
     "Response",
     "Transport",
@@ -119,6 +127,10 @@ class _Closable[T: sync_api.Browser | sync_api.Profile | sync_api.Page]:
         self._native = native
         self._lock = threading.Lock()
         self._closing: Future[None] | None = None
+
+    @property
+    def closed(self) -> bool:
+        return self._native.closed
 
     def close(self) -> Coroutine[Any, Any, None]:
         _pyv8c.guard()
@@ -219,6 +231,8 @@ class Browser(_Closable[sync_api.Browser]):
         loader: Hook | None = None,
         interceptor: Hook | None = None,
         trace: bool | TraceConfig | None = None,
+        user_data_dir: str | PathLike[str] | None = None,
+        persist_session_cookies: bool = False,
     ) -> Profile:
         profile = await _create(
             self._native.new_profile,
@@ -227,6 +241,8 @@ class Browser(_Closable[sync_api.Browser]):
             loader=loader,
             interceptor=interceptor,
             trace=trace,
+            user_data_dir=user_data_dir,
+            persist_session_cookies=persist_session_cookies,
         )
         return Profile(self, profile)
 
@@ -254,14 +270,75 @@ class Profile(_Closable[sync_api.Profile]):
     def web_api_overrides(self) -> WebAPIOverrides:
         return self._native.web_api_overrides
 
+    @property
+    def cookies(self) -> Cookies:
+        return self._native.cookies
+
+    async def flush(self) -> None:
+        _pyv8c.guard()
+        await asyncio.to_thread(self._native.flush)
+
     async def new_page(self, *, trace: bool | TraceConfig | None = None) -> Page:
         return Page(self, await _create(self._native.new_page, trace=trace))
+
+
+class Mouse:
+    def __init__(self, mouse: sync_api.Mouse):
+        self._native = mouse
+
+    async def move(self, x: float, y: float, *, steps: int = 1, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._move(x, y, steps=steps, timeout=timeout)._owned_wait()
+
+    async def down(
+        self,
+        *,
+        button: sync_api.MouseButton = "left",
+        click_count: int = 1,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._down(
+            button=button, click_count=click_count, timeout=timeout
+        )._owned_wait()
+
+    async def up(
+        self,
+        *,
+        button: sync_api.MouseButton = "left",
+        click_count: int = 1,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._up(
+            button=button, click_count=click_count, timeout=timeout
+        )._owned_wait()
+
+    async def click(
+        self,
+        x: float,
+        y: float,
+        *,
+        button: sync_api.MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._click(
+            x, y, button=button, click_count=click_count, delay=delay, timeout=timeout
+        )._owned_wait()
 
 
 class Page(_Closable[sync_api.Page]):
     def __init__(self, profile: Profile, page: sync_api.Page):
         super().__init__(page)
         self.profile = profile
+        self._mouse = Mouse(page.mouse)
+
+    @property
+    def mouse(self) -> Mouse:
+        return self._mouse
 
     async def evaluate(
         self, source: str, timeout: float | None = 30, *, filename: str | None = None
@@ -269,17 +346,87 @@ class Page(_Closable[sync_api.Page]):
         _pyv8c.guard()
         return await self._native.submit(source, timeout, filename=filename)._owned_wait()
 
+    async def evaluate_json(
+        self, source: str, timeout: float | None = 30, *, filename: str | None = None
+    ) -> Any:
+        _pyv8c.guard()
+        text = await self._native._submit_json(source, timeout, filename=filename)._owned_wait()
+        return json.loads(text)
+
+    async def set_content(
+        self,
+        html: str,
+        *,
+        url: str = "about:blank",
+        timeout: float = 30,
+        wait_until: sync_api.LoadState = "load",
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._set_content(html, url, timeout, wait_until)._owned_wait()
+
+    async def wait_for(self, expression: str, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._wait_for(expression, timeout)._owned_wait()
+
+    async def wait_for_selector(self, selector: str, *, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._wait_for_selector(selector, timeout)._owned_wait()
+
+    async def hover(self, selector: str, *, force: bool = False, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._hover(selector, force=force, timeout=timeout)._owned_wait()
+
+    async def click(
+        self,
+        selector: str,
+        *,
+        button: sync_api.MouseButton = "left",
+        click_count: int = 1,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._click(
+            selector,
+            button=button,
+            click_count=click_count,
+            delay=delay,
+            force=force,
+            timeout=timeout,
+        )._owned_wait()
+
     async def set_trace(self, enabled: bool) -> None:
         _pyv8c.guard()
         await asyncio.to_thread(self._native.set_trace, enabled)
 
-    async def goto(self, url: str, timeout: float = 30) -> str:
+    @property
+    def url(self) -> str:
+        return self._native.url
+
+    @property
+    def origin(self) -> str:
+        return self._native.origin
+
+    async def goto(
+        self, url: str, timeout: float = 30, *, wait_until: sync_api.LoadState = "load"
+    ) -> str:
         _pyv8c.guard()
-        return await self._native._navigate(url, timeout)._owned_wait()
+        return await self._native._navigate(url, timeout, wait_until)._owned_wait()
+
+    async def wait_for_load_state(
+        self, state: sync_api.LoadState = "load", timeout: float = 30
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._wait_for_load_state(state, timeout)._owned_wait()
 
     async def request(self, url: str, **kwargs: Unpack[RequestOptions]) -> Response:
         _pyv8c.guard()
         return await self._native.submit_request(url, **kwargs)._owned_wait()
+
+    async def fetch(self, url: str, **kwargs: Unpack[FetchOptions]) -> Response:
+        _pyv8c.guard()
+        return await self._native._fetch(url, **kwargs)._owned_wait()
 
     async def replace_document(self) -> int:
         _pyv8c.guard()

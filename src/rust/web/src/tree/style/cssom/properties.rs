@@ -34,6 +34,7 @@ pub(in crate::tree::style) static INITIAL: LazyLock<Properties> = LazyLock::new(
             "currentcolor",
         ),
         ("overflow-x overflow-y visibility", "visible"),
+        ("pointer-events", "auto"),
         ("opacity flex-shrink", "1"),
         ("flex-grow order", "0"),
         ("flex-direction grid-auto-flow", "row"),
@@ -295,6 +296,24 @@ pub(super) fn normalize(name: &str, value: &str) -> Option<String> {
         return None;
     }
     if name == "position" && !matches!(s, "static" | "relative" | "absolute" | "fixed" | "sticky") {
+        return None;
+    }
+    if name == "pointer-events"
+        && !matches!(
+            s,
+            "auto"
+                | "none"
+                | "visiblepainted"
+                | "visiblefill"
+                | "visiblestroke"
+                | "visible"
+                | "painted"
+                | "fill"
+                | "stroke"
+                | "all"
+                | "bounding-box"
+        )
+    {
         return None;
     }
     if matches!(name, "opacity" | "flex-grow" | "flex-shrink") {

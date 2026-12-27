@@ -2,15 +2,19 @@
 
 import argparse
 import concurrent.futures as futures
-import ctypes
 import json
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-from ctypes import wintypes
 from pathlib import Path
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+else:
+    import resource
 
 from pyv8c import Browser, LogConfig, TraceConfig
 
@@ -18,39 +22,52 @@ ITERATIONS = 1024
 ROUNDS = 12
 
 
-class _ProcessMemoryCounters(ctypes.Structure):
-    _fields_ = [
-        ("cb", ctypes.c_uint32),
-        ("page_faults", ctypes.c_uint32),
-        *[
-            (name, ctypes.c_size_t)
-            for name in (
-                "peak_working_set",
-                "working_set",
-                "peak_paged_pool",
-                "paged_pool",
-                "peak_nonpaged_pool",
-                "nonpaged_pool",
-                "pagefile_usage",
-                "peak_pagefile_usage",
-                "private_usage",
-            )
-        ],
-    ]
+if sys.platform == "win32":
 
+    class _ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_uint32),
+            ("page_faults", ctypes.c_uint32),
+            *[
+                (name, ctypes.c_size_t)
+                for name in (
+                    "peak_working_set",
+                    "working_set",
+                    "peak_paged_pool",
+                    "paged_pool",
+                    "peak_nonpaged_pool",
+                    "nonpaged_pool",
+                    "pagefile_usage",
+                    "peak_pagefile_usage",
+                    "private_usage",
+                )
+            ],
+        ]
 
-def _memory_usage():
-    counters = _ProcessMemoryCounters()
-    counters.cb = ctypes.sizeof(counters)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    get_info = psapi.GetProcessMemoryInfo
-    get_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessMemoryCounters), wintypes.DWORD]
-    get_info.restype = wintypes.BOOL
-    if not get_info(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return counters.private_usage, counters.peak_pagefile_usage
+    def _memory_usage():
+        counters = _ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        get_info = psapi.GetProcessMemoryInfo
+        get_info.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ProcessMemoryCounters),
+            wintypes.DWORD,
+        ]
+        get_info.restype = wintypes.BOOL
+        if not get_info(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return counters.private_usage, counters.peak_pagefile_usage
+else:
+
+    def _memory_usage():
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports ru_maxrss in bytes; Linux reports KiB.
+        if sys.platform != "darwin":
+            rss *= 1024
+        return rss, rss
 
 
 def run(pages, mode, directory):

@@ -40,13 +40,29 @@ impl StyleSelector {
         syntax::stylesheet(source).map(Self)
     }
 
-    // Only the matching arms of a selector list contribute specificity.
-    pub(super) fn specificity(&self, tree: &Tree, id: NodeId, cache: &mut Matcher) -> Option<u32> {
+    pub(super) fn specificity_scoped(
+        &self,
+        tree: &Tree,
+        id: NodeId,
+        cache: &mut Matcher,
+        current_host: Option<NodeId>,
+        featureless: bool,
+        slotted_only: bool,
+    ) -> Option<u32> {
         let element = ElementRef { tree, id };
         let mut context = cache.context();
+        context.current_host = current_host.map(|h| ElementRef { tree, id: h }.opaque());
+        context.featureless = featureless;
         self.0
             .slice()
             .iter()
+            .filter(|s| {
+                if slotted_only {
+                    s.is_slotted()
+                } else {
+                    !s.is_slotted()
+                }
+            })
             .filter(|s| matches_selector(s, 0, None, &element, &mut context))
             .map(|s| s.specificity())
             .max()
@@ -224,10 +240,17 @@ impl Element for ElementRef<'_> {
         false
     }
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        self.tree[self.id]
+            .parent
+            .is_some_and(|p| self.tree.is_shadow_root(p))
     }
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        let root = self.tree.root(self.id);
+        let host = self.tree.shadow_host(root)?;
+        self.element(host)
+    }
+    fn assigned_slot(&self) -> Option<Self> {
+        self.element(self.tree.assigned_slot_internal(self.id)?)
     }
     fn imported_part(&self, _: &Name) -> Option<Name> {
         None

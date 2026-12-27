@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub enum Kind {
     Script(Operation<String>),
+    Ready(Operation<()>),
     #[cfg(feature = "navigation")]
     Request(Operation<pyv8c_core::Response>),
 }
@@ -20,6 +21,7 @@ impl Pending {
         guard()?;
         py.detach(|| match &self.0 {
             Kind::Script(op) => op.cancel(),
+            Kind::Ready(op) => op.cancel(),
             #[cfg(feature = "navigation")]
             Kind::Request(op) => op.cancel(),
         });
@@ -39,6 +41,11 @@ impl Pending {
                 .detach(|| op.result_ref(duration))
                 .map_err(operation_error)?
                 .into_py_any(py),
+            Kind::Ready(op) => {
+                py.detach(|| op.result_ref(duration))
+                    .map_err(operation_error)?;
+                ().into_py_any(py)
+            }
             #[cfg(feature = "navigation")]
             Kind::Request(op) => {
                 let out = py
@@ -70,6 +77,7 @@ impl Pending {
         };
         match &self.0 {
             Kind::Script(op) => op.subscribe(wake),
+            Kind::Ready(op) => op.subscribe(wake),
             #[cfg(feature = "navigation")]
             Kind::Request(op) => op.subscribe(wake),
         }

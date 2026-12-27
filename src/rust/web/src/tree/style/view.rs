@@ -31,9 +31,13 @@ pub fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Par
         )
         | ("Element", "getBoundingClientRect" | "getClientRects", Method)
         | ("CSSStyleDeclaration", "cssText" | "cssFloat" | "parentRule", Get)
-        | ("Document", "styleSheets", Get)
+        | ("Document" | "ShadowRoot", "styleSheets", Get)
         | ("HTMLStyleElement" | "HTMLLinkElement", "sheet" | "disabled", Get)
-        | ("StyleSheet", "type" | "ownerNode" | "href" | "disabled" | "parentStyleSheet", Get)
+        | (
+            "StyleSheet",
+            "type" | "ownerNode" | "href" | "title" | "disabled" | "parentStyleSheet",
+            Get,
+        )
         | ("CSSStyleSheet", "cssRules" | "rules" | "ownerRule", Get)
         | ("CSSRule", "cssText" | "type" | "parentRule" | "parentStyleSheet", Get)
         | ("CSSStyleRule", "selectorText", Get)
@@ -48,6 +52,12 @@ pub fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Par
             Method,
         )
         | ("CSSStyleSheet", "deleteRule", Method) => &[Index],
+        ("CSSStyleSheet", "removeRule", Method) => &[OptionalIndex],
+        ("CSSStyleSheet", "addRule", Method) => &[
+            OptionalString("undefined"),
+            OptionalString("undefined"),
+            OptionalIndex,
+        ],
         ("HTMLElement" | "SVGElement" | "CSSStyleRule", "style", Set)
         | ("CSSStyleRule", "selectorText", Set)
         | ("CSSStyleDeclaration", "cssText", Set)
@@ -313,7 +323,11 @@ impl View {
             }
             Self::Declaration(node, s, r) => {
                 r.set(d);
-                if s.contains(r) {
+                if s.is_constructed() {
+                    if let Some(doc) = s.owner_doc() {
+                        tree.clear_layout(doc);
+                    }
+                } else if s.contains(r) {
                     tree.invalidate_style(*node);
                 }
             }
@@ -435,15 +449,24 @@ impl View {
             },
             Self::Sheet(n, s) => match key {
                 "ownerNode" if tree.owns_sheet(*n, s) => V::Node(*n),
+                "title" if tree.owns_sheet(*n, s) => tree[*n]
+                    .attr("title")
+                    .map_or(V::Null, |t| V::Text(t.into())),
                 "href" => s.href().map_or(V::Null, V::Text),
-                "ownerNode" | "parentStyleSheet" | "ownerRule" => V::Null,
+                "ownerNode" | "title" | "parentStyleSheet" | "ownerRule" => V::Null,
                 "type" => V::Text("text/css".into()),
                 "disabled" if set => {
                     let Argument::Bool(v) = args.first()? else {
                         return None;
                     };
                     s.disable(*v);
-                    tree.invalidate_style(*n);
+                    if s.is_constructed() {
+                        if let Some(doc) = s.owner_doc() {
+                            tree.clear_layout(doc);
+                        }
+                    } else {
+                        tree.invalidate_style(*n);
+                    }
                     V::Undefined
                 }
                 "disabled" => V::Bool(s.disabled()),
@@ -454,7 +477,47 @@ impl View {
                 "cssRules" | "rules" => return Some(Reply::View(Self::Rules(*n, s.clone()))),
                 "insertRule" | "deleteRule" => {
                     let result = s.edit(index(args.last()?)?, text(0));
-                    tree.invalidate_style(*n);
+                    if s.is_constructed() {
+                        if let Some(doc) = s.owner_doc() {
+                            tree.clear_layout(doc);
+                        }
+                    } else {
+                        tree.invalidate_style(*n);
+                    }
+                    result
+                }
+                "addRule" => {
+                    let selector = text(0).unwrap_or("undefined");
+                    let style = text(1).unwrap_or("undefined");
+                    let idx = match args.get(2) {
+                        Some(Argument::Index(i)) => *i as usize,
+                        _ => s.len(),
+                    };
+                    let result = s.edit(idx, Some(&format!("{selector} {{ {style} }}")));
+                    match result {
+                        V::Throw(_) => result,
+                        _ => {
+                            if s.is_constructed() {
+                                if let Some(doc) = s.owner_doc() {
+                                    tree.clear_layout(doc);
+                                }
+                            } else {
+                                tree.invalidate_style(*n);
+                            }
+                            V::Number(-1.0)
+                        }
+                    }
+                }
+                "removeRule" => {
+                    let idx = index(args.first().unwrap_or(&Argument::Missing))?;
+                    let result = s.edit(idx, None);
+                    if s.is_constructed() {
+                        if let Some(doc) = s.owner_doc() {
+                            tree.clear_layout(doc);
+                        }
+                    } else {
+                        tree.invalidate_style(*n);
+                    }
                     result
                 }
                 _ => return None,
@@ -469,7 +532,13 @@ impl View {
                 "parentStyleSheet" => V::Null,
                 "selectorText" if set => {
                     if r.set_selector(text(0)?) {
-                        tree.invalidate_style(*n);
+                        if s.is_constructed() {
+                            if let Some(doc) = s.owner_doc() {
+                                tree.clear_layout(doc);
+                            }
+                        } else {
+                            tree.invalidate_style(*n);
+                        }
                     }
                     V::Undefined
                 }

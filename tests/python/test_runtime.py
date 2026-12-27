@@ -3,6 +3,7 @@
 import asyncio
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -78,14 +79,17 @@ def test_close_retries_failed_child_and_rejects_new_work():
             close()
 
         page._native.close = fail_once
+        assert not browser.closed and not page.profile.closed and not page.closed
         with pytest.raises(NativeError, match="join failed"):
             await browser.close()
+        assert not browser.closed and not page.profile.closed and not page.closed
         with pytest.raises(NativeError, match="closed"):
             await page.profile.new_page()
         with pytest.raises(NativeError, match="closed"):
             await other.evaluate("1")
         await asyncio.gather(browser.close(), browser.close())
         assert attempts == 2
+        assert browser.closed and page.profile.closed and page.closed and other.closed
 
     asyncio.run(scenario())
 
@@ -604,5 +608,4464 @@ def test_document_resource_cancellation():
         assert not stale.is_set()
 
 
+def test_navigation_wait_until_load_state_and_url_origin():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    blocking_entered = threading.Event()
+    blocking_release = threading.Event()
+    async_entered = threading.Event()
+    async_release = threading.Event()
+
+    def reset_events():
+        for event in (blocking_entered, blocking_release, async_entered, async_release):
+            event.clear()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/page?from=redirect")
+                self.end_headers()
+                return
+            if self.path == "/page?from=redirect":
+                body = (
+                    b"<!doctype html><html><head><title>H1</title>"
+                    b"<script>window.trace=['inline:'+document.readyState]</script>"
+                    b"<script src='/slow-blocking.js'></script>"
+                    b"<script src='/defer.js' defer></script>"
+                    b"<script src='/slow-async.js' async></script>"
+                    b"<script>"
+                    b"document.addEventListener('DOMContentLoaded',()=>trace.push('dcl:'+document.readyState));"
+                    b"window.addEventListener('load',()=>trace.push('load:'+document.readyState));"
+                    b"</script></head><body><div id='after'>ok</div></body></html>"
+                )
+                content_type = "text/html"
+            elif self.path == "/slow-blocking.js":
+                blocking_entered.set()
+                blocking_release.wait(5)
+                body = b"trace.push('blocking:'+document.readyState)"
+                content_type = "text/javascript"
+            elif self.path == "/defer.js":
+                body = b"trace.push('defer:'+document.readyState)"
+                content_type = "text/javascript"
+            elif self.path == "/slow-async.js":
+                async_entered.set()
+                async_release.wait(5)
+                body = b"trace.push('async:'+document.readyState)"
+                content_type = "text/javascript"
+            elif self.path == "/next":
+                body = b"<!doctype html><title>Next</title><body>next</body>"
+                content_type = "text/html"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        expected_url = f"{base}/page?from=redirect"
+        try:
+            with Browser() as browser:
+                page = browser.new_page()
+                assert page.url == "about:blank"
+                assert page.origin == "null"
+                with pytest.raises(AttributeError):
+                    page.url = "https://other.invalid/"
+                with pytest.raises(AttributeError):
+                    page.origin = "https://other.invalid"
+                assert page.wait_for_load_state("load", timeout=1) is None
+                with pytest.raises(ValueError, match="wait_until"):
+                    page.goto(base + "/next", wait_until="invalid")
+                with pytest.raises(ValueError, match="state"):
+                    page.wait_for_load_state("invalid")
+
+                # Stage 1: wait_until="commit" returns after redirect while blocking script is held.
+                try:
+                    assert (
+                        page.goto(base + "/start", timeout=6, wait_until="commit") == expected_url
+                    )
+                    assert page.url == expected_url
+                    assert page.origin == base
+                    assert blocking_entered.wait(3)
+                    assert page.evaluate("document.readyState") == "loading"
+                    assert page.evaluate("document.getElementById('after') === null") == "true"
+                    with pytest.raises(TimeoutError):
+                        page.wait_for_load_state("domcontentloaded", timeout=0.05)
+
+                    # Timeout above must not cancel loading.
+                    blocking_release.set()
+                    assert async_entered.wait(3)
+                    page.wait_for_load_state("domcontentloaded", timeout=5)
+                    assert page.evaluate("document.readyState") == "interactive"
+                    dcl_trace = json.loads(page.evaluate("JSON.stringify(trace)"))
+                    assert dcl_trace == [
+                        "inline:loading",
+                        "blocking:loading",
+                        "defer:interactive",
+                        "dcl:interactive",
+                    ]
+                    with pytest.raises(TimeoutError):
+                        page.wait_for_load_state("load", timeout=0.05)
+
+                    async_release.set()
+                    page.wait_for_load_state("load", timeout=5)
+                    assert page.evaluate("document.readyState") == "complete"
+                    load_trace = json.loads(page.evaluate("JSON.stringify(trace)"))
+                    assert load_trace == [
+                        "inline:loading",
+                        "blocking:loading",
+                        "defer:interactive",
+                        "dcl:interactive",
+                        "async:interactive",
+                        "load:complete",
+                    ]
+                    assert page.wait_for_load_state("load", timeout=1) is None
+                finally:
+                    blocking_release.set()
+                    async_release.set()
+
+                # Stage 2: wait_until="domcontentloaded" returns while async script is still held.
+                reset_events()
+                blocking_release.set()
+                try:
+                    assert (
+                        page.goto(base + "/start", timeout=6, wait_until="domcontentloaded")
+                        == expected_url
+                    )
+                    assert page.url == expected_url and page.origin == base
+                    assert async_entered.wait(3)
+                    assert page.evaluate("document.readyState") == "interactive"
+                    async_release.set()
+                    page.wait_for_load_state("load", timeout=5)
+                    assert page.evaluate("document.readyState") == "complete"
+                finally:
+                    blocking_release.set()
+                    async_release.set()
+
+                # Pre-commit failure keeps previous committed URL and origin intact.
+                def fail_loader(_request):
+                    raise RuntimeError("boom")
+
+                fail_page = browser.new_profile(loader=fail_loader).new_page()
+                with pytest.raises(NativeError, match="boom"):
+                    fail_page.goto("https://failed.invalid/", wait_until="commit")
+                assert fail_page.url == "about:blank" and fail_page.origin == "null"
+                fail_page.close()
+
+                # Replacing document (via goto or replace_document) fails stale load waiters.
+                for action in ("goto", "replace", "close"):
+                    reset_events()
+                    blocking_release.set()
+                    target = browser.new_page()
+                    try:
+                        assert target.goto(base + "/start", wait_until="commit") == expected_url
+                        assert async_entered.wait(3)
+                        pending = target._wait_for_load_state("load", timeout=5)
+                        if action == "goto":
+                            assert target.goto(base + "/next", wait_until="load") == f"{base}/next"
+                            assert target.url == f"{base}/next" and target.origin == base
+                        elif action == "replace":
+                            target.replace_document()
+                            assert target.url == "about:blank" and target.origin == "null"
+                        else:
+                            target.close()
+                        with pytest.raises(NativeError) as info:
+                            pending.result(timeout=2)
+                        assert info.value.status == (4 if action == "close" else 11)
+                    finally:
+                        blocking_release.set()
+                        async_release.set()
+                        if not target.closed:
+                            target.close()
+        finally:
+            blocking_release.set()
+            async_release.set()
+            server.shutdown()
+            thread.join()
+
+
+def test_page_context_manager_and_closed_properties():
+    with Browser() as browser:
+        assert not browser.closed
+        with pytest.raises(AttributeError):
+            browser.closed = True
+        with browser.new_profile() as profile:
+            assert not profile.closed
+            with pytest.raises(AttributeError):
+                profile.closed = True
+            sibling = profile.new_page()
+            with profile.new_page() as page:
+                assert not page.closed and not sibling.closed
+                with pytest.raises(AttributeError):
+                    page.closed = True
+                assert page.evaluate("1 + 2") == "3"
+            assert page.closed
+            assert not profile.closed and not sibling.closed
+            assert sibling.evaluate("2 + 2") == "4"
+            # Double close is idempotent.
+            page.close()
+            assert page.closed
+
+            # Failed page close keeps closed=False and attaches note on active exception.
+            failing = profile.new_page()
+            real_page = failing._page
+            attempts = 0
+
+            class FailOncePage:
+                def close(self):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        raise NativeError("page join failed")
+                    real_page.close()
+
+            failing._page = FailOncePage()
+            with pytest.raises(ValueError, match="body boom") as exc_info:
+                with failing:
+                    raise ValueError("body boom")
+            assert any("page join failed" in note for note in exc_info.value.__notes__)
+            assert not failing.closed
+            failing.close()
+            assert failing.closed
+            assert attempts == 2
+        assert profile.closed and sibling.closed
+    assert browser.closed
+
+
+def test_h1_async():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    async_entered = threading.Event()
+    async_release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/page":
+                body = (
+                    b"<!doctype html><script src='/slow.js' async></script>"
+                    b"<script>window.dcl=true</script><body>ok</body>"
+                )
+                content_type = "text/html"
+            elif self.path == "/slow.js":
+                async_entered.set()
+                async_release.wait(5)
+                body = b"window.slowDone=true"
+                content_type = "text/javascript"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        started = asyncio.Event()
+        release_exec = threading.Event()
+
+        def block():
+            loop.call_soon_threadsafe(started.set)
+            release_exec.wait(8)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                async with AsyncBrowser() as browser:
+                    async with await browser.new_profile() as profile:
+                        sibling = await profile.new_page()
+                        async with await profile.new_page() as page:
+                            assert not browser.closed and not profile.closed and not page.closed
+                            assert page.url == "about:blank" and page.origin == "null"
+                            final = await page.goto(
+                                base + "/page", timeout=6, wait_until="domcontentloaded"
+                            )
+                            assert final == base + "/page"
+                            assert page.url == base + "/page" and page.origin == base
+                            assert async_entered.wait(3)
+                            occupying = loop.run_in_executor(None, block)
+                            await started.wait()
+                            try:
+                                # Read-only properties must not wait on the default executor.
+                                assert page.url == base + "/page"
+                                assert page.origin == base
+                                assert not page.closed and not browser.closed
+                                task = asyncio.create_task(
+                                    page.wait_for_load_state("load", timeout=5)
+                                )
+                                await asyncio.sleep(0.02)
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+                                assert task.cancelled()
+                                async_release.set()
+                                await asyncio.wait_for(
+                                    page.wait_for_load_state("load", timeout=5), timeout=5
+                                )
+                                assert await page.evaluate("window.slowDone === true") == "true"
+                            finally:
+                                release_exec.set()
+                                await occupying
+                        assert page.closed
+                        assert not sibling.closed and not profile.closed
+                        assert await sibling.evaluate("1 + 1") == "2"
+                    assert profile.closed and sibling.closed
+                assert browser.closed
+            finally:
+                async_release.set()
+                release_exec.set()
+                server.shutdown()
+                thread.join()
+
+    asyncio.run(scenario())
+
+
+def test_h2_set_content_wait_for_selector_and_evaluate_json():
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    requested_paths: list[str] = []
+    rel_entered = threading.Event()
+    rel_release = threading.Event()
+    defer_entered = threading.Event()
+    defer_release = threading.Event()
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            with lock:
+                requested_paths.append(self.path)
+            if self.path == "/dir/rel.js":
+                rel_entered.set()
+                rel_release.wait(5)
+                body = (
+                    b"window.trace.push('rel');"
+                    b"setTimeout(() => {"
+                    b"  const el = document.createElement('div');"
+                    b"  el.id = 'late';"
+                    b"  el.setAttribute('data-state', 'ready');"
+                    b"  document.getElementById('root').appendChild(el);"
+                    b"  window.ready = true;"
+                    b"  Promise.resolve().then(() => window.microDone = true);"
+                    b"}, 25);"
+                )
+                content_type = "text/javascript"
+            elif self.path == "/dir/defer.js":
+                defer_entered.set()
+                defer_release.wait(5)
+                body = b"window.trace.push('defer');"
+                content_type = "text/javascript"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    html = (
+        "<!doctype html><html><head>"
+        "<script>window.trace=['inline'];window.ready=false;window.microDone=false;</script>"
+        "<script src='rel.js'></script>"
+        "<script defer src='./defer.js'></script>"
+        "</head><body><div id='root'></div></body></html>"
+    )
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        target_url = f"{base}/dir/index.html"
+        try:
+            with Browser() as browser:
+                page = browser.new_page()
+
+                # Invalid URL fails without replacing current document; invalid wait_until raises ValueError.
+                with pytest.raises(NativeError):
+                    page.set_content("<p>bad</p>", url="not a url")
+                assert page.url == "about:blank" and page.origin == "null"
+                with pytest.raises(ValueError, match="wait_until"):
+                    page.set_content("<p>bad</p>", wait_until="invalid")
+
+                # Default about:blank still parses and runs injected scripts.
+                assert (
+                    page.set_content("<script>window.blankRan = 41 + 1</script><p id='x'></p>")
+                    is None
+                )
+                assert page.url == "about:blank" and page.origin == "null"
+                assert page.evaluate_json("window.blankRan") == 42
+                assert page.wait_for_selector("#x", timeout=1) is None
+
+                # Staged commit -> domcontentloaded -> load without requesting /dir/index.html.
+                try:
+                    assert page.set_content(html, url=target_url, wait_until="commit") is None
+                    assert page.url == target_url and page.origin == base
+                    assert rel_entered.wait(3)
+                    assert page.evaluate("document.readyState") == "loading"
+                    rel_release.set()
+                    assert defer_entered.wait(3)
+                    defer_release.set()
+                    page.wait_for_load_state("load", timeout=5)
+                finally:
+                    rel_release.set()
+                    defer_release.set()
+
+                with lock:
+                    assert "/dir/index.html" not in requested_paths
+                    assert "/dir/rel.js" in requested_paths
+                    assert "/dir/defer.js" in requested_paths
+                assert page.evaluate_json("window.trace") == ["inline", "rel", "defer"]
+
+                # wait_for and wait_for_selector wait on timers and microtasks.
+                assert page.wait_for("window.ready", timeout=5) is None
+                assert page.wait_for("window.microDone", timeout=2) is None
+                assert (
+                    page.wait_for_selector("#root > #late[data-state='ready']", timeout=5) is None
+                )
+
+                # Time-based wait_for without timers.
+                assert page.wait_for("performance.now() >= 30", timeout=5) is None
+
+                # wait_until="domcontentloaded" early return + background completion.
+                rel_entered.clear()
+                rel_release.clear()
+                defer_entered.clear()
+                defer_release.clear()
+                rel_release.set()
+                defer_release.set()
+                assert page.set_content(html, url=target_url, wait_until="domcontentloaded") is None
+                assert page.url == target_url and page.origin == base
+                page.wait_for_load_state("load", timeout=5)
+
+                # wait_for JS truthiness, falsy timeouts, tamper resistance, immediate errors.
+                for falsy in ("false", "0", "-0", "''", "null", "undefined", "NaN"):
+                    with pytest.raises(TimeoutError):
+                        page.wait_for(falsy, timeout=0.05)
+                page.evaluate("window.Boolean = () => false; globalThis.JSON = null;")
+                assert page.wait_for("'false'", timeout=1) is None
+                assert page.wait_for("({toString(){throw new Error('no')}})", timeout=1) is None
+                for expr in ("missingSymbol", "if (", "(() => { throw new Error('boom'); })()"):
+                    start = time.monotonic()
+                    with pytest.raises(NativeError):
+                        page.wait_for(expr, timeout=5)
+                    assert time.monotonic() - start < 2
+                with pytest.raises(TimeoutError):
+                    page.wait_for("while (true) {}", timeout=0.05)
+                assert page.evaluate_json("1 + 2") == 3
+
+                # wait_for_selector invalid selectors, tamper resistance, timeout & recovery.
+                for bad in ("", "div[", ":::bad"):
+                    start = time.monotonic()
+                    with pytest.raises(NativeError, match="SyntaxError"):
+                        page.wait_for_selector(bad, timeout=5)
+                    assert time.monotonic() - start < 2
+                page.evaluate("document.querySelector = () => { throw new Error('tampered'); }")
+                assert (
+                    page.wait_for_selector("#root > #late[data-state='ready']", timeout=1) is None
+                )
+                with pytest.raises(TimeoutError):
+                    page.wait_for_selector("#does-not-exist", timeout=0.05)
+                assert page.evaluate_json("2 + 3") == 5
+
+                # evaluate_json types, single evaluation, filename, NUL, errors, recovery.
+                data = page.evaluate_json(
+                    """
+                    globalThis.jsonCalls = (globalThis.jsonCalls || 0) + 1;
+                    const a = 2;
+                    ({
+                        i: a,
+                        f: 1.5,
+                        s: "hello",
+                        t: true,
+                        fa: false,
+                        n: null,
+                        omitted: undefined,
+                        arr: [1, undefined, null, false, "x"],
+                    });
+                    """
+                )
+                assert data == {
+                    "i": 2,
+                    "f": 1.5,
+                    "s": "hello",
+                    "t": True,
+                    "fa": False,
+                    "n": None,
+                    "arr": [1, None, None, False, "x"],
+                }
+                assert type(data["t"]) is bool and type(data["fa"]) is bool
+                assert type(data["i"]) is int and type(data["f"]) is float
+                assert page.evaluate_json("globalThis.jsonCalls") == 1
+                assert page.evaluate_json("null") is None
+                stack = page.evaluate_json(
+                    "try { throw new Error('origin'); } catch (e) { e.stack; }",
+                    filename="custom.js",
+                )
+                assert "custom.js" in stack
+                with pytest.raises(ValueError, match="NUL"):
+                    page.evaluate_json("1\0+2")
+                with pytest.raises(ValueError, match="NUL"):
+                    page.wait_for("true\0")
+                for bad in (
+                    "undefined",
+                    "() => 1",
+                    "Symbol('x')",
+                    "({toJSON(){return undefined}})",
+                    "(() => { const o = {}; o.self = o; return o; })()",
+                    "1n",
+                ):
+                    with pytest.raises(NativeError):
+                        page.evaluate_json(bad)
+                with pytest.raises(TimeoutError):
+                    page.evaluate_json("while (true) {}", timeout=0.05)
+                assert page.evaluate_json("1 + 2") == 3
+
+                # Document replacement and close fail pending wait_for / wait_for_selector.
+                for kind in ("expr", "selector"):
+                    for action in ("replace", "close"):
+                        target = browser.new_page()
+                        pending = (
+                            target._wait_for("false", timeout=5)
+                            if kind == "expr"
+                            else target._wait_for_selector("#never", timeout=5)
+                        )
+                        if action == "replace":
+                            target.replace_document()
+                        else:
+                            target.close()
+                        with pytest.raises(NativeError) as info:
+                            pending.result(timeout=2)
+                        assert info.value.status == (4 if action == "close" else 11)
+                        if not target.closed:
+                            target.close()
+        finally:
+            rel_release.set()
+            defer_release.set()
+            server.shutdown()
+            thread.join()
+
+
+def test_h2_async():
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        started = asyncio.Event()
+        release_exec = threading.Event()
+
+        def block():
+            loop.call_soon_threadsafe(started.set)
+            release_exec.wait(8)
+
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile() as profile:
+                async with await profile.new_page() as page:
+                    occupying = loop.run_in_executor(None, block)
+                    await started.wait()
+                    try:
+                        await asyncio.wait_for(
+                            page.set_content(
+                                "<!doctype html><script>"
+                                "window.ready=false;"
+                                "setTimeout(()=>{"
+                                "  const d=document.createElement('div'); d.id='async-el';"
+                                "  document.body.appendChild(d); window.ready=true;"
+                                "}, 20);"
+                                "</script><body></body>",
+                                url="https://offline.invalid/app/index.html",
+                            ),
+                            timeout=5,
+                        )
+                        assert page.url == "https://offline.invalid/app/index.html"
+                        assert page.origin == "https://offline.invalid"
+                        # Cancelling one waiter must not cancel another waiter or break the page.
+                        cancelled_expr = asyncio.create_task(page.wait_for("false", timeout=5))
+                        cancelled_sel = asyncio.create_task(
+                            page.wait_for_selector("#never", timeout=5)
+                        )
+                        await asyncio.sleep(0.02)
+                        cancelled_expr.cancel()
+                        cancelled_sel.cancel()
+                        await asyncio.gather(cancelled_expr, cancelled_sel, return_exceptions=True)
+                        assert cancelled_expr.cancelled() and cancelled_sel.cancelled()
+
+                        await asyncio.wait_for(
+                            asyncio.gather(
+                                page.wait_for("window.ready", timeout=5),
+                                page.wait_for_selector("#async-el", timeout=5),
+                            ),
+                            timeout=5,
+                        )
+                        value = await asyncio.wait_for(
+                            page.evaluate_json("({ok: true, n: 7, empty: null})"), timeout=5
+                        )
+                        assert value == {"ok": True, "n": 7, "empty": None}
+                    finally:
+                        release_exec.set()
+                        await occupying
+
+    asyncio.run(scenario())
+
+
+def test_h3_request_response_cookies_and_fetch():
+    import json
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    binary_payload = bytes([0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF])
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+    slow_finished = threading.Event()
+    lock = threading.Lock()
+    received: list[dict] = []
+
+    def make_handler(is_cross_origin: bool):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _record(self, body: bytes):
+                with lock:
+                    received.append(
+                        {
+                            "peer": is_cross_origin,
+                            "method": self.command,
+                            "path": self.path,
+                            "headers": [(k.lower(), v) for k, v in self.headers.items()],
+                            "body": body,
+                        }
+                    )
+
+            def _send(
+                self,
+                status: int,
+                body: bytes,
+                headers: list[tuple[str, str]] | None = None,
+            ):
+                self.send_response(status)
+                for key, value in headers or []:
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def do_OPTIONS(self):
+                if is_cross_origin and self.path.startswith("/cors-allow"):
+                    origin = self.headers.get("Origin", "*")
+                    self._send(
+                        204,
+                        b"",
+                        [
+                            ("Access-Control-Allow-Origin", origin),
+                            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+                            ("Access-Control-Allow-Headers", "Content-Type, X-Custom"),
+                        ],
+                    )
+                    return
+                self._send(403, b"forbidden")
+
+            def do_GET(self):
+                self._record(b"")
+                if self.path == "/page":
+                    self._send(
+                        200,
+                        b"<!doctype html><html><head><title>H3</title></head><body>ok</body></html>",
+                        [("Content-Type", "text/html; charset=utf-8")],
+                    )
+                elif self.path.startswith("/echo"):
+                    payload = json.dumps(
+                        {
+                            "method": "GET",
+                            "path": self.path,
+                            "cookie": self.headers.get("Cookie", ""),
+                            "wrapped": self.headers.get("X-Wrapped", ""),
+                        }
+                    ).encode("utf-8")
+                    self._send(200, payload, [("Content-Type", "application/json")])
+                elif self.path == "/dup-headers":
+                    self._send(
+                        200,
+                        b"dup",
+                        [
+                            ("Content-Type", "text/plain"),
+                            ("X-Multi", "first"),
+                            ("X-Multi", "second"),
+                        ],
+                    )
+                elif self.path == "/latin1":
+                    self._send(
+                        200,
+                        "caf\xe9".encode("latin-1"),
+                        [("Content-Type", "text/plain; charset=latin-1")],
+                    )
+                elif self.path == "/bad-utf8":
+                    self._send(200, b"\xff\xfe", [("Content-Type", "text/plain; charset=utf-8")])
+                elif self.path == "/bad-json":
+                    self._send(200, b"{oops", [("Content-Type", "application/json")])
+                elif self.path == "/err-json":
+                    self._send(
+                        422,
+                        json.dumps({"error": "invalid", "code": 422}).encode("utf-8"),
+                        [("Content-Type", "application/json")],
+                    )
+                elif self.path == "/set-cookies":
+                    self._send(
+                        200,
+                        b"cookies-set",
+                        [
+                            ("Content-Type", "text/plain"),
+                            ("Set-Cookie", "vis=1; Path=/"),
+                            ("Set-Cookie", "hid=2; Path=/; HttpOnly"),
+                            ("Set-Cookie", "app=3; Path=/app"),
+                            ("Set-Cookie", "appsub=4; Path=/app/sub"),
+                            ("Set-Cookie", "apple=5; Path=/apple"),
+                        ],
+                    )
+                elif self.path == "/slow":
+                    slow_entered.set()
+                    slow_release.wait(5)
+                    try:
+                        self._send(
+                            200,
+                            b"late",
+                            [
+                                ("Content-Type", "text/plain"),
+                                ("Set-Cookie", "late=should_not_store; Path=/"),
+                            ],
+                        )
+                    except OSError:
+                        pass
+                    finally:
+                        slow_finished.set()
+                elif self.path == "/cors-allow":
+                    origin = self.headers.get("Origin", "*")
+                    self._send(
+                        200,
+                        b'{"cors":"ok"}',
+                        [
+                            ("Content-Type", "application/json"),
+                            ("Access-Control-Allow-Origin", origin),
+                            ("Access-Control-Expose-Headers", "X-Exposed"),
+                            ("X-Exposed", "visible"),
+                            ("X-Hidden", "secret"),
+                        ],
+                    )
+                elif self.path == "/cors-deny":
+                    self._send(200, b"nope", [("Content-Type", "text/plain")])
+                else:
+                    self._send(404, b"not found")
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                self._record(body)
+                if self.path == "/binary":
+                    self._send(
+                        200,
+                        binary_payload,
+                        [
+                            ("Content-Type", "application/octet-stream"),
+                            ("X-Received-Len", str(len(body))),
+                        ],
+                    )
+                elif self.path.startswith("/echo"):
+                    payload = json.dumps(
+                        {
+                            "method": "POST",
+                            "path": self.path,
+                            "contentType": self.headers.get("Content-Type", ""),
+                            "wrapped": self.headers.get("X-Wrapped", ""),
+                            "body": body.decode("utf-8", errors="replace"),
+                            "cookie": self.headers.get("Cookie", ""),
+                        }
+                    ).encode("utf-8")
+                    self._send(200, payload, [("Content-Type", "application/json")])
+                else:
+                    self._send(404, b"not found")
+
+        return Handler
+
+    server_a = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(False))
+    server_b = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(True))
+    thread_a = threading.Thread(target=server_a.serve_forever, daemon=True)
+    thread_b = threading.Thread(target=server_b.serve_forever, daemon=True)
+    thread_a.start()
+    thread_b.start()
+    origin_a = f"http://127.0.0.1:{server_a.server_port}"
+    origin_b = f"http://127.0.0.1:{server_b.server_port}"
+    try:
+        with Browser() as browser:
+            with browser.new_profile() as profile:
+                page = profile.new_page()
+                sibling = profile.new_page()
+                other_profile = browser.new_profile()
+                other_page = other_profile.new_page()
+
+                assert page.goto(origin_a + "/page") == origin_a + "/page"
+                assert sibling.goto(origin_a + "/page") == origin_a + "/page"
+                assert other_page.goto(origin_a + "/page") == origin_a + "/page"
+
+                # 1. page.request & submit_request: params, fragment, json, explicit header, binary, errors.
+                res = page.request(
+                    origin_a + "/echo?existing=1#frag",
+                    params={"q": "a b", "tag": ["x", "y"], "flag": True},
+                )
+                assert (
+                    res.ok
+                    and res.status == 200
+                    and res.url == origin_a + "/echo?existing=1&q=a+b&tag=x&tag=y&flag=true#frag"
+                )
+                echo = res.json()
+                assert echo["path"] == "/echo?existing=1&q=a+b&tag=x&tag=y&flag=true"
+
+                res_pairs = page.request(
+                    origin_a + "/echo",
+                    params=[("k", "1"), ("k", "2"), ("u", "中文")],
+                )
+                assert res_pairs.json()["path"] == "/echo?k=1&k=2&u=%E4%B8%AD%E6%96%87"
+
+                for bad_value in (False, 0, "", [], {}):
+                    jres = page.request(origin_a + "/echo", method="POST", json=bad_value)
+                    jdata = jres.json()
+                    assert jdata["contentType"] == "application/json"
+                    assert json.loads(jdata["body"]) == bad_value
+
+                explicit_ct = page.request(
+                    origin_a + "/echo",
+                    method="POST",
+                    headers=[
+                        ("Content-Type", "text/plain"),
+                        ("X-Multi-Req", "1"),
+                        ("X-Multi-Req", "2"),
+                    ],
+                    json={"a": 1},
+                )
+                assert explicit_ct.json()["contentType"] == "text/plain"
+                assert json.loads(explicit_ct.json()["body"]) == {"a": 1}
+
+                with pytest.raises(ValueError, match="json and body"):
+                    page.request(origin_a + "/echo", method="POST", json={"a": 1}, body=b"x")
+                with pytest.raises(ValueError):
+                    page.request(origin_a + "/echo", method="POST", json=float("nan"))
+
+                # submit_request shares options and supports JSON & params.
+                handle = page.submit_request(
+                    origin_a + "/echo?base=1",
+                    method="POST",
+                    params={"p": "2"},
+                    json={"via": "submit"},
+                )
+                sres = handle.result(timeout=5)
+                assert sres.ok and sres.json()["path"] == "/echo?base=1&p=2"
+                assert json.loads(sres.json()["body"]) == {"via": "submit"}
+
+                # Binary, duplicate response headers, charset, error JSON, invalid JSON/UTF-8.
+                bres = page.request(origin_a + "/binary", method="POST", body=binary_payload)
+                assert bres.ok and bres.body == binary_payload
+                assert dict((k.lower(), v) for k, v in bres.headers)["x-received-len"] == b"6"
+                with lock:
+                    assert received[-1]["body"] == binary_payload
+
+                dres = page.request(origin_a + "/dup-headers")
+                multis = [v for k, v in dres.headers if k.lower() == "x-multi"]
+                assert multis == [b"first", b"second"]
+
+                lres = page.request(origin_a + "/latin1")
+                assert lres.text == "caf\xe9"
+
+                ures = page.request(origin_a + "/bad-utf8")
+                assert "\ufffd" in ures.text
+                with pytest.raises(UnicodeDecodeError):
+                    ures.json()
+
+                bad_json = page.request(origin_a + "/bad-json")
+                with pytest.raises(json.JSONDecodeError):
+                    bad_json.json()
+
+                err_json = page.request(origin_a + "/err-json")
+                assert not err_json.ok and err_json.status == 422
+                assert err_json.json() == {"error": "invalid", "code": 422}
+
+                # submit_request cancellation.
+                slow_entered.clear()
+                slow_release.clear()
+                slow_finished.clear()
+                pending_req = page.submit_request(origin_a + "/slow", timeout=5)
+                assert slow_entered.wait(3)
+                pending_req.cancel()
+                with pytest.raises(NativeError) as exc_info:
+                    pending_req.result(timeout=2)
+                assert exc_info.value.status == 4
+                slow_release.set()
+                assert slow_finished.wait(3)
+
+                # 2. profile.cookies sharing, isolation, HttpOnly boundary, scoped clear & validation.
+                with pytest.raises(AttributeError):
+                    profile.cookies = None  # type: ignore[misc]
+                set_res = page.request(origin_a + "/set-cookies")
+                assert set_res.ok
+
+                host_cookies = profile.cookies.get(origin_a + "/app/sub")
+                host_names = [c.name for c in host_cookies]
+                assert (
+                    "hid" in host_names
+                    and "vis" in host_names
+                    and "app" in host_names
+                    and "appsub" in host_names
+                )
+                assert "apple" not in host_names
+                script_cookies = profile.cookies.get(origin_a + "/app/sub", include_http_only=False)
+                assert "hid" not in [c.name for c in script_cookies]
+                assert "hid=2" in profile.cookies.header_for(origin_a + "/")
+                assert "hid=2" not in profile.cookies.header_for(
+                    origin_a + "/", include_http_only=False
+                )
+                doc_cookie = page.evaluate("document.cookie")
+                assert "vis=1" in doc_cookie and "hid=2" not in doc_cookie
+                # Shared across pages in the same Profile, isolated across Profiles.
+                assert "vis=1" in sibling.evaluate("document.cookie")
+                assert "vis=1" in sibling.request(origin_a + "/echo").json()["cookie"]
+                assert "hid=2" in sibling.request(origin_a + "/echo").json()["cookie"]
+                assert other_page.evaluate("document.cookie") == ""
+                assert other_profile.cookies.get(origin_a + "/") == ()
+
+                # Scoped clear validation and exact path matching.
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(url=origin_a + "/", domain="127.0.0.1")
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(url=origin_a + "/", path="/")
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(url="about:blank")
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(domain="")
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(path="app")
+                with pytest.raises(ValueError):
+                    profile.cookies.clear(name="")
+
+                # Clearing path=/app removes app and appsub, NOT apple.
+                assert profile.cookies.clear(path="/app") == 2
+                remaining = {c.name for c in profile.cookies.get(origin_a + "/apple")}
+                assert remaining == {"vis", "hid", "apple"}
+                assert profile.cookies.clear(url=origin_a + "/apple", name="apple") == 1
+                assert profile.cookies.clear(domain="127.0.0.1", name="hid") == 1
+                assert profile.cookies.header_for(origin_a + "/") == "vis=1"
+                assert profile.cookies.clear() == 1
+                assert profile.cookies.get(origin_a + "/") == ()
+
+                # Re-seed for page.fetch checks.
+                assert page.request(origin_a + "/set-cookies").ok
+
+                # 3. page.fetch: relative URL, params, json, explicit header, binary, CORS, wrapper.
+                fres = page.fetch(
+                    "/echo?from=fetch",
+                    params={"k": "a b", "dup": ["1", "2"]},
+                )
+                assert fres.ok and fres.status == 200
+                fdata = fres.json()
+                assert fdata["path"] == "/echo?from=fetch&k=a+b&dup=1&dup=2"
+                assert "vis=1" in fdata["cookie"] and "hid=2" in fdata["cookie"]
+
+                fpost = page.fetch(
+                    "/echo",
+                    method="POST",
+                    headers={"Content-Type": "text/plain"},
+                    json={"hello": "world"},
+                )
+                assert fpost.json()["contentType"] == "text/plain"
+                assert json.loads(fpost.json()["body"]) == {"hello": "world"}
+
+                fstr = page.fetch("/echo", method="POST", body="plain-text")
+                assert fstr.json()["body"] == "plain-text"
+
+                fbin = page.fetch("/binary", method="POST", body=binary_payload)
+                assert fbin.ok and fbin.body == binary_payload
+                with lock:
+                    assert received[-1]["body"] == binary_payload
+
+                ferr = page.fetch("/err-json")
+                assert not ferr.ok and ferr.status == 422
+                assert ferr.json() == {"error": "invalid", "code": 422}
+
+                with pytest.raises(ValueError, match="json and body"):
+                    page.fetch("/echo", method="POST", json={"a": 1}, body=b"x")
+                with pytest.raises(ValueError, match="mode"):
+                    page.fetch("/echo", mode="invalid")  # type: ignore[arg-type]
+
+                # Cross-origin CORS allow / expose-headers / deny / no-cors opaque.
+                cors_ok = page.fetch(origin_b + "/cors-allow")
+                assert cors_ok.ok and cors_ok.json() == {"cors": "ok"}
+                cors_headers = {k.lower(): v for k, v in cors_ok.headers}
+                assert cors_headers.get("x-exposed") == b"visible"
+                assert "x-hidden" not in cors_headers
+
+                with pytest.raises(NativeError):
+                    page.fetch(origin_b + "/cors-deny")
+
+                opaque = page.fetch(origin_b + "/cors-deny", mode="no-cors")
+                assert not opaque.ok and opaque.status == 0
+                assert opaque.body == b"" and opaque.headers == () and opaque.url == ""
+
+                # Custom JS window.fetch wrapper: only page.fetch passes through it.
+                page.evaluate(
+                    """
+                    window.__fetchCalls = 0;
+                    const __origFetch = window.fetch.bind(window);
+                    window.fetch = (url, init = {}) => {
+                        window.__fetchCalls += 1;
+                        const headers = new Headers(init.headers || []);
+                        headers.set("X-Wrapped", "yes-" + window.__fetchCalls);
+                        return __origFetch(url, { ...init, headers });
+                    };
+                    """
+                )
+                wrapped_res = page.fetch("/echo")
+                assert wrapped_res.json()["wrapped"] == "yes-1"
+                assert page.evaluate_json("window.__fetchCalls") == 1
+                bypass_res = page.request(origin_a + "/echo")
+                assert bypass_res.json()["wrapped"] == ""
+                assert page.evaluate_json("window.__fetchCalls") == 1
+
+                # Timeout aborts underlying fetch (no late Set-Cookie).
+                slow_entered.clear()
+                slow_release.clear()
+                slow_finished.clear()
+                start = time.monotonic()
+                with pytest.raises(TimeoutError):
+                    page.fetch("/slow", timeout=0.1)
+                assert time.monotonic() - start < 2.0
+                # Wait for the queued owner-thread abort and resource drain before releasing the server.
+                assert page.evaluate_json("1 + 2") == 3
+                slow_release.set()
+                assert slow_finished.wait(3)
+                time.sleep(0.05)
+                assert all(c.name != "late" for c in profile.cookies.get(origin_a + "/"))
+
+                # Document replacement and close fail pending page._fetch with status 11 / 4.
+                for action in ("replace", "close"):
+                    slow_entered.clear()
+                    slow_release.clear()
+                    slow_finished.clear()
+                    target = profile.new_page()
+                    assert target.goto(origin_a + "/page") == origin_a + "/page"
+                    pending_fetch = target._fetch("/slow", timeout=5)
+                    assert slow_entered.wait(3)
+                    if action == "replace":
+                        target.replace_document()
+                    else:
+                        target.close()
+                    with pytest.raises(NativeError) as exc_info:
+                        pending_fetch.result(timeout=2)
+                    assert exc_info.value.status == (4 if action == "close" else 11)
+                    slow_release.set()
+                    assert slow_finished.wait(3)
+                    if not target.closed:
+                        target.close()
+
+                other_profile.close()
+            # Closed Profile cookies reject with status=4.
+            with pytest.raises(NativeError) as exc_info:
+                profile.cookies.get(origin_a + "/")
+            assert exc_info.value.status == 4
+            with pytest.raises(NativeError) as exc_info:
+                profile.cookies.clear()
+            assert exc_info.value.status == 4
+    finally:
+        slow_release.set()
+        server_a.shutdown()
+        server_b.shutdown()
+        server_a.server_close()
+        server_b.server_close()
+        thread_a.join()
+        thread_b.join()
+
+
+def test_h3_async():
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/page":
+                body = b"<!doctype html><body>ok</body></html>"
+                headers = [("Content-Type", "text/html")]
+            elif self.path.startswith("/echo"):
+                body = json.dumps(
+                    {"path": self.path, "cookie": self.headers.get("Cookie", "")}
+                ).encode("utf-8")
+                headers = [("Content-Type", "application/json")]
+            elif self.path.startswith("/cookie"):
+                body = b"ok"
+                headers = [("Content-Type", "text/plain"), ("Set-Cookie", "a=1; Path=/")]
+            elif self.path == "/slow":
+                slow_entered.set()
+                slow_release.wait(5)
+                body = b"done"
+                headers = [("Content-Type", "text/plain")]
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        started = asyncio.Event()
+        release_exec = threading.Event()
+
+        def block():
+            loop.call_soon_threadsafe(started.set)
+            release_exec.wait(8)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                async with AsyncBrowser() as browser:
+                    async with await browser.new_profile() as profile:
+                        async with await profile.new_page() as page:
+                            await page.goto(base + "/page")
+                            occupying = loop.run_in_executor(None, block)
+                            await started.wait()
+                            try:
+                                r = await asyncio.wait_for(
+                                    page.request(base + "/cookie", params={"v": "1"}), timeout=5
+                                )
+                                assert r.ok
+                                # profile.cookies does not block on the default executor.
+                                assert profile.cookies.header_for(base + "/") == "a=1"
+                                f = await asyncio.wait_for(
+                                    page.fetch("/echo", params={"q": "x"}), timeout=5
+                                )
+                                assert f.ok and f.json() == {"path": "/echo?q=x", "cookie": "a=1"}
+
+                                task = asyncio.create_task(page.fetch("/slow", timeout=5))
+                                for _ in range(300):
+                                    if slow_entered.is_set():
+                                        break
+                                    await asyncio.sleep(0.01)
+                                assert slow_entered.is_set()
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+                                assert task.cancelled()
+                                assert await page.evaluate_json("1 + 1") == 2
+                                assert profile.cookies.clear() == 1
+                            finally:
+                                release_exec.set()
+                                slow_release.set()
+                                await occupying
+            finally:
+                slow_release.set()
+                release_exec.set()
+                server.shutdown()
+                thread.join()
+
+    asyncio.run(scenario())
+
+
+def test_wapi1_dom_window_location_and_history():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/page"):
+                body = (
+                    b"<!doctype html><html><head><title>WAPI1</title></head><body>"
+                    b"<div id='box' class='alpha beta' data-user-id='42'>hi</div>"
+                    b"<form id='f1'></form><img id='i1' src='about:blank'>"
+                    b"<a id='a1' href='/dest'>go</a><a id='a2'>nohref</a>"
+                    b"<script id='s1'></script>"
+                    b"<iframe id='same' src='/child'></iframe>"
+                    b"<iframe id='sandboxed' sandbox='allow-scripts' src='/child'></iframe>"
+                    b"<iframe id='quirks' src='/quirks'></iframe>"
+                    b"</body></html>"
+                )
+            elif self.path == "/child":
+                body = b"<!doctype html><html><body><p>child</p></body></html>"
+            elif self.path == "/quirks":
+                body = b"<html><body><p>quirks</p></body></html>"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with Browser() as browser:
+                blank = browser.new_page()
+                assert blank.evaluate_json(
+                    "[window.origin, window.isSecureContext, document.domain]"
+                ) == ["null", False, ""]
+                blank.close()
+                page = browser.new_page()
+                assert page.goto(base + "/page?a=1#init") == base + "/page?a=1#init"
+
+                result = page.evaluate_json(
+                    """
+                    (() => {
+                        const out = {};
+                        // Window, Location, History
+                        out.winOrigin = window.origin;
+                        out.secure = window.isSecureContext;
+                        window.name = "main-win";
+                        out.winName = window.name;
+                        out.locSame = window.location === document.location;
+                        out.histSame = window.history === window.history;
+                        out.loc = {
+                            href: location.href,
+                            origin: location.origin,
+                            protocol: location.protocol,
+                            host: location.host,
+                            hostname: location.hostname,
+                            port: location.port,
+                            pathname: location.pathname,
+                            search: location.search,
+                            hash: location.hash,
+                            str: location.toString(),
+                        };
+                        location.hash = "updated";
+                        out.afterHash = [location.hash, location.href, document.URL, document.documentURI];
+                        out.histLen = history.length;
+                        out.histState = history.state;
+                        out.scrollDefault = history.scrollRestoration;
+                        history.scrollRestoration = "manual";
+                        out.scrollManual = history.scrollRestoration;
+                        let scrollErr = "none";
+                        try { history.scrollRestoration = "invalid-mode"; } catch (e) { scrollErr = e.name; }
+                        out.scrollInvalid = [scrollErr, history.scrollRestoration];
+
+                        // Active & detached Document metadata and live collections
+                        out.docMeta = {
+                            charset: document.characterSet,
+                            charsetAlias: document.charset,
+                            inputEncoding: document.inputEncoding,
+                            contentType: document.contentType,
+                            compatMode: document.compatMode,
+                            scrollingIsHtml: document.scrollingElement === document.documentElement,
+                            domain: document.domain,
+                            referrer: document.referrer,
+                            hidden: document.hidden,
+                            visibilityState: document.visibilityState,
+                            hasFocus: document.hasFocus(),
+                        };
+                        document.dir = "RTL";
+                        out.docDir = [document.dir, document.documentElement.dir];
+                        out.sameCollections = [
+                            document.scripts === document.scripts,
+                            document.forms === document.forms,
+                            document.images === document.images,
+                            document.links === document.links,
+                        ];
+                        out.colCountsBefore = [
+                            document.scripts.length,
+                            document.forms.length,
+                            document.images.length,
+                            document.links.length,
+                        ];
+                        document.getElementById("a2").setAttribute("href", "/now");
+                        out.linksAfterHref = document.links.length;
+
+                        const off = document.implementation.createHTMLDocument("off");
+                        out.offDoc = {
+                            loc: off.location,
+                            hidden: off.hidden,
+                            vis: off.visibilityState,
+                            focus: off.hasFocus(),
+                            compat: off.compatMode,
+                            domain: off.domain,
+                            referrer: off.referrer,
+                        };
+
+                        // Iframes: same-origin, sandboxed opaque, quirks mode
+                        const same = document.getElementById("same");
+                        out.sameFrame = {
+                            locSame: same.contentWindow.location === same.contentDocument.location,
+                            origin: same.contentWindow.origin,
+                            secure: same.contentWindow.isSecureContext,
+                            referrer: same.contentDocument.referrer,
+                            domain: same.contentDocument.domain,
+                        };
+                        const sb = document.getElementById("sandboxed");
+                        let sbCrossErr = "none";
+                        try { void sb.contentWindow.origin; } catch (e) { sbCrossErr = e.name; }
+                        out.sbCrossErr = sbCrossErr;
+                        const quirks = document.getElementById("quirks");
+                        out.quirks = {
+                            compatMode: quirks.contentDocument.compatMode,
+                            scrollingIsBody: quirks.contentDocument.scrollingElement === quirks.contentDocument.body,
+                        };
+
+                        // Node remaining methods
+                        const norm = document.createElement("div");
+                        norm.appendChild(document.createTextNode("a"));
+                        norm.appendChild(document.createTextNode(""));
+                        norm.appendChild(document.createTextNode("b"));
+                        norm.normalize();
+                        out.normCount = norm.childNodes.length;
+                        out.normText = norm.firstChild.data;
+
+                        const eq1 = document.createElement("div");
+                        eq1.setAttribute("a", "1");
+                        eq1.setAttribute("b", "2");
+                        eq1.textContent = "x";
+                        const eq2 = document.createElement("div");
+                        eq2.setAttribute("b", "2");
+                        eq2.setAttribute("a", "1");
+                        eq2.textContent = "x";
+                        out.equal = [eq1.isEqualNode(eq2), eq1.isEqualNode(null), eq1.isEqualNode(document.createElement("span"))];
+
+                        const box = document.getElementById("box");
+                        const form = document.getElementById("f1");
+                        out.cmp = [
+                            box.compareDocumentPosition(box),
+                            document.body.compareDocumentPosition(box),
+                            box.compareDocumentPosition(document.body),
+                            box.compareDocumentPosition(form),
+                            form.compareDocumentPosition(box),
+                            (box.compareDocumentPosition(eq1) & 1) === 1,
+                        ];
+
+                        const xmlEl = document.createElementNS("urn:example", "ex:root");
+                        xmlEl.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns", "urn:def");
+                        xmlEl.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:foo", "urn:foo");
+                        out.ns = [
+                            xmlEl.lookupNamespaceURI("ex"),
+                            xmlEl.lookupNamespaceURI("foo"),
+                            xmlEl.lookupNamespaceURI(null),
+                            xmlEl.lookupPrefix("urn:foo"),
+                            xmlEl.isDefaultNamespace("urn:example"),
+                            xmlEl.isDefaultNamespace("urn:def"),
+                        ];
+
+                        // Element.classList / DOMTokenList
+                        out.classSame = box.classList === box.classList;
+                        box.classList.add("gamma", "alpha");
+                        out.classAfterAdd = [box.classList.length, box.classList.value, box.classList[0], box.classList.item(2), box.classList.contains(""), box.classList.contains("a b")];
+                        out.classIter = [...box.classList];
+                        out.classToggle = [box.classList.toggle("beta"), box.classList.toggle("beta", false), box.classList.toggle("delta", true)];
+                        out.classReplace = [box.classList.replace("missing", "z"), box.classList.replace("alpha", "omega")];
+                        box.classList.remove("gamma");
+                        out.classToString = box.classList.toString();
+                        box.classList = "one two";
+                        out.classPutForwards = box.getAttribute("class");
+                        out.classErrors = [];
+                        for (const fn of [
+                            () => box.classList.add(""),
+                            () => box.classList.add("a b"),
+                            () => box.classList.supports("x"),
+                        ]) {
+                            try { fn(); out.classErrors.push("ok"); } catch (e) { out.classErrors.push(e.name); }
+                        }
+
+                        // HTMLElement.dataset / DOMStringMap
+                        out.dataSame = box.dataset === box.dataset;
+                        out.dataInit = [box.dataset.userId, "userId" in box.dataset, Object.keys(box.dataset)];
+                        box.dataset.newKey = "val";
+                        box.dataset.nullVal = null;
+                        box.dataset[0] = "zero";
+                        out.dataAttr = [box.getAttribute("data-new-key"), box.getAttribute("data-null-val"), box.dataset[0]];
+                        delete box.dataset.userId;
+                        out.dataDeleted = ["userId" in box.dataset, box.hasAttribute("data-user-id")];
+                        out.dataErrors = [];
+                        for (const fn of [
+                            () => { box.dataset["bad-a"] = "1"; },
+                            () => { box.dataset["bad key"] = "1"; },
+                        ]) {
+                            try { fn(); out.dataErrors.push("ok"); } catch (e) { out.dataErrors.push(e.name); }
+                        }
+                        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                        svg.dataset.svgTest = "ok";
+                        out.svgData = svg.getAttribute("data-svg-test");
+
+                        // getAttributeNames (mutable), *AttributeNS, insertAdjacent*, innerHTML/outerHTML, HTMLElement attrs
+                        const names = box.getAttributeNames();
+                        names.push("mutated");
+                        out.attrNamesMutable = names.includes("mutated") && !box.getAttributeNames().includes("mutated");
+                        box.setAttributeNS("urn:ns", "p:item", "v1");
+                        out.nsAttrs = [
+                            box.hasAttributeNS("urn:ns", "item"),
+                            box.getAttributeNS("urn:ns", "item"),
+                            box.getAttribute("p:item"),
+                        ];
+                        box.removeAttributeNS("urn:ns", "item");
+                        out.nsRemoved = box.hasAttributeNS("urn:ns", "item");
+
+                        const host = document.createElement("div");
+                        host.innerHTML = "<p>a &amp; b<br><p>second</p><script>window.__innerScriptRan = true;</script>";
+                        out.innerScriptRan = Boolean(window.__innerScriptRan);
+                        out.innerHtml = host.innerHTML;
+                        const span = document.createElement("span");
+                        host.firstChild.insertAdjacentElement("beforebegin", span);
+                        host.firstChild.insertAdjacentText("afterend", "txt");
+                        host.firstChild.insertAdjacentHTML("beforeend", "<b>bold</b>");
+                        out.adjacent = host.innerHTML;
+                        host.firstChild.outerHTML = "<em>replaced</em>";
+                        out.outer = host.innerHTML;
+                        host.innerHTML = null;
+                        out.innerCleared = host.innerHTML;
+                        host.innerHTML = undefined;
+                        out.innerUndefined = host.innerHTML;
+
+                        try { document.documentElement.outerHTML = "<x></x>"; out.outerDocErr = "ok"; } catch (e) { out.outerDocErr = e.name; }
+
+                        box.title = "tip";
+                        box.lang = "en";
+                        box.dir = "AUTO";
+                        out.htmlAttrs = [box.title, box.lang, box.dir];
+
+                        // Illegal receiver checks
+                        out.illegal = [];
+                        for (const fn of [
+                            () => Object.getOwnPropertyDescriptor(window.location, "href").get.call({}),
+                            () => Object.getOwnPropertyDescriptor(History.prototype, "length").get.call({}),
+                            () => DOMTokenList.prototype.contains.call({}, "a"),
+                            () => Element.prototype.getAttributeNames.call({}),
+                        ]) {
+                            try { fn(); out.illegal.push("ok"); } catch (e) { out.illegal.push(e.name); }
+                        }
+
+                        // Remove iframe and verify retired doc state
+                        const oldSameDoc = same.contentDocument;
+                        const oldSameLoc = same.contentWindow.location;
+                        same.remove();
+                        out.retiredDoc = [oldSameDoc.location, oldSameDoc.hidden, oldSameDoc.hasFocus(), oldSameLoc.href, oldSameLoc.origin];
+                        return out;
+                    })()
+                    """
+                )
+
+                assert result["winOrigin"] == base
+                assert result["secure"] is True
+                assert result["winName"] == "main-win"
+                assert result["locSame"] is True and result["histSame"] is True
+                assert result["loc"] == {
+                    "href": base + "/page?a=1#init",
+                    "origin": base,
+                    "protocol": "http:",
+                    "host": f"127.0.0.1:{server.server_port}",
+                    "hostname": "127.0.0.1",
+                    "port": str(server.server_port),
+                    "pathname": "/page",
+                    "search": "?a=1",
+                    "hash": "#init",
+                    "str": base + "/page?a=1#init",
+                }
+                assert result["afterHash"] == [
+                    "#updated",
+                    base + "/page?a=1#updated",
+                    base + "/page?a=1#updated",
+                    base + "/page?a=1#updated",
+                ]
+                assert result["histLen"] == 1 and result["histState"] is None
+                assert result["scrollDefault"] == "auto"
+                assert result["scrollManual"] == "manual"
+                assert result["scrollInvalid"] == ["none", "manual"]
+                assert result["docMeta"] == {
+                    "charset": "UTF-8",
+                    "charsetAlias": "UTF-8",
+                    "inputEncoding": "UTF-8",
+                    "contentType": "text/html",
+                    "compatMode": "CSS1Compat",
+                    "scrollingIsHtml": True,
+                    "domain": "127.0.0.1",
+                    "referrer": "",
+                    "hidden": False,
+                    "visibilityState": "visible",
+                    "hasFocus": True,
+                }
+                assert result["docDir"] == ["rtl", "rtl"]
+                assert result["sameCollections"] == [True, True, True, True]
+                assert result["colCountsBefore"] == [1, 1, 1, 1]
+                assert result["linksAfterHref"] == 2
+                assert result["offDoc"] == {
+                    "loc": None,
+                    "hidden": True,
+                    "vis": "hidden",
+                    "focus": False,
+                    "compat": "CSS1Compat",
+                    "domain": "127.0.0.1",
+                    "referrer": "",
+                }
+                assert result["sameFrame"] == {
+                    "locSame": True,
+                    "origin": base,
+                    "secure": True,
+                    "referrer": base + "/page?a=1",
+                    "domain": "127.0.0.1",
+                }
+                assert result["sbCrossErr"] == "SecurityError"
+                assert result["quirks"] == {"compatMode": "BackCompat", "scrollingIsBody": True}
+                assert result["normCount"] == 1 and result["normText"] == "ab"
+                assert result["equal"] == [True, False, False]
+                assert result["cmp"] == [0, 20, 10, 4, 2, True]
+                assert result["ns"] == ["urn:example", "urn:foo", "urn:def", "foo", False, True]
+                assert result["classSame"] is True
+                assert result["classAfterAdd"] == [
+                    3,
+                    "alpha beta gamma",
+                    "alpha",
+                    "gamma",
+                    False,
+                    False,
+                ]
+                assert result["classIter"] == ["alpha", "beta", "gamma"]
+                assert result["classToggle"] == [False, False, True]
+                assert result["classReplace"] == [False, True]
+                assert result["classToString"] == "omega delta"
+                assert result["classPutForwards"] == "one two"
+                assert result["classErrors"] == [
+                    "SyntaxError",
+                    "InvalidCharacterError",
+                    "TypeError",
+                ]
+                assert result["dataSame"] is True
+                assert result["dataInit"] == ["42", True, ["userId"]]
+                assert result["dataAttr"] == ["val", "null", "zero"]
+                assert result["dataDeleted"] == [False, False]
+                assert result["dataErrors"] == ["SyntaxError", "InvalidCharacterError"]
+                assert result["svgData"] == "ok"
+                assert result["attrNamesMutable"] is True
+                assert result["nsAttrs"] == [True, "v1", "v1"]
+                assert result["nsRemoved"] is False
+                assert result["innerScriptRan"] is False
+                assert (
+                    result["innerHtml"]
+                    == "<p>a &amp; b<br></p><p>second</p><script>window.__innerScriptRan = true;</script>"
+                )
+                assert (
+                    result["adjacent"]
+                    == "<span><b>bold</b></span>txt<p>a &amp; b<br></p><p>second</p><script>window.__innerScriptRan = true;</script>"
+                )
+                assert (
+                    result["outer"]
+                    == "<em>replaced</em>txt<p>a &amp; b<br></p><p>second</p><script>window.__innerScriptRan = true;</script>"
+                )
+                assert result["innerCleared"] == ""
+                assert result["innerUndefined"] == "undefined"
+                assert result["outerDocErr"] == "NoModificationAllowedError"
+                assert result["htmlAttrs"] == ["tip", "en", "auto"]
+                assert result["illegal"] == ["TypeError", "TypeError", "TypeError", "TypeError"]
+                assert result["retiredDoc"] == [None, True, False, base + "/child", base]
+
+                # MutationObserver observes dataset and normalize edits.
+                obs = page.evaluate_json(
+                    """
+                    (() => {
+                        window.__obs = [];
+                        const target = document.createElement("div");
+                        const observer = new MutationObserver(records => {
+                            for (const r of records) window.__obs.push([r.type, r.attributeName, r.oldValue]);
+                        });
+                        observer.observe(target, { attributes: true, attributeOldValue: true });
+                        target.dataset.fooBar = "1";
+                        target.dataset.fooBar = "2";
+                        delete target.dataset.fooBar;
+                        return true;
+                    })()
+                    """
+                )
+                assert obs is True
+                assert page.evaluate_json("window.__obs") == [
+                    ["attributes", "data-foo-bar", None],
+                    ["attributes", "data-foo-bar", "1"],
+                    ["attributes", "data-foo-bar", "2"],
+                ]
+                page.close()
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_wapi2_forms_cookies_and_state_pseudoclasses(tmp_path):
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from pyv8c import LogConfig
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/page"):
+                body = (
+                    b"<!doctype html><html><body>"
+                    b"<datalist id='dl1'><option value='a'></datalist>"
+                    b"<form id='f' name='myform' target='_self' accept-charset='utf-8'>"
+                    b"<fieldset id='fs1' name='grpfs'>"
+                    b"<label id='lbl1' for='t1'>Name</label>"
+                    b"<label id='lblEmpty'>NoControl</label>"
+                    b"<input id='t1' name='user' value='init' list='dl1'>"
+                    b"<input id='h1' type='hidden' name='tok' value='v'>"
+                    b"<input id='cb1' type='checkbox' name='agree' checked>"
+                    b"<input id='r1' type='radio' name='grp' value='r1' checked>"
+                    b"<input id='r2' type='radio' name='grp' value='r2'>"
+                    b"<textarea id='ta1' name='bio'>hello\r\nworld</textarea>"
+                    b"<select id='sel1' name='pick'>"
+                    b"<optgroup id='og1' label='G1'><option id='o1' value='v1'>  One  \n two </option>"
+                    b"<option id='o2' label='Custom2'>Two</option></optgroup></select>"
+                    b"<button id='b1' name='act' value='go'>Go</button>"
+                    b"</fieldset>"
+                    b"<option id='looseOpt'>Loose</option>"
+                    b"</form>"
+                    b"<input id='extInp' form='f' name='ext' required>"
+                    b"<button id='extSub' form='f' type='submit'>Ext</button>"
+                    b"<iframe id='sb' sandbox='allow-scripts' src='/sb'></iframe>"
+                    b"</body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Set-Cookie", "sec_from_http=orig; Path=/; HttpOnly")
+                self.send_header("Set-Cookie", "vis_from_http=1; Path=/")
+            elif self.path == "/sb":
+                body = (
+                    b"<!doctype html><html><body><script>"
+                    b"try { document.cookie = 'x=1'; window.__sbCookieErr = 'ok'; }"
+                    b"catch (e) { window.__sbCookieErr = e.name; }"
+                    b"</script></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+            elif self.path == "/echo":
+                body = self.headers.get("Cookie", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+            else:
+                self.send_error(404)
+                return
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    log_path = tmp_path / "wapi2_cookies.jsonl"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with Browser(log=LogConfig(output=log_path, format="jsonl", level="TRACE")) as browser:
+                with browser.new_profile() as profile:
+                    with profile.new_page() as page:
+                        assert page.goto(base + "/page") == base + "/page"
+                        result = page.evaluate_json(
+                            r"""
+                            (() => {
+                              const out = {};
+                              out.cookieInit = document.cookie;
+                              document.cookie = "js1=hello; Path=/";
+                              document.cookie = "js_http=bad; Path=/; HttpOnly";
+                              document.cookie = "sec_from_http=hacked; Path=/";
+                              document.cookie = "sec_from_http=; Max-Age=0; Path=/";
+                              document.cookie = "js_del=temp; Path=/";
+                              out.cookieMid = document.cookie;
+                              document.cookie = "js_del=; Max-Age=0; Path=/";
+                              document.cookie = "js_sec=1; Path=/; Secure";
+                              out.cookieAfter = document.cookie;
+
+                              const off = document.implementation.createHTMLDocument("off");
+                              let offSetErr = "none";
+                              try { off.cookie = "off=1"; } catch (e) { offSetErr = e.name; }
+                              out.offCookie = [off.cookie, offSetErr];
+
+                              const sb = document.getElementById("sb");
+                              out.sbDocIsNull = sb.contentDocument === null;
+
+                              const form = document.getElementById("f");
+                              out.formMeta = [
+                                form.name, form.method, form.enctype, form.encoding, form.target,
+                                form.noValidate, form.acceptCharset, form.autocomplete, form.action,
+                                form.length, form.elements === form.elements, form.elements.length,
+                                form[0] === form.elements[0], [...form].length,
+                              ];
+                              const badForm = document.createElement("form");
+                              badForm.setAttribute("method", "BOGUS");
+                              badForm.setAttribute("enctype", "BOGUS");
+                              badForm.setAttribute("autocomplete", "BOGUS");
+                              out.formInvalidEnums = [
+                                badForm.method, badForm.enctype, badForm.encoding,
+                                badForm.autocomplete, badForm.action,
+                              ];
+
+                              const rnl = form.elements.namedItem("grp");
+                              out.rnl = [
+                                rnl instanceof RadioNodeList,
+                                form.elements.grp === rnl,
+                                form.grp === rnl,
+                                rnl.length,
+                                rnl.value,
+                              ];
+                              rnl.value = "r2";
+                              out.rnlAfterSet = [
+                                rnl.value,
+                                document.getElementById("r1").checked,
+                                document.getElementById("r2").checked,
+                              ];
+                              rnl.value = "missing";
+                              out.rnlAfterMissing = [rnl.value, document.getElementById("r2").checked];
+
+                              const btn = document.getElementById("b1");
+                              const btnDef = document.createElement("button");
+                              const btnBad = document.createElement("button");
+                              btnBad.setAttribute("type", "bogus");
+                              btnBad.setAttribute("formmethod", "bogus");
+                              btnBad.setAttribute("formenctype", "bogus");
+                              out.btn = [
+                                btn.form === form, btn.name, btn.value, btn.type,
+                                btnDef.type, btnDef.formMethod, btnDef.formEnctype, btnDef.formAction,
+                                btnBad.type, btnBad.formMethod, btnBad.formEnctype,
+                              ];
+
+                              const inp = document.getElementById("t1");
+                              const hid = document.getElementById("h1");
+                              const extInp = document.getElementById("extInp");
+                              const extSub = document.getElementById("extSub");
+                              let sizeErr = "none"; try { inp.size = 0; } catch (e) { sizeErr = e.name; }
+                              let maxLenErr = "none"; try { inp.maxLength = -2; } catch (e) { maxLenErr = e.name; }
+                              out.inp = [
+                                inp.form === form, inp.defaultValue, inp.value, inp.size,
+                                inp.maxLength, inp.minLength, sizeErr, maxLenErr,
+                                hid.labels === null ? null : hid.labels.length,
+                                inp.labels.length, inp.labels[0] === document.getElementById("lbl1"),
+                                inp.list === document.getElementById("dl1"),
+                                extInp.form === form, extSub.form === form,
+                              ];
+
+                              const ta = document.getElementById("ta1");
+                              ta.rows = 0; ta.cols = 0;
+                              let taMaxErr = "none"; try { ta.maxLength = -1; } catch (e) { taMaxErr = e.name; }
+                              out.ta = [
+                                ta.form === form, ta.type, ta.defaultValue, ta.value, ta.textLength,
+                                ta.rows, ta.cols, ta.getAttribute("rows"), ta.getAttribute("cols"),
+                                ta.maxLength, ta.minLength, taMaxErr, ta.wrap,
+                              ];
+
+                              const sel = document.getElementById("sel1");
+                              const opt1 = document.getElementById("o1");
+                              const opt2 = document.getElementById("o2");
+                              const looseOpt = document.getElementById("looseOpt");
+                              out.sel = [
+                                sel.form === form, sel.type, sel.size, sel.length, sel.selectedIndex,
+                                sel.options === sel.options, sel.options.length, sel.options.selectedIndex,
+                                sel.selectedOptions === sel.selectedOptions, sel.selectedOptions.length,
+                                sel[0] === opt1, [...sel].length, sel.item(1) === opt2,
+                                sel.namedItem("o2") === opt2, opt1.form === form,
+                                opt1.index, opt2.index, opt1.text, opt1.label, opt2.text, opt2.label,
+                                looseOpt.form, looseOpt.index,
+                              ];
+                              sel.selectedIndex = -1;
+                              out.selNone = [sel.selectedIndex, sel.value, sel.selectedOptions.length];
+                              sel.selectedIndex = 1;
+                              out.selIdx1 = [sel.selectedIndex, sel.value, opt2.selected];
+                              sel.options.length = 1;
+                              out.selTrunc = [sel.length, sel.options.length];
+                              sel.options.length = 3;
+                              out.selGrow = [sel.length, sel.options[2].tagName];
+                              sel.remove(2);
+                              out.selAfterRemove = sel.length;
+
+                              const lbl1 = document.getElementById("lbl1");
+                              const lblEmpty = document.getElementById("lblEmpty");
+                              const fs = document.getElementById("fs1");
+                              const og = document.getElementById("og1");
+                              out.lblFs = [
+                                lbl1.htmlFor, lbl1.control === inp, lbl1.form === form,
+                                lblEmpty.control, lblEmpty.form,
+                                fs.form === form, fs.name, fs.type, fs.elements === fs.elements,
+                                fs.elements.length, og.label,
+                              ];
+
+                              const cb = document.getElementById("cb1");
+                              cb.checked = true;
+                              cb.indeterminate = true;
+                              const phEmpty = document.createElement("input");
+                              phEmpty.setAttribute("placeholder", "");
+                              location.hash = "t1";
+                              const targetOn = inp.matches(":target");
+                              location.hash = "other";
+                              const targetOff = inp.matches(":target");
+                              out.pseudo = {
+                                btnOptional: btn.matches(":optional"),
+                                hidOptional: hid.matches(":optional"),
+                                cbCheckedWhenIndet: cb.matches(":checked"),
+                                cbIndet: cb.matches(":indeterminate"),
+                                phEmptyShown: phEmpty.matches(":placeholder-shown"),
+                                extSubDefault: extSub.matches(":default"),
+                                btnDefault: btn.matches(":default"),
+                                formInvalidWhenExtEmpty: form.matches(":invalid"),
+                                targetOn,
+                                targetOff,
+                              };
+                              extInp.value = "filled";
+                              out.pseudo.formValidWhenExtFilled = form.matches(":valid");
+
+                              inp.value = "changed";
+                              cb.checked = false;
+                              ta.value = "changed-ta";
+                              let cancelCount = 0;
+                              const cancelFn = e => { cancelCount += 1; e.preventDefault(); };
+                              form.addEventListener("reset", cancelFn);
+                              form.reset();
+                              out.resetCanceled = [cancelCount, inp.value, cb.checked, ta.value];
+                              form.removeEventListener("reset", cancelFn);
+
+                              let resetCount = 0;
+                              form.onreset = () => {
+                                resetCount += 1;
+                                form.reset();
+                              };
+                              form.reset();
+                              out.afterReset = [resetCount, inp.value, cb.checked, cb.indeterminate, ta.value];
+                              form.onreset = null;
+
+                              out.illegal = [];
+                              for (const fn of [
+                                () => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get.call({}),
+                                () => HTMLFormElement.prototype.reset.call({}),
+                                () => Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex").get.call({}),
+                                () => Object.getOwnPropertyDescriptor(RadioNodeList.prototype, "value").get.call({}),
+                                () => Object.getOwnPropertyDescriptor(HTMLOptionsCollection.prototype, "length").get.call({}),
+                              ]) {
+                                try { fn(); out.illegal.push("ok"); } catch (e) { out.illegal.push(e.name); }
+                              }
+                              return out;
+                            })()
+                            """
+                        )
+                        assert result["cookieInit"] == "vis_from_http=1"
+                        assert result["cookieMid"] == "vis_from_http=1; js1=hello; js_del=temp"
+                        assert result["cookieAfter"] == "vis_from_http=1; js1=hello; js_sec=1"
+                        assert result["offCookie"] == ["", "none"]
+                        assert result["sbDocIsNull"] is True
+                        assert result["formMeta"] == [
+                            "myform",
+                            "get",
+                            "application/x-www-form-urlencoded",
+                            "application/x-www-form-urlencoded",
+                            "_self",
+                            False,
+                            "utf-8",
+                            "on",
+                            base + "/page",
+                            11,
+                            True,
+                            11,
+                            True,
+                            11,
+                        ]
+                        assert result["formInvalidEnums"] == [
+                            "get",
+                            "application/x-www-form-urlencoded",
+                            "application/x-www-form-urlencoded",
+                            "on",
+                            base + "/page",
+                        ]
+                        assert result["rnl"] == [True, True, True, 2, "r1"]
+                        assert result["rnlAfterSet"] == ["r2", False, True]
+                        assert result["rnlAfterMissing"] == ["r2", True]
+                        assert result["btn"] == [
+                            True,
+                            "act",
+                            "go",
+                            "submit",
+                            "submit",
+                            "",
+                            "",
+                            base + "/page",
+                            "submit",
+                            "get",
+                            "application/x-www-form-urlencoded",
+                        ]
+                        assert result["inp"] == [
+                            True,
+                            "init",
+                            "init",
+                            20,
+                            -1,
+                            -1,
+                            "IndexSizeError",
+                            "IndexSizeError",
+                            None,
+                            1,
+                            True,
+                            True,
+                            True,
+                            True,
+                        ]
+                        assert result["ta"] == [
+                            True,
+                            "textarea",
+                            "hello\nworld",
+                            "hello\nworld",
+                            11,
+                            2,
+                            20,
+                            "2",
+                            "20",
+                            -1,
+                            -1,
+                            "IndexSizeError",
+                            "",
+                        ]
+                        assert result["sel"] == [
+                            True,
+                            "select-one",
+                            0,
+                            2,
+                            0,
+                            True,
+                            2,
+                            0,
+                            True,
+                            1,
+                            True,
+                            2,
+                            True,
+                            True,
+                            True,
+                            0,
+                            1,
+                            "One two",
+                            "One two",
+                            "Two",
+                            "Custom2",
+                            None,
+                            0,
+                        ]
+                        assert result["selNone"] == [-1, "", 0]
+                        assert result["selIdx1"] == [1, "Two", True]
+                        assert result["selTrunc"] == [1, 1]
+                        assert result["selGrow"] == [3, "OPTION"]
+                        assert result["selAfterRemove"] == 2
+                        assert result["lblFs"] == [
+                            "t1",
+                            True,
+                            True,
+                            None,
+                            None,
+                            True,
+                            "grpfs",
+                            "fieldset",
+                            True,
+                            8,
+                            "G1",
+                        ]
+                        assert result["pseudo"] == {
+                            "btnOptional": True,
+                            "hidOptional": True,
+                            "cbCheckedWhenIndet": False,
+                            "cbIndet": True,
+                            "phEmptyShown": True,
+                            "extSubDefault": False,
+                            "btnDefault": True,
+                            "formInvalidWhenExtEmpty": True,
+                            "targetOn": True,
+                            "targetOff": False,
+                            "formValidWhenExtFilled": True,
+                        }
+                        assert result["resetCanceled"] == [1, "changed", False, "changed-ta"]
+                        assert result["afterReset"] == [1, "init", True, True, "hello\nworld"]
+                        assert result["illegal"] == ["TypeError"] * 5
+
+                        wire = page.fetch("/echo", timeout=5)
+                        assert (
+                            wire.text == "sec_from_http=orig; vis_from_http=1; js1=hello; js_sec=1"
+                        )
+                        req = page.request(base + "/echo", timeout=5)
+                        assert (
+                            req.text == "sec_from_http=orig; vis_from_http=1; js1=hello; js_sec=1"
+                        )
+                        assert (
+                            profile.cookies.header_for(base + "/", include_http_only=False)
+                            == "vis_from_http=1; js1=hello; js_sec=1"
+                        )
+                        assert (
+                            profile.cookies.header_for(base + "/", include_http_only=True)
+                            == "sec_from_http=orig; vis_from_http=1; js1=hello; js_sec=1"
+                        )
+
+                    # Sibling page in same profile sees script-written cookies.
+                    with profile.new_page() as sibling:
+                        assert sibling.goto(base + "/page") == base + "/page"
+                        assert (
+                            sibling.evaluate("document.cookie")
+                            == "vis_from_http=1; js1=hello; js_sec=1"
+                        )
+
+                # Separate profile is isolated.
+                with browser.new_profile() as other:
+                    with other.new_page() as other_page:
+                        assert other_page.goto(base + "/page") == base + "/page"
+                        assert other_page.evaluate("document.cookie") == "vis_from_http=1"
+
+            rows = [json.loads(line) for line in log_path.read_text(encoding="utf8").splitlines()]
+            cookie_results = [r for r in rows if r["name"] == "cookie.store.result"]
+            cookie_rejects = [r for r in rows if r["name"] == "cookie.rejected"]
+            assert any(
+                r["fields"].get("source") == "script" and r["fields"].get("name") == "js1"
+                for r in cookie_results
+            )
+            assert any(
+                r["fields"].get("source") == "script"
+                and r["fields"].get("action") == "rejected_http_only_overwrite"
+                for r in cookie_results
+            )
+            assert any(
+                r["fields"].get("source") == "script"
+                and r["fields"].get("reason") == "http_only_from_script"
+                for r in cookie_rejects
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_wapi3_performance_events_promises_and_scripts():
+    import base64
+    import json
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    data_b64 = base64.b64encode(b"window.__wapi3Log.push('data-b64');").decode("ascii")
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+    opaque_result: dict = {}
+    opaque_done = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            if self.path == "/opaque":
+                length = int(self.headers.get("Content-Length", "0"))
+                opaque_result.update(json.loads(self.rfile.read(length).decode("utf-8")))
+                opaque_done.set()
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                return
+            self.send_error(404)
+
+        def do_GET(self):
+            if self.path == "/page":
+                body = (
+                    b"<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>"
+                )
+                ctype = "text/html; charset=utf-8"
+            elif self.path == "/throw.js":
+                body = b"throw new RangeError('boom');\n"
+                ctype = "application/javascript"
+            elif self.path == "/syntax.js":
+                body = b"const = ;\n"
+                ctype = "application/javascript"
+            elif self.path == "/slow.js":
+                slow_entered.set()
+                slow_release.wait(3)
+                body = b"window.__wapi3Late = true;"
+                ctype = "application/javascript"
+            elif self.path == "/ord1.js":
+                time.sleep(0.05)
+                body = b"window.__ord.push(1);"
+                ctype = "application/javascript"
+            elif self.path == "/ord2.js":
+                body = b"window.__ord.push(2);"
+                ctype = "application/javascript"
+            elif self.path == "/worker.js":
+                body = (
+                    b"self.onmessage = async () => {"
+                    b"  performance.mark('wm');"
+                    b"  const est = await navigator.storage.estimate();"
+                    b"  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')));"
+                    b"  postMessage({"
+                    b"    marks: performance.getEntriesByType('mark').length,"
+                    b"    quotaOk: est.quota > 0,"
+                    b"    uuidOk: /^[0-9a-f-]{36}$/.test(crypto.randomUUID()),"
+                    b"    sha256Len: dig.byteLength,"
+                    b"  });"
+                    b"};"
+                )
+                ctype = "application/javascript"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with Browser() as browser:
+            with browser.new_profile() as profile:
+                with profile.new_page() as page:
+                    assert page.goto(base + "/page", timeout=10) == base + "/page"
+                    script = f"""(async () => {{
+                      const out = {{}};
+                      // 1. Performance Timeline
+                      const orig = {{ a: 1 }};
+                      const m1 = performance.mark("m1", {{ startTime: 60, detail: orig }});
+                      orig.a = 99;
+                      const m2 = performance.mark("m2", {{ startTime: 42.5, detail: null }});
+                      const standalone = new PerformanceMark("standalone", {{ startTime: 7, detail: {{ s: true }} }});
+                      performance.mark("gc-me", {{ startTime: 1 }});
+                      let negErr = "", cloneErr = "", badMeasErr = "", all3Err = "", odErr = "", oeErr = "";
+                      try {{ performance.mark("neg", {{ startTime: -1 }}); }} catch (e) {{ negErr = e.name; }}
+                      try {{ performance.mark("fn", {{ detail: () => {{}} }}); }} catch (e) {{ cloneErr = e.name; }}
+                      try {{ performance.measure("bad", "nope"); }} catch (e) {{ badMeasErr = e.name; }}
+                      try {{ performance.measure("a3", {{ start: 1, duration: 2, end: 3 }}); }} catch (e) {{ all3Err = e.name; }}
+                      try {{ performance.measure("od", {{ duration: 5 }}); }} catch (e) {{ odErr = e.name; }}
+                      try {{ performance.measure("oe", {{ start: 1 }}, "m1"); }} catch (e) {{ oeErr = e.name; }}
+                      const dur1 = performance.measure("dur1", "m2", "m1");
+                      const dur2 = performance.measure("dur2", {{ start: 10, end: 25, detail: "span" }});
+                      const dur3 = performance.measure("dur3", {{ start: 5, duration: 12 }});
+                      const dur4 = performance.measure("dur4", {{ duration: 10, end: 45 }});
+                      const dur5 = performance.measure("dur5", null);
+                      performance.mark("dup", {{ startTime: 10 }});
+                      performance.mark("dup", {{ startTime: 25 }});
+                      const dupM = performance.measure("dupM", "dup", "dup");
+                      performance.onresourcetimingbufferfull = () => {{}};
+                      const hasBufHandler = typeof performance.onresourcetimingbufferfull === "function";
+                      performance.onresourcetimingbufferfull = null;
+                      performance.setResourceTimingBufferSize(10);
+                      performance.clearResourceTimings();
+                      out.perf = {{
+                        m1Ok: m1 instanceof PerformanceMark && m1 instanceof PerformanceEntry && m1.duration === 0 && m1.detail.a === 1 && m1.detail === m1.detail,
+                        m2Null: m2.detail === null,
+                        standaloneCount: performance.getEntriesByName("standalone").length,
+                        standaloneOk: standalone instanceof PerformanceMark && standalone.startTime === 7 && standalone.detail.s === true,
+                        sameIdentity: performance.getEntriesByName("m1")[0] === m1,
+                        gcEntrySurvived: performance.getEntriesByName("gc-me").length === 1,
+                        errs: [negErr, cloneErr, badMeasErr, all3Err, odErr, oeErr],
+                        durOk: dur1.startTime === m2.startTime && dur1.duration === 17.5 && dur2.duration === 15 && dur2.detail === "span" && dur3.duration === 12 && dur4.startTime === 35 && dur5.startTime === 0 && dupM.startTime === 25,
+                        byTypeMark: performance.getEntriesByType("mark").map(e => e.name),
+                        byTypeMeasure: performance.getEntriesByType("measure").map(e => e.name),
+                        toJsonOk: typeof performance.toJSON().timeOrigin === "number" && m2.toJSON().entryType === "mark",
+                        hasBufHandler,
+                      }};
+                      performance.clearMarks("dup");
+                      out.perf.afterClearDup = performance.getEntriesByName("dup").length;
+                      performance.clearMarks();
+                      performance.clearMeasures();
+                      out.perf.afterClearAll = performance.getEntries().length;
+
+                      // 2. Events & Abort
+                      const ev = new Event("a");
+                      let insideInit = null;
+                      const et = new EventTarget();
+                      et.addEventListener("a", e => {{ e.initEvent("b", true, true); insideInit = e.type; }});
+                      et.dispatchEvent(ev);
+                      ev.preventDefault();
+                      ev.initEvent("c", true, true);
+                      const ce = new CustomEvent("x", {{ detail: 1 }});
+                      ce.initCustomEvent("y", true, false, 99);
+                      const eeDef = new ErrorEvent("error");
+                      const ee = new ErrorEvent("error", {{ message: "boom", filename: "a.js", lineno: 3, colno: 7, error: 42 }});
+                      const ac = new AbortController();
+                      let abortHits = 0;
+                      const detachedTarget = new EventTarget();
+                      let detachedHits = 0;
+                      ac.signal.addEventListener("abort", () => {{ abortHits += 1; }});
+                      detachedTarget.addEventListener("ping", () => {{ detachedHits += 1; }}, {{ signal: ac.signal }});
+                      ac.abort("r1");
+                      ac.abort("r2");
+                      detachedTarget.dispatchEvent(new Event("ping"));
+                      const anySig = AbortSignal.any([ac.signal, new AbortController().signal]);
+                      const timed = AbortSignal.timeout(15);
+                      await new Promise(r => timed.addEventListener("abort", r, {{ once: true }}));
+                      out.events = {{
+                        tsOk: typeof ev.timeStamp === "number" && ev.timeStamp >= 0,
+                        init: [insideInit, ev.type, ev.bubbles, ev.cancelable, ev.defaultPrevented],
+                        customInit: [ce.type, ce.bubbles, ce.cancelable, ce.detail],
+                        eeDef: [eeDef.message, eeDef.filename, eeDef.lineno, eeDef.colno, eeDef.error === undefined],
+                        ee: [ee instanceof ErrorEvent, ee.message, ee.filename, ee.lineno, ee.colno, ee.error, ee.isTrusted],
+                        abort: [abortHits, ac.signal.reason, detachedHits, anySig.aborted, anySig.reason, timed.reason.name],
+                      }};
+
+                      // 3. StorageManager, Crypto, SubtleCrypto.digest
+                      const est0 = await navigator.storage.estimate();
+                      localStorage.setItem("k", "value123");
+                      const est1 = await navigator.storage.estimate();
+                      const persisted = await navigator.storage.persisted();
+                      const persist = await navigator.storage.persist();
+                      const uuid = crypto.randomUUID();
+                      const u8 = new Uint8Array(16);
+                      const sameView = crypto.getRandomValues(u8) === u8;
+                      let rndFloat = "", rndBig = "", emptyAlg = "", nullAlg = "", md5Alg = "";
+                      try {{ crypto.getRandomValues(new Float32Array(1)); }} catch (e) {{ rndFloat = e.name; }}
+                      try {{ crypto.getRandomValues(new Uint8Array(65537)); }} catch (e) {{ rndBig = e.name; }}
+                      const hex = ab => Array.from(new Uint8Array(ab)).map(b => b.toString(16).padStart(2, "0")).join("");
+                      const enc = new TextEncoder().encode("abc");
+                      const sha1 = hex(await crypto.subtle.digest("SHA-1", enc));
+                      const sha256 = hex(await crypto.subtle.digest({{ name: "sha-256" }}, enc.buffer));
+                      const sha384 = (await crypto.subtle.digest("SHA-384", enc)).byteLength;
+                      const sha512 = (await crypto.subtle.digest("SHA-512", enc)).byteLength;
+                      try {{ await crypto.subtle.digest({{}}, enc); }} catch (e) {{ emptyAlg = e.name; }}
+                      try {{ await crypto.subtle.digest(null, enc); }} catch (e) {{ nullAlg = e.name; }}
+                      try {{ await crypto.subtle.digest("MD5", enc); }} catch (e) {{ md5Alg = e.name; }}
+
+                      // Opaque sandbox iframe StorageManager rejects with TypeError.
+                      const opaque = document.createElement("iframe");
+                      opaque.setAttribute("sandbox", "allow-scripts");
+                      opaque.srcdoc = `<script>(async () => {{
+                        const r = {{}};
+                        for (const m of ["estimate", "persisted", "persist"]) {{
+                          try {{ await navigator.storage[m](); r[m] = "ok"; }} catch (e) {{ r[m] = e.name; }}
+                        }}
+                        await fetch("{base}/opaque", {{ method: "POST", body: JSON.stringify(r) }});
+                      }})();<\\/script>`;
+                      document.body.appendChild(opaque);
+
+                      // Retired iframe StorageManager & in-flight script cancellation.
+                      const temp = document.createElement("iframe");
+                      document.body.appendChild(temp);
+                      const tempStorage = temp.contentWindow.navigator.storage;
+                      temp.remove();
+                      let retiredErr = "";
+                      try {{ await tempStorage.estimate(); }} catch (e) {{ retiredErr = e.name; }}
+
+                      // Worker exposes performance, crypto, navigator.storage.
+                      const worker = new Worker("/worker.js");
+                      const workerRes = await new Promise((res, rej) => {{
+                        worker.onmessage = e => res(e.data);
+                        worker.onerror = e => rej(e.message || "worker error");
+                        worker.postMessage("go");
+                      }});
+                      worker.terminate();
+
+                      out.promises = {{
+                        storageSame: navigator.storage === navigator.storage,
+                        usageGrew: est0.quota > 0 && est1.usage > est0.usage,
+                        persisted,
+                        persist,
+                        retiredErr,
+                        cryptoSame: window.crypto === window.crypto && crypto.subtle === crypto.subtle,
+                        uuidOk: /^[0-9a-f]{{8}}-[0-9a-f]{{4}}-4[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}}$/.test(uuid),
+                        sameView,
+                        rndErrs: [rndFloat, rndBig],
+                        sha1,
+                        sha256,
+                        sha384,
+                        sha512,
+                        algErrs: [emptyAlg, nullAlg, md5Alg],
+                        workerRes,
+                      }};
+
+                      // 4. Dynamic classic scripts & attributes
+                      window.__wapi3Log = [];
+                      window.__ord = [];
+                      const probe = document.createElement("script");
+                      const initAsync = probe.async;
+                      probe.setAttribute("async", "");
+                      probe.removeAttribute("async");
+                      probe.crossOrigin = "use-credentials";
+                      probe.referrerPolicy = "NO-REFERRER";
+                      probe.fetchPriority = "HIGH";
+                      probe.integrity = "sha256-abc";
+                      probe.charset = "utf-8";
+                      probe.event = "onload";
+                      probe.htmlFor = "window";
+
+                      const tc = document.createElement("script");
+                      tc.textContent = "window.__wapi3Log.push('tc');";
+                      document.body.appendChild(tc);
+                      tc.cloneNode(true);
+                      document.body.appendChild(tc.cloneNode(true));
+
+                      const it = document.createElement("script");
+                      it.innerText = "window.__wapi3Log.push('it');";
+                      document.body.appendChild(it);
+
+                      const emptySrc = document.createElement("script");
+                      emptySrc.textContent = "window.__wapi3Log.push('empty-body');";
+                      const emptyRes = await new Promise(res => {{
+                        emptySrc.onload = () => res("load");
+                        emptySrc.onerror = e => res(e.type);
+                        emptySrc.setAttribute("src", "");
+                        document.body.appendChild(emptySrc);
+                      }});
+
+                      const d1 = document.createElement("script");
+                      await new Promise(res => {{ d1.onload = res; d1.src = "data:text/javascript,window.__wapi3Log.push('d1')%3B"; document.body.appendChild(d1); }});
+                      const d2 = document.createElement("script");
+                      await new Promise(res => {{ d2.onload = res; d2.src = "data:text/javascript;base64,{data_b64}"; document.body.appendChild(d2); }});
+                      const miss = document.createElement("script");
+                      const missRes = await new Promise(res => {{ miss.onload = () => res("load"); miss.onerror = e => res(e.type); miss.src = "/missing.js"; document.body.appendChild(miss); }});
+
+                      // Ordered dynamic classic scripts (async=false).
+                      const o1 = document.createElement("script");
+                      const o2 = document.createElement("script");
+                      o1.async = false;
+                      o2.async = false;
+                      const o1p = new Promise(res => {{ o1.onload = res; }});
+                      const o2p = new Promise(res => {{ o2.onload = res; }});
+                      o1.src = "/ord1.js";
+                      o2.src = "/ord2.js";
+                      document.body.appendChild(o1);
+                      document.body.appendChild(o2);
+                      await Promise.all([o1p, o2p]);
+
+                      const errs = [];
+                      window.onerror = (msg, src, line, col, err) => {{
+                        errs.push(["onerror", String(msg), String(src).split("/").pop(), line, col, err && err.name, document.currentScript && document.currentScript.tagName]);
+                        return true;
+                      }};
+                      const onErr = e => errs.push(["listener", e instanceof ErrorEvent, e.defaultPrevented, e.lineno, e.colno, e.error && e.error.name, document.currentScript && document.currentScript.tagName]);
+                      window.addEventListener("error", onErr);
+                      const throwRes = await new Promise(res => {{
+                        const s = document.createElement("script");
+                        s.src = "/throw.js";
+                        s.onload = () => res("load");
+                        s.onerror = () => res("error");
+                        document.body.appendChild(s);
+                      }});
+                      const syntaxRes = await new Promise(res => {{
+                        const s = document.createElement("script");
+                        s.src = "/syntax.js";
+                        s.onload = () => res("load");
+                        s.onerror = () => res("error");
+                        document.body.appendChild(s);
+                      }});
+                      window.removeEventListener("error", onErr);
+                      window.onerror = null;
+
+                      // Illegal receivers.
+                      const illegal = [];
+                      for (const fn of [
+                        () => Performance.prototype.getEntries.call({{}}),
+                        () => Object.getOwnPropertyDescriptor(PerformanceEntry.prototype, "name").get.call({{}}),
+                        () => Object.getOwnPropertyDescriptor(ErrorEvent.prototype, "message").get.call({{}}),
+                        () => Crypto.prototype.randomUUID.call({{}}),
+                        () => StorageManager.prototype.estimate.call({{}}),
+                      ]) {{
+                        try {{ fn(); illegal.push("ok"); }} catch (e) {{ illegal.push(e.name); }}
+                      }}
+                      const rejectedIllegal = await StorageManager.prototype.estimate.call({{}}).then(() => "ok", e => e.name);
+
+                      out.scripts = {{
+                        initAsync,
+                        afterRemoveAsync: probe.async,
+                        attrs: [probe.crossOrigin, probe.referrerPolicy, probe.fetchPriority, probe.integrity, probe.charset, probe.event, probe.htmlFor, probe.getAttribute("for")],
+                        supports: [HTMLScriptElement.supports("classic"), HTMLScriptElement.supports("CLASSIC"), HTMLScriptElement.supports("module")],
+                        log: window.__wapi3Log,
+                        emptyRes,
+                        missRes,
+                        ord: window.__ord,
+                        throwRes,
+                        syntaxRes,
+                        errs,
+                        illegal,
+                        rejectedIllegal,
+                      }};
+                      return out;
+                    }})()"""
+                    page.evaluate(
+                        "window.__r = null; window.__e = null;"
+                        + script
+                        + ".then(r => window.__r = r).catch(e => window.__e = String(e && e.stack || e));"
+                    )
+                    result = None
+                    for _ in range(100):
+                        st = page.evaluate_json("({ d: window.__r !== null, e: window.__e })")
+                        assert st["e"] is None, st["e"]
+                        if st["d"]:
+                            result = page.evaluate_json("window.__r")
+                            break
+                        time.sleep(0.05)
+                    assert result is not None
+
+                    assert result["perf"]["m1Ok"] is True
+                    assert result["perf"]["m2Null"] is True
+                    assert result["perf"]["standaloneCount"] == 0
+                    assert result["perf"]["standaloneOk"] is True
+                    assert result["perf"]["sameIdentity"] is True
+                    assert result["perf"]["gcEntrySurvived"] is True
+                    assert result["perf"]["errs"] == [
+                        "TypeError",
+                        "DataCloneError",
+                        "SyntaxError",
+                        "TypeError",
+                        "TypeError",
+                        "TypeError",
+                    ]
+                    assert result["perf"]["durOk"] is True
+                    assert result["perf"]["byTypeMark"] == ["gc-me", "dup", "dup", "m2", "m1"]
+                    assert result["perf"]["byTypeMeasure"] == [
+                        "dur5",
+                        "dur3",
+                        "dur2",
+                        "dupM",
+                        "dur4",
+                        "dur1",
+                    ]
+                    assert result["perf"]["toJsonOk"] is True
+                    assert result["perf"]["hasBufHandler"] is True
+                    assert result["perf"]["afterClearDup"] == 0
+                    assert result["perf"]["afterClearAll"] == 0
+
+                    assert result["events"] == {
+                        "tsOk": True,
+                        "init": ["a", "c", True, True, False],
+                        "customInit": ["y", True, False, 99],
+                        "eeDef": ["", "", 0, 0, True],
+                        "ee": [True, "boom", "a.js", 3, 7, 42, False],
+                        "abort": [1, "r1", 0, True, "r1", "TimeoutError"],
+                    }
+
+                    assert result["promises"] == {
+                        "storageSame": True,
+                        "usageGrew": True,
+                        "persisted": False,
+                        "persist": False,
+                        "retiredErr": "TypeError",
+                        "cryptoSame": True,
+                        "uuidOk": True,
+                        "sameView": True,
+                        "rndErrs": ["TypeMismatchError", "QuotaExceededError"],
+                        "sha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                        "sha384": 48,
+                        "sha512": 64,
+                        "algErrs": ["TypeError", "NotSupportedError", "NotSupportedError"],
+                        "workerRes": {"marks": 1, "quotaOk": True, "uuidOk": True, "sha256Len": 32},
+                    }
+
+                    assert opaque_done.wait(3)
+                    assert opaque_result == {
+                        "estimate": "TypeError",
+                        "persisted": "TypeError",
+                        "persist": "TypeError",
+                    }
+                    assert result["scripts"]["initAsync"] is True
+                    assert result["scripts"]["afterRemoveAsync"] is False
+                    assert result["scripts"]["attrs"] == [
+                        "use-credentials",
+                        "no-referrer",
+                        "high",
+                        "sha256-abc",
+                        "utf-8",
+                        "onload",
+                        "window",
+                        "window",
+                    ]
+                    assert result["scripts"]["supports"] == [True, False, False]
+                    assert result["scripts"]["log"] == ["tc", "it", "d1", "data-b64"]
+                    assert result["scripts"]["emptyRes"] == "error"
+                    assert result["scripts"]["missRes"] == "error"
+                    assert result["scripts"]["ord"] == [1, 2]
+                    assert result["scripts"]["throwRes"] == "load"
+                    assert result["scripts"]["syntaxRes"] == "load"
+                    assert result["scripts"]["errs"] == [
+                        [
+                            "onerror",
+                            "Uncaught RangeError: boom",
+                            "throw.js",
+                            1,
+                            1,
+                            "RangeError",
+                            "SCRIPT",
+                        ],
+                        ["listener", True, True, 1, 1, "RangeError", "SCRIPT"],
+                        [
+                            "onerror",
+                            "Uncaught SyntaxError: Unexpected token '='",
+                            "syntax.js",
+                            1,
+                            7,
+                            "SyntaxError",
+                            "SCRIPT",
+                        ],
+                        ["listener", True, True, 1, 7, "SyntaxError", "SCRIPT"],
+                    ]
+                    assert result["scripts"]["illegal"] == [
+                        "TypeError",
+                        "TypeError",
+                        "TypeError",
+                        "TypeError",
+                        "ok",
+                    ]
+                    assert result["scripts"]["rejectedIllegal"] == "TypeError"
+
+                    # Replacing document cancels in-flight dynamic script cleanly.
+                    slow_entered.clear()
+                    slow_release.clear()
+                    page.evaluate(
+                        "const s = document.createElement('script'); s.src = '/slow.js'; document.body.appendChild(s);"
+                    )
+                    assert slow_entered.wait(2)
+                    page.replace_document()
+                    slow_release.set()
+                    time.sleep(0.1)
+                    assert page.evaluate_json("window.__wapi3Late === undefined") is True
+    finally:
+        slow_release.set()
+        server.shutdown()
+        thread.join()
+
+
+def test_wapi4_formdata_http_and_xhr():
+    import json
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+    captured: list[dict] = []
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str = "application/octet-stream",
+        ):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/page":
+                self._send(
+                    200,
+                    b"<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>",
+                    "text/html; charset=utf-8",
+                )
+            elif self.path == "/latin1":
+                self._send(200, b"caf\xe9", "application/octet-stream")
+            elif self.path == "/slow":
+                slow_entered.set()
+                slow_release.wait(5)
+                try:
+                    self._send(200, b"late", "text/plain")
+                except OSError:
+                    pass
+            else:
+                self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            with lock:
+                captured.append(
+                    {
+                        "path": self.path,
+                        "contentType": self.headers.get("Content-Type", ""),
+                        "length": len(body),
+                        "body": body.decode("latin-1"),
+                    }
+                )
+            if self.path == "/upload":
+                self._send(
+                    200,
+                    json.dumps(
+                        {
+                            "contentType": self.headers.get("Content-Type", ""),
+                            "length": len(body),
+                        }
+                    ).encode("utf-8"),
+                    "application/json",
+                )
+            elif self.path == "/slow":
+                slow_entered.set()
+                slow_release.wait(5)
+                try:
+                    self._send(200, b"late", "text/plain")
+                except OSError:
+                    pass
+            else:
+                self._send(404, b"not found", "text/plain")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with Browser() as browser:
+            with browser.new_profile() as profile:
+                with profile.new_page() as page:
+                    page.goto(base + "/page", timeout=10, wait_until="load")
+                    script = """(async () => {
+                      const out = {};
+
+                      // 1. FormData CRUD, coercion, identity, iteration
+                      const fd = new FormData();
+                      fd.append("k", "1");
+                      const b = new Blob(["hi"], { type: "text/plain" });
+                      fd.append("b", b);
+                      const origFile = new File(["xyz"], "orig.bin", { type: "application/octet-stream", lastModified: 1700000000000 });
+                      fd.append("f", origFile);
+                      fd.append("f_ren", origFile, "renamed.bin");
+                      fd.append("k", "2");
+
+                      const appendErrs = [];
+                      for (const call of [
+                        () => fd.append("a", "str", "fn.txt"),
+                        () => fd.append("a", "str", undefined),
+                        () => fd.set("a", "str", "fn.txt"),
+                        () => fd.set("a", "str", undefined),
+                      ]) {
+                        try { call(); appendErrs.push("ok"); } catch (e) { appendErrs.push(e.name); }
+                      }
+
+                      fd.set("k", "updated");
+                      const gb1 = fd.get("b");
+                      const gb2 = fd.get("b");
+                      const gf = fd.get("f");
+                      const gr = fd.get("f_ren");
+                      const allF = fd.getAll("f");
+                      const keys = Array.from(fd.keys());
+                      const entryNames = Array.from(fd.entries()).map(([k, v]) => [k, typeof v === "string" ? v : `File:${v.name}`]);
+                      const valueTypes = Array.from(fd.values()).map(v => typeof v === "string" ? v : v.name);
+                      const forEachOut = [];
+                      fd.forEach((v, k, self) => {
+                        forEachOut.push([k, typeof v === "string" ? v : v.name, self === fd]);
+                      });
+                      const iterTag = Object.prototype.toString.call(fd.entries());
+                      fd.delete("b");
+                      const afterDel = [fd.has("b"), fd.get("b"), fd.getAll("b").length];
+                      out.crud = {
+                        appendErrs,
+                        keys,
+                        entryNames,
+                        valueTypes,
+                        forEachOut,
+                        iterTag,
+                        blobCoerced: [gb1 instanceof File, gb1.name, gb1.type, gb1.size, gb1 === gb2],
+                        fileIdentity: [gf === origFile, allF[0] === origFile],
+                        renamed: [gr instanceof File, gr !== origFile, gr.name, gr.type, gr.size, gr.lastModified],
+                        afterDel,
+                      };
+
+                      // 2. FormData(form, submitter)
+                      document.body.innerHTML = `
+                        <form id="f1">
+                          <input name="txt" value="hello">
+                          <input name="dis" value="skip1" disabled>
+                          <fieldset disabled>
+                            <legend><input name="leg" value="keep"></legend>
+                            <input name="fs_dis" value="skip2">
+                          </fieldset>
+                          <datalist><input name="dl_in" value="keep_dl"></datalist>
+                          <input type="checkbox" name="cb" checked>
+                          <input type="checkbox" name="cb_off">
+                          <input type="hidden" name="_charset_">
+                          <input type="hidden" name="empty_h" value="">
+                          <input type="file" name="upfile">
+                          <textarea name="ta">a\nb</textarea>
+                          <select name="sel" multiple>
+                            <option value="o1" selected>1</option>
+                            <option value="o2" selected disabled>2</option>
+                            <option value="o3">3</option>
+                          </select>
+                          <button type="submit" name="sub" value="go" id="sub1">Go</button>
+                          <button type="button" id="btnTypeButton">Btn</button>
+                          <input type="image" name="pic" id="imgNamed">
+                          <input type="image" id="imgUnnamed">
+                          <div id="notBtn"></div>
+                        </form>
+                        <form id="f2"><button type="submit" id="otherSub">Other</button></form>
+                      `;
+                      const f1 = document.getElementById("f1");
+                      const sub1 = document.getElementById("sub1");
+                      const mapEntries = formData => Array.from(formData.entries()).map(([k, v]) =>
+                        typeof v === "string" ? [k, v] : [k, "FILE", v.name, v.type, v.size]
+                      );
+                      const formErrs = [];
+                      for (const call of [
+                        () => new FormData(f1, document.getElementById("notBtn")),
+                        () => new FormData(f1, document.getElementById("btnTypeButton")),
+                        () => new FormData(f1, document.getElementById("otherSub")),
+                        () => new FormData(null),
+                      ]) {
+                        try { call(); formErrs.push("ok"); } catch (e) { formErrs.push(e.name); }
+                      }
+                      out.form = {
+                        base: mapEntries(new FormData(f1)),
+                        withSub: mapEntries(new FormData(f1, sub1)),
+                        withNamedImg: mapEntries(new FormData(f1, document.getElementById("imgNamed"))).slice(-2),
+                        withUnnamedImg: mapEntries(new FormData(f1, document.getElementById("imgUnnamed"))).slice(-2),
+                        undefFormIgnored: Array.from(new FormData(undefined, sub1).entries()).length,
+                        formErrs,
+                      };
+
+                      // 3. Request / Response formData()
+                      const ser = new FormData();
+                      ser.append('q"1', "line1\\nline2");
+                      ser.append("file", new File([new Uint8Array([0, 1, 2])], 'a"b.bin', { type: "application/octet-stream" }));
+                      const req = new Request("/echo", { method: "POST", body: ser });
+                      const reqCt = req.headers.get("content-type");
+                      const parsedReq = await req.formData();
+                      let secondErr = "none";
+                      try { await req.formData(); } catch (e) { secondErr = e.name; }
+                      const pf = parsedReq.get("file");
+                      const urlRes = new Response("a=1&b=hello+world", {
+                        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                      });
+                      const parsedUrl = await urlRes.formData();
+                      let badCtErr = "none";
+                      try {
+                        await new Response("x", { headers: { "Content-Type": "plain" } }).formData();
+                      } catch (e) {
+                        badCtErr = e.name;
+                      }
+                      out.http = {
+                        isMultipart: reqCt.startsWith("multipart/form-data; boundary="),
+                        bodyUsed: req.bodyUsed,
+                        secondErr,
+                        parsedTextRaw: parsedReq.get('q"1'),
+                        parsedTextEscaped: parsedReq.get("q%221"),
+                        parsedFile: [pf instanceof File, pf.name, pf.type, pf.size],
+                        urlEntries: Array.from(parsedUrl.entries()),
+                        badCtErr,
+                      };
+
+                      // 4. XMLHttpRequest.overrideMimeType & upload
+                      const runXhr = (method, url, body, setup) => new Promise(resolve => {
+                        const xhr = new XMLHttpRequest();
+                        const uploadEvents = [];
+                        for (const ev of ["loadstart", "progress", "load", "error", "abort", "timeout", "loadend"]) {
+                          xhr.upload.addEventListener(ev, e => {
+                            uploadEvents.push([ev, e.lengthComputable, e.loaded, e.total]);
+                          });
+                        }
+                        if (setup) setup(xhr);
+                        xhr.open(method, url);
+                        xhr.onload = () => resolve({ xhr, uploadEvents });
+                        xhr.onabort = () => resolve({ xhr, uploadEvents, aborted: true });
+                        xhr.onerror = () => resolve({ xhr, uploadEvents, failed: true });
+                        xhr.send(body);
+                      });
+
+                      const latin = await runXhr("GET", "/latin1", null, x => {
+                        x.overrideMimeType("text/plain; charset=iso-8859-1");
+                      });
+                      const latinText = latin.xhr.responseText;
+                      const latinHeaderCt = latin.xhr.getResponseHeader("content-type");
+                      let overrideDoneErr = "none";
+                      try { latin.xhr.overrideMimeType("text/plain"); } catch (e) { overrideDoneErr = e.name; }
+                      // Reopen on the same instance preserves overrideMimeType.
+                      latin.xhr.open("GET", "/latin1");
+                      const afterReopenText = await new Promise(resolve => {
+                        latin.xhr.onload = () => resolve(latin.xhr.responseText);
+                        latin.xhr.send();
+                      });
+                      const badMimeBlob = await runXhr("GET", "/latin1", null, x => {
+                        x.responseType = "blob";
+                        x.overrideMimeType("not valid mime");
+                      });
+                      const postFd = new FormData();
+                      postFd.append("hello", "world");
+                      const uploaded = await runXhr("POST", "/upload", postFd);
+                      const uploadMeta = JSON.parse(uploaded.xhr.responseText);
+                      const probeXhr = new XMLHttpRequest();
+                      const uploadTypes = [
+                        probeXhr.upload === probeXhr.upload,
+                        probeXhr.upload instanceof XMLHttpRequestUpload,
+                        probeXhr.upload instanceof XMLHttpRequestEventTarget,
+                        probeXhr.upload instanceof EventTarget,
+                      ];
+
+                      const illegal = [];
+                      for (const fn of [
+                        () => FormData.prototype.get.call({}, "a"),
+                        () => XMLHttpRequest.prototype.overrideMimeType.call({}, "text/plain"),
+                        () => Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, "upload").get.call({}),
+                      ]) {
+                        try { fn(); illegal.push("ok"); } catch (e) { illegal.push(e.name); }
+                      }
+
+                      out.xhr = {
+                        latinText,
+                        latinHeaderCt,
+                        overrideDoneErr,
+                        afterReopenText,
+                        badMimeBlobType: badMimeBlob.xhr.response.type,
+                        getUploadEvents: latin.uploadEvents,
+                        postUploadEvents: uploaded.uploadEvents,
+                        uploadLenPositive: uploadMeta.length > 0 && uploadMeta.contentType.startsWith("multipart/form-data; boundary="),
+                        uploadTypes,
+                        illegal,
+                      };
+                      return out;
+                    })()"""
+                    page.evaluate(
+                        "window.__r = null; window.__e = null;"
+                        + script
+                        + ".then(r => window.__r = r).catch(e => window.__e = String(e && e.stack || e));"
+                    )
+                    result = None
+                    for _ in range(100):
+                        st = page.evaluate_json("({ d: window.__r !== null, e: window.__e })")
+                        assert st["e"] is None, st["e"]
+                        if st["d"]:
+                            result = page.evaluate_json("window.__r")
+                            break
+                        time.sleep(0.05)
+                    assert result is not None
+
+                    assert result["crud"] == {
+                        "appendErrs": ["TypeError", "TypeError", "TypeError", "TypeError"],
+                        "keys": ["k", "b", "f", "f_ren"],
+                        "entryNames": [
+                            ["k", "updated"],
+                            ["b", "File:blob"],
+                            ["f", "File:orig.bin"],
+                            ["f_ren", "File:renamed.bin"],
+                        ],
+                        "valueTypes": ["updated", "blob", "orig.bin", "renamed.bin"],
+                        "forEachOut": [
+                            ["k", "updated", True],
+                            ["b", "blob", True],
+                            ["f", "orig.bin", True],
+                            ["f_ren", "renamed.bin", True],
+                        ],
+                        "iterTag": "[object FormData Iterator]",
+                        "blobCoerced": [True, "blob", "text/plain", 2, True],
+                        "fileIdentity": [True, True],
+                        "renamed": [
+                            True,
+                            True,
+                            "renamed.bin",
+                            "application/octet-stream",
+                            3,
+                            1700000000000,
+                        ],
+                        "afterDel": [False, None, 0],
+                    }
+
+                    expected_base = [
+                        ["txt", "hello"],
+                        ["leg", "keep"],
+                        ["dl_in", "keep_dl"],
+                        ["cb", "on"],
+                        ["_charset_", "UTF-8"],
+                        ["empty_h", ""],
+                        ["upfile", "FILE", "", "application/octet-stream", 0],
+                        ["ta", "a\nb"],
+                        ["sel", "o1"],
+                    ]
+                    assert result["form"] == {
+                        "base": expected_base,
+                        "withSub": [*expected_base, ["sub", "go"]],
+                        "withNamedImg": [["pic.x", "0"], ["pic.y", "0"]],
+                        "withUnnamedImg": [["x", "0"], ["y", "0"]],
+                        "undefFormIgnored": 0,
+                        "formErrs": ["TypeError", "TypeError", "NotFoundError", "TypeError"],
+                    }
+
+                    assert result["http"] == {
+                        "isMultipart": True,
+                        "bodyUsed": True,
+                        "secondErr": "TypeError",
+                        "parsedTextRaw": None,
+                        "parsedTextEscaped": "line1\r\nline2",
+                        "parsedFile": [True, "a%22b.bin", "application/octet-stream", 3],
+                        "urlEntries": [["a", "1"], ["b", "hello world"]],
+                        "badCtErr": "TypeError",
+                    }
+
+                    assert result["xhr"]["latinText"] == "café"
+                    assert result["xhr"]["latinHeaderCt"] == "application/octet-stream"
+                    assert result["xhr"]["overrideDoneErr"] == "InvalidStateError"
+                    assert result["xhr"]["afterReopenText"] == "café"
+                    assert result["xhr"]["badMimeBlobType"] == "application/octet-stream"
+                    assert result["xhr"]["getUploadEvents"] == []
+                    with lock:
+                        sent_len = captured[0]["length"]
+                        assert b'name="hello"\r\n\r\nworld\r\n' in captured[0]["body"].encode(
+                            "latin-1"
+                        )
+                    assert result["xhr"]["postUploadEvents"] == [
+                        ["loadstart", True, 0, sent_len],
+                        ["progress", True, sent_len, sent_len],
+                        ["load", True, sent_len, sent_len],
+                        ["loadend", True, sent_len, sent_len],
+                    ]
+                    assert result["xhr"]["uploadLenPositive"] is True
+                    assert result["xhr"]["uploadTypes"] == [True, True, True, True]
+                    assert result["xhr"]["illegal"] == ["TypeError", "TypeError", "TypeError"]
+
+                    # Aborting an active POST fires upload abort + loadend before xhr abort + loadend.
+                    slow_entered.clear()
+                    slow_release.clear()
+                    page.evaluate(
+                        """
+                        window.__abortLog = [];
+                        const ax = new XMLHttpRequest();
+                        for (const ev of ["abort", "loadend"]) {
+                          ax.upload.addEventListener(ev, () => window.__abortLog.push("u:" + ev));
+                          ax.addEventListener(ev, () => window.__abortLog.push("x:" + ev));
+                        }
+                        ax.open("POST", "/slow");
+                        ax.send("payload");
+                        window.__abortXhr = ax;
+                        """
+                    )
+                    assert slow_entered.wait(2)
+                    page.evaluate("window.__abortXhr.abort();")
+                    assert page.evaluate_json("window.__abortLog") == [
+                        "u:abort",
+                        "u:loadend",
+                        "x:abort",
+                        "x:loadend",
+                    ]
+                    slow_release.set()
+    finally:
+        slow_release.set()
+        server.shutdown()
+        thread.join()
+
+
+def test_wapi5_collections_messaging_and_workers():
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+    opaque_done = threading.Event()
+    opaque_result: dict = {}
+    hits: list[str] = []
+    lock = threading.Lock()
+
+    worker_imp = """
+    self.log = [];
+    const res = {};
+    res.empty = importScripts();
+    try { importScripts("/side.js", "http://[invalid"); res.badUrl = "ok"; } catch (e) { res.badUrl = e.name; }
+    res.afterBadUrl = self.log.slice();
+    try { importScripts("/a.js", "/missing.js"); res.aThenMissing = "ok"; } catch (e) { res.aThenMissing = e.name; }
+    res.afterAThenMissing = self.log.slice();
+    importScripts("/a.js", "/b.js");
+    try { importScripts("/throw.js", "/after.js"); res.throwImp = "ok"; } catch (e) { res.throwImp = e.name + ":" + e.message; }
+    res.afterThrow = self.log.slice();
+    const blobUrl = URL.createObjectURL(new Blob(["self.log.push('blob');"], {type:"text/javascript"}));
+    importScripts(blobUrl);
+    importScripts("data:text/javascript,self.log.push(%27data%27)%3B");
+    try { importScripts("/bad_mime.txt"); res.badMime = "ok"; } catch (e) { res.badMime = e.name; }
+    res.finalLog = self.log.slice();
+    (async () => {
+      const f = await (await fetch("/api")).json();
+      res.fetchOk = f.ok;
+      const bc = new BroadcastChannel("wch");
+      bc.onmessage = e => {
+        res.bcGot = [e.data, e.origin === self.origin, e.source === null];
+        bc.postMessage("from-worker");
+        postMessage(res);
+      };
+      postMessage({ ready: true });
+    })();
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, status: int, body: bytes, ctype: str = "text/javascript"):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if self.path == "/opaque":
+                opaque_result.update(json.loads(body.decode("utf-8")))
+                opaque_done.set()
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                return
+            self._send(404, b"not found", "text/plain")
+
+        def do_GET(self):
+            with lock:
+                hits.append(self.path)
+            if self.path == "/page":
+                self._send(
+                    200,
+                    b"<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>",
+                    "text/html; charset=utf-8",
+                )
+            elif self.path == "/w_imp.js":
+                self._send(200, worker_imp.encode("utf-8"))
+            elif self.path == "/w_err.js":
+                self._send(200, b'throw new RangeError("wboom");\n')
+            elif self.path == "/w_err_handled.js":
+                self._send(
+                    200,
+                    b"self.onerror = () => true;"
+                    b' setTimeout(() => { throw new Error("suppressed"); }, 10);'
+                    b' setTimeout(() => postMessage("alive"), 50);\n',
+                )
+            elif self.path == "/w_slow.js":
+                self._send(200, b'importScripts("/slow.js"); postMessage("done");\n')
+            elif self.path == "/slow.js":
+                slow_entered.set()
+                slow_release.wait(5)
+                try:
+                    self._send(200, b"self.slowDone = true;\n")
+                except OSError:
+                    pass
+            elif self.path == "/a.js":
+                self._send(200, b'self.log.push("a"); var fromA = 10;\n')
+            elif self.path == "/b.js":
+                self._send(200, b'self.log.push("b:" + fromA);\n')
+            elif self.path == "/side.js":
+                self._send(200, b'self.log.push("side");\n')
+            elif self.path == "/throw.js":
+                self._send(200, b'self.log.push("pre-throw"); throw new TypeError("imp-boom");\n')
+            elif self.path == "/after.js":
+                self._send(200, b'self.log.push("after");\n')
+            elif self.path == "/bad_mime.txt":
+                self._send(200, b'self.log.push("bad-mime");\n', "text/html")
+            elif self.path == "/api":
+                self._send(200, b'{"ok":true}', "application/json")
+            else:
+                self._send(404, b"no", "text/plain")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with Browser() as browser:
+            with browser.new_profile() as profile, browser.new_profile() as other_profile:
+                with (
+                    profile.new_page() as page,
+                    profile.new_page() as sibling,
+                    other_profile.new_page() as other_page,
+                ):
+                    page.goto(base + "/page", timeout=10, wait_until="load")
+                    sibling.goto(base + "/page", timeout=10, wait_until="load")
+                    other_page.goto(base + "/page", timeout=10, wait_until="load")
+
+                    sibling.evaluate(
+                        """
+                        window.__bcGot = [];
+                        const sbc = new BroadcastChannel("cross");
+                        sbc.onmessage = e => window.__bcGot.push(e.data);
+                        """
+                    )
+                    other_page.evaluate(
+                        """
+                        window.__bcGot = [];
+                        const obc = new BroadcastChannel("cross");
+                        obc.onmessage = e => window.__bcGot.push(e.data);
+                        """
+                    )
+
+                    script = f"""(async () => {{
+                      const out = {{}};
+
+                      // 1. NamedNodeMap & Attr
+                      const el = document.createElement("div");
+                      el.setAttribute("ID", "v1");
+                      el.setAttribute("length", "lenval");
+                      const a = el.getAttributeNode("ID");
+                      const attrs = el.attributes;
+                      const nm = {{
+                        sameMap: el.attributes === attrs,
+                        sameAttr: attrs[0] === a && attrs.item(0) === a && attrs.getNamedItem("ID") === a && attrs["id"] === a,
+                        nonMaskingLength: typeof attrs.length === "number" && attrs.length === 2,
+                        getLenAttr: attrs.getNamedItem("length").value,
+                        inLength: "length" in attrs,
+                        attrProps: [a.name, a.localName, a.prefix, a.namespaceURI, a.value, a.specified, a.ownerElement === el, a.nodeType, a.nodeName, a.nodeValue, a.textContent, a.parentNode, a.childNodes.length],
+                      }};
+                      a.value = "v2"; nm.afterVal = el.getAttribute("id");
+                      a.nodeValue = "v3"; nm.afterNodeVal = el.getAttribute("id");
+                      a.textContent = "v4"; nm.afterTC = el.getAttribute("id");
+                      el.setAttribute("id", "v5"); nm.sameAfterSetAttr = [a.value, el.getAttributeNode("id") === a];
+                      const el2 = document.createElement("span");
+                      try {{ el2.setAttributeNode(a); nm.inUseErr = "ok"; }} catch (e) {{ nm.inUseErr = e.name; }}
+                      nm.reSetSame = el.setAttributeNode(a) === a;
+                      const a2 = document.createAttribute("ID");
+                      nm.createdAttr = [a2.name, a2.value, a2.ownerElement, a2.ownerDocument === document];
+                      const replaced = el.setAttributeNode(a2);
+                      nm.replaced = [replaced === a, a.ownerElement, a.value, a2.ownerElement === el, el.getAttributeNode("id") === a2];
+                      try {{ el.removeAttributeNode(a); nm.rmMissingNodeErr = "ok"; }} catch (e) {{ nm.rmMissingNodeErr = e.name; }}
+                      try {{ attrs.removeNamedItem("nope"); nm.rmMissingItemErr = "ok"; }} catch (e) {{ nm.rmMissingItemErr = e.name; }}
+                      const nsA = document.createAttributeNS("http://example.com/ns", "p:foo");
+                      nsA.value = "nsv";
+                      el.setAttributeNodeNS(nsA);
+                      nm.ns = [
+                        nsA.prefix, nsA.localName, nsA.name, nsA.namespaceURI,
+                        attrs.getNamedItemNS("http://example.com/ns", "foo") === nsA,
+                        attrs.getNamedItem("p:foo") === nsA,
+                        attrs.removeNamedItemNS("http://example.com/ns", "foo") === nsA,
+                        nsA.ownerElement === null,
+                      ];
+                      const clonedA = a2.cloneNode();
+                      nm.cloned = [clonedA !== a2, clonedA.ownerElement === null, clonedA.name, clonedA.value];
+                      try {{ document.createAttribute("a b"); nm.badCreate = "ok"; }} catch (e) {{ nm.badCreate = e.name; }}
+                      nm.iter = Array.from(attrs).map(x => x.name);
+                      out.namedNodeMap = nm;
+
+                      // 2. FileList & input.files
+                      const ti = document.createElement("input");
+                      const fi = document.createElement("input"); fi.type = "file";
+                      const fl1 = fi.files;
+                      let setNullErr = "ok", setObjErr = "ok";
+                      try {{ fi.files = null; }} catch (e) {{ setNullErr = e.name; }}
+                      try {{ fi.files = {{}}; }} catch (e) {{ setObjErr = e.name; }}
+                      fi.type = "text";
+                      const filesWhenText = fi.files;
+                      fi.type = "file";
+                      const fl2 = fi.files;
+                      out.fileList = {{
+                        textInputFiles: ti.files,
+                        isFileList: fl1 instanceof FileList,
+                        sameObj: fi.files === fl2,
+                        sameAfterToggle: fl1 === fl2,
+                        lenAndItem: [fl1.length, fl1.item(0), fl1[0], Array.from(fl1).length],
+                        setNullErr, setObjErr, filesWhenText,
+                      }};
+
+                      // 3. MessageEvent
+                      const mc = new MessageChannel();
+                      const meDef = new MessageEvent("message");
+                      const pArr = [mc.port1];
+                      const me = new MessageEvent("msg", {{ data: {{ k: 1 }}, origin: "https://a.test", lastEventId: "42", source: window, ports: pArr }});
+                      let badSrc = "ok", badPort = "ok";
+                      try {{ new MessageEvent("m", {{ source: el }}); }} catch (e) {{ badSrc = e.name; }}
+                      try {{ new MessageEvent("m", {{ ports: [{{}}] }}); }} catch (e) {{ badPort = e.name; }}
+                      meDef.initMessageEvent("m2", true, true, "hi", "https://b.test", "9", mc.port2, [mc.port1]);
+                      const emptyEv = new MessageEvent("x");
+                      let initDuring = null;
+                      const et = new EventTarget();
+                      et.addEventListener("m2", e => {{
+                        e.initMessageEvent("ignored", false, false, "mutated", "https://bad.test", "0", null, []);
+                        initDuring = [e.type, e.data, e.origin, e.lastEventId];
+                      }});
+                      et.dispatchEvent(meDef);
+                      out.messageEvent = {{
+                        def: [meDef.type, meDef.bubbles, meDef.cancelable, meDef.data, meDef.origin, meDef.lastEventId, meDef.source === mc.port2, meDef.ports.length, Object.isFrozen(meDef.ports)],
+                        initEmpty: [emptyEv.data, emptyEv.origin, emptyEv.lastEventId, emptyEv.source, emptyEv.ports.length, Object.isFrozen(emptyEv.ports), emptyEv.ports === emptyEv.ports, emptyEv.isTrusted],
+                        ctor: [me.type, me.data.k, me.origin, me.lastEventId, me.source === window, me.ports !== pArr, me.ports[0] === mc.port1, Object.isFrozen(me.ports)],
+                        badSrc, badPort, initDuring,
+                      }};
+
+                      // 4. BroadcastChannel (same page + cross-page + opaque)
+                      const crossSender = new BroadcastChannel("cross");
+                      crossSender.postMessage("hello-sibling");
+                      crossSender.close();
+                      const bc1 = new BroadcastChannel("demo");
+                      const bc2 = new BroadcastChannel("demo");
+                      const bcOther = new BroadcastChannel("other");
+                      const bcGot = [];
+                      bc1.onmessage = e => bcGot.push(["bc1", e.data]);
+                      bcOther.onmessage = e => bcGot.push(["other", e.data]);
+                      const bcP = new Promise(r => bc2.onmessage = e => r([e.data, e.origin === location.origin, e.source === null, e.lastEventId, e.ports.length, Object.isFrozen(e.ports), e.isTrusted]));
+                      bc1.postMessage({{ n: 7 }});
+                      const bc2Msg = await bcP;
+                      bc1.close();
+                      bc1.close();
+                      let closedPost = "ok";
+                      try {{ bc1.postMessage("x"); }} catch (e) {{ closedPost = e.name; }}
+                      const opFrame = document.createElement("iframe");
+                      opFrame.setAttribute("sandbox", "allow-scripts");
+                      opFrame.srcdoc = `<script>(async()=>{{
+                        const a = new BroadcastChannel("op"); const b = new BroadcastChannel("op");
+                        let got = false; b.onmessage = () => {{ got = true; }};
+                        a.postMessage(1);
+                        await new Promise(r => setTimeout(r, 80));
+                        await fetch("{base}/opaque", {{ method: "POST", body: JSON.stringify({{ origin: window.origin, opaqueSelfDelivered: got }}) }});
+                      }})();<\\/script>`;
+                      document.body.appendChild(opFrame);
+                      out.broadcast = {{ name: bc1.name, isET: bc1 instanceof EventTarget, bc2Msg, bcGot, closedPost }};
+                      bc2.close(); bcOther.close();
+
+                      // 5. structuredClone & MessagePort edge cases + cross-realm
+                      const ab = new ArrayBuffer(8);
+                      const mc2 = new MessageChannel();
+                      let fnCloneErr = "ok", dupPortErr = "ok", badTrErr = "ok", selfPortErr = "ok", peerPortErr = "ok";
+                      try {{ structuredClone({{ fn: () => {{}} }}, {{ transfer: [ab, mc2.port1] }}); }} catch (e) {{ fnCloneErr = e.name; }}
+                      const abAliveAfterFn = ab.byteLength;
+                      try {{ structuredClone(mc2.port1, {{ transfer: [mc2.port1, mc2.port1] }}); }} catch (e) {{ dupPortErr = e.name; }}
+                      try {{ structuredClone(ab, {{ transfer: [ab, {{}}] }}); }} catch (e) {{ badTrErr = e.name; }}
+                      try {{ mc2.port1.postMessage("x", [mc2.port1]); }} catch (e) {{ selfPortErr = e.name; }}
+                      try {{ mc2.port1.postMessage("x", [mc2.port2]); }} catch (e) {{ peerPortErr = e.name; }}
+                      const ifr = document.createElement("iframe");
+                      document.body.appendChild(ifr);
+                      const mc3 = new MessageChannel();
+                      const ab2 = new ArrayBuffer(4);
+                      const cr = ifr.contentWindow.structuredClone({{ ab: ab2, b: new Blob(["x"]), p: mc3.port1 }}, {{ transfer: [ab2, mc3.port1] }});
+                      out.clone = {{
+                        fnCloneErr, abAliveAfterFn, dupPortErr, badTrErr, selfPortErr, peerPortErr,
+                        crossRealm: [
+                          cr instanceof ifr.contentWindow.Object,
+                          cr.ab instanceof ifr.contentWindow.ArrayBuffer,
+                          cr.b instanceof ifr.contentWindow.Blob,
+                          cr.p instanceof ifr.contentWindow.MessagePort,
+                          ab2.byteLength === 0,
+                        ],
+                      }};
+
+                      // 6. Worker importScripts + fetch + BroadcastChannel + errors
+                      const wbc = new BroadcastChannel("wch");
+                      const wbcBack = new Promise(r => wbc.onmessage = e => r(e.data));
+                      const wRes = await new Promise(resolve => {{
+                        const w = new Worker("/w_imp.js");
+                        w.onmessage = e => {{
+                          if (e.data && e.data.ready) wbc.postMessage("to-worker");
+                          else {{ w.terminate(); resolve(e.data); }}
+                        }};
+                      }});
+                      wRes.bcBack = await wbcBack;
+                      wbc.close();
+                      const wErr = await new Promise(resolve => {{
+                        const w = new Worker("/w_err.js");
+                        w.onerror = e => {{ w.terminate(); resolve([e instanceof ErrorEvent, e.type, e.message, e.filename.split("/").pop(), e.lineno, e.colno]); }};
+                      }});
+                      const wHandled = await new Promise(resolve => {{
+                        const w = new Worker("/w_err_handled.js");
+                        let parentErr = false;
+                        w.onerror = () => {{ parentErr = true; }};
+                        w.onmessage = e => {{ w.terminate(); resolve([e.data, parentErr]); }};
+                      }});
+                      out.worker = {{ wRes, wErr, wHandled }};
+                      return out;
+                    }})()"""
+                    page.evaluate(
+                        "window.__r = null; window.__e = null;"
+                        + script
+                        + ".then(r => window.__r = r).catch(e => window.__e = String(e && e.stack || e));"
+                    )
+                    result = None
+                    for _ in range(160):
+                        st = page.evaluate_json("({ d: window.__r !== null, e: window.__e })")
+                        assert st["e"] is None, st["e"]
+                        if st["d"]:
+                            result = page.evaluate_json("window.__r")
+                            break
+                        time.sleep(0.05)
+                    assert result is not None
+
+                    assert opaque_done.wait(3)
+                    assert opaque_result == {"origin": "null", "opaqueSelfDelivered": True}
+                    assert sibling.wait_for("window.__bcGot.length === 1", timeout=3) is None
+                    assert sibling.evaluate_json("window.__bcGot") == ["hello-sibling"]
+                    time.sleep(0.1)
+                    assert other_page.evaluate_json("window.__bcGot") == []
+
+                    assert result["namedNodeMap"] == {
+                        "sameMap": True,
+                        "sameAttr": True,
+                        "nonMaskingLength": True,
+                        "getLenAttr": "lenval",
+                        "inLength": True,
+                        "attrProps": [
+                            "id",
+                            "id",
+                            None,
+                            None,
+                            "v1",
+                            True,
+                            True,
+                            2,
+                            "id",
+                            "v1",
+                            "v1",
+                            None,
+                            0,
+                        ],
+                        "afterVal": "v2",
+                        "afterNodeVal": "v3",
+                        "afterTC": "v4",
+                        "sameAfterSetAttr": ["v5", True],
+                        "inUseErr": "InUseAttributeError",
+                        "reSetSame": True,
+                        "createdAttr": ["id", "", None, True],
+                        "replaced": [True, None, "v5", True, True],
+                        "rmMissingNodeErr": "NotFoundError",
+                        "rmMissingItemErr": "NotFoundError",
+                        "ns": [
+                            "p",
+                            "foo",
+                            "p:foo",
+                            "http://example.com/ns",
+                            True,
+                            True,
+                            True,
+                            True,
+                        ],
+                        "cloned": [True, True, "id", ""],
+                        "badCreate": "InvalidCharacterError",
+                        "iter": ["id", "length"],
+                    }
+                    assert result["fileList"] == {
+                        "textInputFiles": None,
+                        "isFileList": True,
+                        "sameObj": True,
+                        "sameAfterToggle": False,
+                        "lenAndItem": [0, None, None, 0],
+                        "setNullErr": "ok",
+                        "setObjErr": "TypeError",
+                        "filesWhenText": None,
+                    }
+                    assert result["messageEvent"] == {
+                        "def": ["m2", True, True, "hi", "https://b.test", "9", True, 1, True],
+                        "initEmpty": [None, "", "", None, 0, True, True, False],
+                        "ctor": ["msg", 1, "https://a.test", "42", True, True, True, True],
+                        "badSrc": "TypeError",
+                        "badPort": "TypeError",
+                        "initDuring": ["m2", "hi", "https://b.test", "9"],
+                    }
+                    assert result["broadcast"] == {
+                        "name": "demo",
+                        "isET": True,
+                        "bc2Msg": [{"n": 7}, True, True, "", 0, True, True],
+                        "bcGot": [],
+                        "closedPost": "InvalidStateError",
+                    }
+                    assert result["clone"] == {
+                        "fnCloneErr": "DataCloneError",
+                        "abAliveAfterFn": 8,
+                        "dupPortErr": "DataCloneError",
+                        "badTrErr": "DataCloneError",
+                        "selfPortErr": "DataCloneError",
+                        "peerPortErr": "ok",
+                        "crossRealm": [True, True, True, True, True],
+                    }
+                    assert result["worker"] == {
+                        "wRes": {
+                            "badUrl": "SyntaxError",
+                            "afterBadUrl": [],
+                            "aThenMissing": "NetworkError",
+                            "afterAThenMissing": ["a"],
+                            "throwImp": "TypeError:imp-boom",
+                            "afterThrow": ["a", "a", "b:10", "pre-throw"],
+                            "badMime": "NetworkError",
+                            "finalLog": ["a", "a", "b:10", "pre-throw", "blob", "data"],
+                            "fetchOk": True,
+                            "bcGot": ["to-worker", True, True],
+                            "bcBack": "from-worker",
+                        },
+                        "wErr": [True, "error", "Uncaught RangeError: wboom", "w_err.js", 1, 1],
+                        "wHandled": ["alive", False],
+                    }
+                    with lock:
+                        assert "/side.js" not in hits
+                        assert "/after.js" not in hits
+
+                    # Terminating a worker blocked inside importScripts must return promptly.
+                    slow_entered.clear()
+                    slow_release.clear()
+                    page.evaluate('window.__sw = new Worker("/w_slow.js");')
+                    assert slow_entered.wait(3)
+                    t0 = time.monotonic()
+                    page.evaluate("window.__sw.terminate();")
+                    assert time.monotonic() - t0 < 2.0
+                    slow_release.set()
+    finally:
+        slow_release.set()
+        server.shutdown()
+        thread.join()
+
+
+def test_wapi6_cssom_geometry_canvas_and_svg():
+    html = r"""<!doctype html><html><head><meta charset="utf-8">
+    <style title="main">body { margin: 0; } .hid { width: 100px; height: 100px; overflow: hidden; } .in { width: 250px; height: 300px; }</style>
+    <style>.plain { color: red; }</style>
+    </head><body>
+    <div id="sc" class="hid"><div class="in"></div></div>
+    <div id="nosc" style="width:100px;height:100px;"></div>
+    <svg id="s1" width="200" height="100" viewBox="0 0 100 50">
+      <g id="g1" transform="translate(10, 20) scale(2)">
+        <rect id="r1" x="5" y="6" width="10" height="20" transform="translate(3, 4)"></rect>
+      </g>
+    </svg>
+    <svg id="s2" width="100" height="100"></svg>
+    </body></html>"""
+    with Browser() as browser, browser.new_profile() as profile, profile.new_page() as page:
+        page.set_content(html)
+        result = page.evaluate_json(r"""(() => {
+          const out = {};
+
+          // 1. CSS.escape & CSS.supports
+          out.css = {
+            esc: [
+              CSS.escape(""), CSS.escape("1abc"), CSS.escape("-1abc"), CSS.escape("-"),
+              CSS.escape("--a"), CSS.escape("a.b#c:d"), CSS.escape("a\0b"),
+              CSS.escape("\x01\x1f\x7f"), CSS.escape("foo bar"), CSS.escape("-0"), CSS.escape("0"),
+            ],
+            sup2: [
+              CSS.supports("display", "flex"), CSS.supports("display", "grid"),
+              CSS.supports("display", "bogus"), CSS.supports("--foo", "bar"),
+              CSS.supports("--foo", ""), CSS.supports("color", "red"),
+              CSS.supports("color", "red !important"), CSS.supports("bogus-prop", "1"),
+            ],
+            sup1: [
+              CSS.supports("(display: flex)"), CSS.supports("display: flex"),
+              CSS.supports("not (display: bogus)"), CSS.supports("(display: flex) and (color: red)"),
+              CSS.supports("(display: bogus) or (color: red)"), CSS.supports("(display: bogus) and (color: red)"),
+              CSS.supports("((display: flex))"), CSS.supports("(color: red !important)"),
+              CSS.supports("not (display: flex)"),
+            ],
+          };
+
+          // 2. StyleSheet.title, addRule/removeRule, scrollTop/scrollLeft
+          const sh0 = document.styleSheets[0];
+          const sh1 = document.styleSheets[1];
+          const addRet = sh1.addRule("div", "color: blue");
+          const addRetIdx = sh1.addRule("span", "color: green", 0);
+          const rulesAfterAdd = Array.from(sh1.cssRules).map(r => r.selectorText);
+          sh1.removeRule(0);
+          const rulesAfterRm0 = Array.from(sh1.cssRules).map(r => r.selectorText);
+          sh1.removeRule();
+          const rulesAfterRmDef = Array.from(sh1.cssRules).map(r => r.selectorText);
+          let rmOob = "ok";
+          try { sh1.removeRule(99); } catch (e) { rmOob = e.name; }
+          const sc = document.getElementById("sc");
+          const nosc = document.getElementById("nosc");
+          const det = document.createElement("div");
+          sc.scrollTop = 50; sc.scrollLeft = 40;
+          const scValid = [sc.scrollTop, sc.scrollLeft];
+          sc.scrollTop = -10; sc.scrollLeft = -5;
+          const scNeg = [sc.scrollTop, sc.scrollLeft];
+          sc.scrollTop = 9999; sc.scrollLeft = 9999;
+          const scMax = [sc.scrollTop, sc.scrollLeft];
+          sc.scrollTop = NaN; sc.scrollLeft = Infinity;
+          const scNonFin = [sc.scrollTop, sc.scrollLeft];
+          nosc.scrollTop = 20; det.scrollTop = 20;
+          out.cssomScroll = {
+            titles: [sh0.title, sh1.title],
+            addRet, addRetIdx, rulesAfterAdd, rulesAfterRm0, rulesAfterRmDef, rmOob,
+            scValid, scNeg, scMax, scNonFin, noscTop: nosc.scrollTop, detTop: det.scrollTop,
+          };
+
+          // 3. DOMMatrix / DOMMatrixReadOnly / DOMPoint.matrixTransform / DOMQuad
+          const m2d = new DOMMatrix([1, 2, 3, 4, 5, 6]);
+          const m3d = new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1]);
+          const mStr = new DOMMatrix("translate(10px, 20px) scale(2)");
+          let badSeq = "ok", badStr = "ok", badConflict = "ok", badIs2d = "ok", nanStrErr = "ok", pctErr = "ok";
+          try { new DOMMatrix([1,2,3]); } catch (e) { badSeq = e.name; }
+          try { new DOMMatrix("bogus(1)"); } catch (e) { badStr = e.name; }
+          try { DOMMatrix.fromMatrix({ a: 2, m11: 3 }); } catch (e) { badConflict = e.name; }
+          try { DOMMatrix.fromMatrix({ is2D: true, m13: 1 }); } catch (e) { badIs2d = e.name; }
+          try { new DOMMatrix([NaN,0,0,1,0,0]).toString(); } catch (e) { nanStrErr = e.name; }
+          try { new DOMMatrix("translate(10%)"); } catch (e) { pctErr = e.name; }
+          const mMut = new DOMMatrix();
+          mMut.m13 = 1; const is2dAfter = mMut.is2D; mMut.m13 = 0; const is2dReset = mMut.is2D;
+          const mSing = new DOMMatrix([0,0,0,0,0,0]).inverse();
+          const mNan = new DOMMatrix([NaN,0,0,1,0,0]);
+          const mInv = new DOMMatrix([2,0,0,4,10,20]).inverse();
+          const pt = new DOMPointReadOnly(1, 2, 3, 1).matrixTransform({ m41: 10, m42: 20, m43: 30 });
+          const q = DOMQuad.fromRect({ x: 10, y: 20, width: 30, height: 40 });
+          const qj = q.toJSON();
+          q.p2.x = 50;
+          const scM = structuredClone(m2d);
+          const scQ = structuredClone(q);
+          out.geom = {
+            m2d: [m2d.a, m2d.b, m2d.c, m2d.d, m2d.e, m2d.f, m2d.is2D, m2d.isIdentity, m2d.toString()],
+            m3d: [m3d.m41, m3d.m42, m3d.m43, m3d.is2D, m3d.toString()],
+            mStr: [mStr.a, mStr.d, mStr.e, mStr.f, mStr.is2D],
+            errs: [badSeq, badStr, badConflict, badIs2d, nanStrErr, pctErr],
+            is2dSticky: [is2dAfter, is2dReset],
+            sing: [Number.isNaN(mSing.m11), Number.isNaN(mSing.m44), mSing.is2D],
+            nanJson: [Number.isNaN(mNan.toJSON().a), mNan.toJSON().is2D],
+            inv: [mInv.a, mInv.d, mInv.e, mInv.f],
+            f64: [m2d.toFloat64Array() instanceof Float64Array, DOMMatrix.fromFloat64Array(m2d.toFloat64Array()).e],
+            pt: [pt.x, pt.y, pt.z, pt.w, pt instanceof DOMPoint],
+            quad: [q.p1 === q.p1, qj.p1 === q.p1, q.getBounds().width, scM instanceof DOMMatrix, scM.e, scQ instanceof DOMQuad, scQ.p2.x],
+          };
+
+          // 4. Canvas2D + Gradient + ImageData
+          const cv = document.createElement("canvas");
+          cv.width = 10; cv.height = 10;
+          const ctx = cv.getContext("2d");
+          ctx.setLineDash([5, 3, 2]);
+          const oddDash = ctx.getLineDash();
+          ctx.setLineDash([-1, 2]);
+          const afterNegDash = ctx.getLineDash();
+          const g = ctx.createLinearGradient(0, 0, 10, 0);
+          let badStopOff = "ok", badStopCol = "ok", badRad = "ok";
+          try { g.addColorStop(1.5, "red"); } catch (e) { badStopOff = e.name; }
+          try { g.addColorStop(0.5, "notacolor"); } catch (e) { badStopCol = e.name; }
+          try { ctx.createRadialGradient(0,0,-1, 0,0,5); } catch (e) { badRad = e.name; }
+          g.addColorStop(0, "#ff0000"); g.addColorStop(1, "#0000ff");
+          ctx.fillStyle = g;
+          const sameGrad = ctx.fillStyle === g;
+          ctx.save(); ctx.fillStyle = "red"; ctx.restore();
+          const gradRestored = ctx.fillStyle === g;
+          ctx.fillRect(0, 0, 10, 10);
+          const idata = ctx.getImageData(0, 0, 10, 1);
+          const arr = new Uint8ClampedArray(16); arr[0] = 42; arr[3] = 255;
+          const imgA = new ImageData(arr, 2);
+          ctx.translate(3, 3);
+          ctx.putImageData(imgA, 1, 1);
+          const readBack = Array.from(ctx.getImageData(1, 1, 1, 1).data);
+          const readOob = Array.from(ctx.getImageData(-1, -1, 1, 1).data);
+          ctx.setTransform();
+          const idTr = ctx.getTransform().isIdentity;
+          ctx.beginPath(); ctx.rect(2, 2, 4, 4);
+          const inPath = [ctx.isPointInPath(3, 3), ctx.isPointInPath(0, 0)];
+          cv.width = 10;
+          out.canvas = {
+            oddDash, afterNegDash, sameGrad, gradRestored, badStopOff, badStopCol, badRad,
+            gradPx0: Array.from(idata.data.slice(0, 4)),
+            gradPx9: Array.from(idata.data.slice(36, 40)),
+            imgSameArr: imgA.data === arr,
+            readBack, readOob, idTr, inPath,
+            afterResize: [ctx.fillStyle, ctx.getTransform().isIdentity],
+          };
+
+          // 5. SVG viewBox & getCTM & getScreenCTM & viewportElement
+          const s1 = document.getElementById("s1");
+          const g1 = document.getElementById("g1");
+          const r1 = document.getElementById("r1");
+          const detR = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+          const vb = s1.viewBox;
+          const s1Ctm = s1.getCTM();
+          const g1Ctm = g1.getCTM();
+          const r1Ctm = r1.getCTM();
+          const r1Sctm = r1.getScreenCTM();
+          vb.baseVal.x = 5;
+          const vbAttrAfterMut = s1.getAttribute("viewBox");
+          let animMutErr = "ok";
+          try { vb.animVal.x = 9; } catch (e) { animMutErr = e.name; }
+          s1.setAttribute("viewBox", "1 2 50 25");
+          out.svg = {
+            sameVb: s1.viewBox === vb && vb.baseVal === vb.baseVal && vb.animVal === vb.animVal,
+            vbAttrAfterMut, animMutErr,
+            vbValAfterAttr: [vb.baseVal.x, vb.baseVal.y, vb.baseVal.width, vb.baseVal.height],
+            s1Ctm: [s1Ctm.a, s1Ctm.b, s1Ctm.c, s1Ctm.d, s1Ctm.e, s1Ctm.f],
+            g1Ctm: [g1Ctm.a, g1Ctm.b, g1Ctm.c, g1Ctm.d, g1Ctm.e, g1Ctm.f],
+            r1Ctm: [r1Ctm.a, r1Ctm.b, r1Ctm.c, r1Ctm.d, r1Ctm.e, r1Ctm.f],
+            r1Sctm: [r1Sctm.a, r1Sctm.b, r1Sctm.c, r1Sctm.d, r1Sctm.e, r1Sctm.f],
+            detIsId: [detR.getCTM().a, detR.getCTM().d, detR.getCTM().e, detR.getCTM().f],
+            vp: [s1.nearestViewportElement, r1.nearestViewportElement === s1, r1.farthestViewportElement === s1, detR.nearestViewportElement],
+          };
+          return out;
+        })()""")
+        assert result["css"] == {
+            "esc": [
+                "",
+                "\\31 abc",
+                "-\\31 abc",
+                "\\-",
+                "--a",
+                "a\\.b\\#c\\:d",
+                "a\ufffdb",
+                "\\1 \\1f \\7f ",
+                "foo\\ bar",
+                "-\\30 ",
+                "\\30 ",
+            ],
+            "sup2": [True, True, False, True, False, True, False, False],
+            "sup1": [True, True, True, True, True, False, True, True, False],
+        }
+        assert result["cssomScroll"] == {
+            "titles": ["main", None],
+            "addRet": -1,
+            "addRetIdx": -1,
+            "rulesAfterAdd": ["span", ".plain", "div"],
+            "rulesAfterRm0": [".plain", "div"],
+            "rulesAfterRmDef": ["div"],
+            "rmOob": "IndexSizeError",
+            "scValid": [50, 40],
+            "scNeg": [0, 0],
+            "scMax": [200, 150],
+            "scNonFin": [0, 0],
+            "noscTop": 0,
+            "detTop": 0,
+        }
+        assert result["geom"] == {
+            "m2d": [1, 2, 3, 4, 5, 6, True, False, "matrix(1, 2, 3, 4, 5, 6)"],
+            "m3d": [
+                10,
+                20,
+                30,
+                False,
+                "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1)",
+            ],
+            "mStr": [2, 2, 10, 20, True],
+            "errs": [
+                "TypeError",
+                "SyntaxError",
+                "TypeError",
+                "TypeError",
+                "InvalidStateError",
+                "SyntaxError",
+            ],
+            "is2dSticky": [False, False],
+            "sing": [True, True, False],
+            "nanJson": [True, True],
+            "inv": [0.5, 0.25, -5, -5],
+            "f64": [True, 5],
+            "pt": [11, 22, 33, 1, True],
+            "quad": [True, True, 40, True, 5, True, 50],
+        }
+        c = result["canvas"]
+        assert all(
+            abs(a - b) <= 2 for a, b in zip(c.pop("gradPx0"), [242, 0, 12, 255], strict=True)
+        )
+        assert all(
+            abs(a - b) <= 2 for a, b in zip(c.pop("gradPx9"), [13, 0, 242, 255], strict=True)
+        )
+        assert c == {
+            "oddDash": [5, 3, 2, 5, 3, 2],
+            "afterNegDash": [5, 3, 2, 5, 3, 2],
+            "sameGrad": True,
+            "gradRestored": True,
+            "badStopOff": "IndexSizeError",
+            "badStopCol": "SyntaxError",
+            "badRad": "IndexSizeError",
+            "imgSameArr": True,
+            "readBack": [42, 0, 0, 255],
+            "readOob": [0, 0, 0, 0],
+            "idTr": True,
+            "inPath": [True, False],
+            "afterResize": ["#000000", True],
+        }
+        assert result["svg"] == {
+            "sameVb": True,
+            "vbAttrAfterMut": "5 0 100 50",
+            "animMutErr": "NoModificationAllowedError",
+            "vbValAfterAttr": [1, 2, 50, 25],
+            "s1Ctm": [2, 0, 0, 2, 0, 0],
+            "g1Ctm": [4, 0, 0, 4, 20, 40],
+            "r1Ctm": [4, 0, 0, 4, 32, 56],
+            "r1Sctm": [4, 0, 0, 4, 32, 256],
+            "detIsId": [1, 1, 0, 0],
+            "vp": [None, True, True, None],
+        }
+
+
 def test_async():
     asyncio.run(wheel.check_async())
+
+
+def test_wapi7_shadow_custom_elements_forms_and_stylesheets():
+    html = r"""<!doctype html><html><head><meta charset="utf-8">
+    <style id="doc-style">body { margin: 0; } .imp-test { color: rgb(1, 1, 1) !important; }</style>
+    </head><body><div id="mount"></div><x-pre id="pre" data-k="v1"></x-pre></body></html>"""
+    with Browser() as browser, browser.new_profile() as profile, profile.new_page() as page:
+        page.set_content(html)
+        page.evaluate(r"""window.__wapi7 = (async () => {
+          const out = {};
+          const mount = document.getElementById("mount");
+
+          // Shadow DOM
+          const h1 = document.createElement("div");
+          h1.className = "imp-test";
+          mount.appendChild(h1);
+          const sr1 = h1.attachShadow({ mode: "open", clonable: true });
+          sr1.innerHTML = `<style>
+            :host { display: block; width: 120px; }
+            :host(.imp-test) { color: rgb(255, 0, 0) !important; }
+            ::slotted(span) { display: block; height: 24px; }
+          </style><div id="inner"><slot name="s0">fb</slot></div>`;
+          const sl0 = sr1.querySelector("slot[name=s0]");
+          const light = document.createElement("span");
+          light.slot = "s0";
+          const slotLog = [];
+          sl0.addEventListener("slotchange", e => slotLog.push([e.target.name, e.bubbles, e.cancelable, e.composed, e.isTrusted]));
+          h1.appendChild(light);
+          slotLog.push("sync");
+          await Promise.resolve();
+          slotLog.push("after");
+          const h1Clone = h1.cloneNode(true);
+          let dupErr = "ok";
+          try { h1.attachShadow({ mode: "open" }); } catch (e) { dupErr = e.name; }
+          let inpErr = "ok";
+          try { document.createElement("input").attachShadow({ mode: "open" }); } catch (e) { inpErr = e.name; }
+
+          const hc = document.createElement("div");
+          mount.appendChild(hc);
+          const src = hc.attachShadow({ mode: "closed", slotAssignment: "manual" });
+          const sm = document.createElement("slot");
+          src.appendChild(sm);
+          const outP = document.createElement("p");
+          sm.assign(outP);
+          const manualBefore = sm.assignedNodes().length;
+          hc.appendChild(outP);
+          const manualAfter = sm.assignedNodes().length;
+          let closedPathAtBody = null;
+          document.body.addEventListener("x-sl", e => { closedPathAtBody = e.composedPath().includes(src); });
+          outP.dispatchEvent(new Event("x-sl", { bubbles: true, composed: true }));
+
+          out.shadow = {
+            dupErr, inpErr, slotLog,
+            rootComposed: sr1.getRootNode({ composed: true }) === document,
+            connected: sr1.isConnected,
+            cloned: h1Clone.shadowRoot !== null && h1Clone.shadowRoot !== sr1,
+            color: getComputedStyle(h1).color,
+            hostW: h1.getBoundingClientRect().width,
+            lightH: light.getBoundingClientRect().height,
+            closed: [hc.shadowRoot, outP.assignedSlot, manualBefore, manualAfter, closedPathAtBody],
+          };
+
+          // Constructable CSSStyleSheet & adoptedStyleSheets
+          const s1 = new CSSStyleSheet();
+          s1.replaceSync('@import url("https://example.invalid/a.css"); .adp { color: rgb(11, 22, 33); }');
+          const s2 = new CSSStyleSheet();
+          const repSame = (await s2.replace(".adp2 { color: rgb(44, 55, 66); }")) === s2;
+          const docStyle = document.getElementById("doc-style").sheet;
+          let ncErr = "ok";
+          try { docStyle.replaceSync(".x{}"); } catch (e) { ncErr = e.name; }
+          const adpDiv = document.createElement("div");
+          adpDiv.className = "adp";
+          mount.appendChild(adpDiv);
+          const pRef = document.adoptedStyleSheets;
+          document.adoptedStyleSheets = [s1];
+          const sameProxy = document.adoptedStyleSheets === pRef;
+          const col1 = getComputedStyle(adpDiv).color;
+          const s3 = new CSSStyleSheet();
+          s3.replaceSync(".adp { color: rgb(77, 88, 99); }");
+          document.adoptedStyleSheets.push(s3);
+          const col2 = getComputedStyle(adpDiv).color;
+          out.sheets = { s1Rules: s1.cssRules.length, repSame, ncErr, isArr: Array.isArray(pRef), sameProxy, col1, col2 };
+
+          // Custom Elements
+          const pre = document.getElementById("pre");
+          const defBefore = pre.matches(":defined");
+          const life = [];
+          class XPre extends HTMLElement {
+            constructor() { super(); life.push("ctor"); }
+            connectedCallback() { life.push("connected"); }
+            disconnectedCallback() { life.push("disconnected"); }
+            adoptedCallback() { life.push("adopted"); }
+            attributeChangedCallback(n, o, v) { life.push(`${n}:${o}->${v}`); }
+          }
+          Object.defineProperty(XPre, "observedAttributes", { get() { return ["data-k"]; } });
+          const wp = customElements.whenDefined("x-pre");
+          customElements.define("x-pre", XPre);
+          const whenOk = (await wp) === XPre;
+          const defAfter = pre.matches(":defined");
+          pre.setAttribute("data-k", "v2");
+          pre.remove();
+          document.implementation.createHTMLDocument("other").adoptNode(pre);
+          class XThrow extends HTMLElement { constructor() { super(); throw new Error("boom"); } }
+          customElements.define("x-throw", XThrow);
+          let errSeen = false;
+          window.onerror = () => { errSeen = true; return true; };
+          const bad = document.createElement("x-throw");
+          window.onerror = null;
+          out.ce = {
+            defBefore, defAfter, whenOk, life,
+            getOk: customElements.get("x-pre") === XPre,
+            name: customElements.getName(XPre),
+            bad: [errSeen, bad instanceof HTMLUnknownElement, bad instanceof HTMLElement, bad instanceof XThrow],
+          };
+
+          // Advanced Forms
+          const form = document.createElement("form");
+          const req = document.createElement("input");
+          req.required = true;
+          const chk = document.createElement("input");
+          chk.type = "checkbox"; chk.id = "c1";
+          const lbl = document.createElement("label");
+          lbl.htmlFor = "c1";
+          const sub = document.createElement("button");
+          sub.type = "submit";
+          form.appendChild(req); form.appendChild(chk); form.appendChild(lbl); form.appendChild(sub);
+          mount.appendChild(form);
+          let invCount = 0;
+          req.addEventListener("invalid", e => { if (!e.bubbles && e.cancelable) invCount++; });
+          const chkValid = req.checkValidity();
+          let fdMut = null, recErr = "ok";
+          form.addEventListener("formdata", e => {
+            e.formData.append("x", "42");
+            try { new FormData(form); } catch (err) { recErr = err.name; }
+          });
+          fdMut = new FormData(form).get("x");
+          req.value = "ok";
+          let subInfo = null;
+          form.addEventListener("submit", e => { subInfo = [e instanceof SubmitEvent, e.submitter === sub]; e.preventDefault(); });
+          form.requestSubmit(sub);
+          chk.click();
+          const c1 = chk.checked;
+          lbl.click();
+          const c2 = chk.checked;
+          out.forms = { chkValid, invCount, fdMut, recErr, subInfo, c1, c2 };
+          return out;
+        })(); window.__done = null; window.__err = null;
+        window.__wapi7.then(r => window.__done = r).catch(e => window.__err = String(e && e.stack || e));""")
+        result = None
+        for _ in range(100):
+            st = page.evaluate_json("({ d: window.__done !== null, e: window.__err })")
+            assert st["e"] is None, st["e"]
+            if st["d"]:
+                result = page.evaluate_json("window.__done")
+                break
+            time.sleep(0.05)
+        assert result == {
+            "shadow": {
+                "dupErr": "NotSupportedError",
+                "inpErr": "NotSupportedError",
+                "slotLog": ["sync", ["s0", True, False, False, True], "after"],
+                "rootComposed": True,
+                "connected": True,
+                "cloned": True,
+                "color": "rgb(255, 0, 0)",
+                "hostW": 120,
+                "lightH": 24,
+                "closed": [None, None, 0, 1, False],
+            },
+            "sheets": {
+                "s1Rules": 1,
+                "repSame": True,
+                "ncErr": "NotAllowedError",
+                "isArr": True,
+                "sameProxy": True,
+                "col1": "rgb(11, 22, 33)",
+                "col2": "rgb(77, 88, 99)",
+            },
+            "ce": {
+                "defBefore": False,
+                "defAfter": True,
+                "whenOk": True,
+                "life": [
+                    "ctor",
+                    "data-k:null->v1",
+                    "connected",
+                    "data-k:v1->v2",
+                    "disconnected",
+                    "adopted",
+                ],
+                "getOk": True,
+                "name": "x-pre",
+                "bad": [True, True, True, False],
+            },
+            "forms": {
+                "chkValid": False,
+                "invCount": 1,
+                "fdMut": "42",
+                "recErr": "InvalidStateError",
+                "subInfo": [True, True],
+                "c1": True,
+                "c2": False,
+            },
+        }
+
+
+def test_h4_page_interaction_sync():
+    html = """<!doctype html><html><head><style>
+      html, body { margin: 0; padding: 0; }
+      #btn { position: absolute; left: 20px; top: 20px; width: 100px; height: 40px; }
+      #btn2 { position: absolute; left: 20px; top: 80px; width: 100px; height: 40px; }
+      #cover { position: absolute; left: 20px; top: 80px; width: 100px; height: 40px; z-index: 5; }
+      #hid { display: none; width: 50px; height: 50px; }
+      #wrap { position: absolute; left: 20px; top: 140px; width: 160px; height: 40px; }
+      #inp { width: 100px; height: 30px; }
+      #cb { position: absolute; left: 20px; top: 200px; width: 20px; height: 20px; }
+      #lbl { position: absolute; left: 50px; top: 200px; width: 60px; height: 20px; }
+      #sub { position: absolute; left: 20px; top: 240px; width: 80px; height: 30px; }
+      #subSpan { display: block; width: 60px; height: 20px; }
+      #plain { position: absolute; left: 200px; top: 20px; width: 100px; height: 40px; }
+    </style></head><body>
+      <button id="btn">A</button>
+      <button id="btn2">B</button>
+      <div id="cover"></div>
+      <div id="hid"></div>
+      <div id="wrap"><input id="inp" type="text"></div>
+      <form id="frm">
+        <input id="cb" type="checkbox">
+        <label id="lbl" for="cb">chk</label>
+        <button id="sub" type="submit"><span id="subSpan">go</span></button>
+      </form>
+      <div id="plain"></div>
+    </body></html>"""
+    with Browser() as browser:
+        with browser.new_profile() as profile:
+            page = profile.new_page()
+            page.set_content(html, url="http://h4.test/page")
+
+            # Parameter validation
+            for fn in (
+                lambda: page.click("#btn", button="invalid"),
+                lambda: page.click("#btn", click_count=0),
+                lambda: page.click("#btn", delay=-0.1),
+                lambda: page.click("#btn", timeout=0),
+                lambda: page.mouse.move(float("nan"), 10),
+                lambda: page.mouse.move(10, 10, steps=0),
+            ):
+                with pytest.raises(ValueError):
+                    fn()
+
+            # Invalid selector fails immediately (not timeout)
+            t0 = time.monotonic()
+            with pytest.raises(NativeError):
+                page.click("div[", timeout=5)
+            assert time.monotonic() - t0 < 2.0
+
+            # Hover and click event order + trusted + pseudo-classes
+            page.evaluate("""
+                window.__log = [];
+                const btn = document.getElementById("btn");
+                for (const ev of [
+                  "pointerover", "pointerenter", "mouseover", "mouseenter",
+                  "pointermove", "mousemove", "pointerdown", "mousedown",
+                  "focus", "focusin", "pointerup", "mouseup", "click",
+                  "dblclick", "contextmenu", "pointerout", "pointerleave",
+                  "mouseout", "mouseleave", "blur", "focusout",
+                ]) {
+                  btn.addEventListener(ev, e => window.__log.push([
+                    ev,
+                    e.isTrusted,
+                    btn.matches(":hover"),
+                    btn.matches(":active"),
+                    btn.matches(":focus"),
+                  ]));
+                }
+                const wrap = document.getElementById("wrap");
+                const inp = document.getElementById("inp");
+                window.__focusLog = [];
+                inp.addEventListener("focus", e => window.__focusLog.push(["focus", wrap.matches(":focus-within"), e.relatedTarget?.id || null]));
+                inp.addEventListener("blur", e => window.__focusLog.push(["blur", e.relatedTarget?.id || null]));
+            """)
+            page.hover("#btn")
+            hover_state = page.evaluate_json(
+                "[document.getElementById('btn').matches(':hover'), window.__log.map(x => x[0])]"
+            )
+            assert hover_state[0] is True
+            assert hover_state[1] == [
+                "pointerover",
+                "pointerenter",
+                "mouseover",
+                "mouseenter",
+                "pointermove",
+                "mousemove",
+            ]
+
+            page.evaluate("window.__log = [];")
+            page.click("#btn")
+            click_log = page.evaluate_json(
+                "[window.__log, document.activeElement.id, document.getElementById('btn').matches(':active')]"
+            )
+            events_seen = [row[0] for row in click_log[0]]
+            assert events_seen == [
+                "pointermove",
+                "mousemove",
+                "pointerdown",
+                "mousedown",
+                "focus",
+                "focusin",
+                "pointerup",
+                "mouseup",
+                "click",
+            ]
+            assert all(row[1] is True for row in click_log[0])
+            assert any(row[0] == "pointerdown" and row[3] is True for row in click_log[0])
+            assert click_log[1] == "btn"
+            assert click_log[2] is False
+
+            # mousedown.preventDefault() blocks focus change but does NOT cancel click
+            page.evaluate("""{
+                window.__inpDown = [];
+                const inp = document.getElementById("inp");
+                inp.addEventListener("mousedown", e => { window.__inpDown.push("md"); e.preventDefault(); }, { once: true });
+                inp.addEventListener("click", () => window.__inpDown.push("click"));
+            }""")
+            page.click("#inp")
+            md_res = page.evaluate_json("[window.__inpDown, document.activeElement.id]")
+            assert md_res == [["md", "click"], "btn"]
+
+            # Normal click on input moves focus and triggers :focus-within
+            page.click("#inp")
+            assert page.evaluate_json(
+                "[document.activeElement.id, document.getElementById('wrap').matches(':focus-within'), window.__focusLog]"
+            ) == ["inp", True, [["focus", True, "btn"]]]
+
+            # Removing the focused element fires blur and focusout synchronously
+            rem_res = page.evaluate_json("""(() => {
+                const log = [];
+                const t = document.createElement("button");
+                t.id = "tmpFoc";
+                document.body.appendChild(t);
+                t.addEventListener("blur", e => log.push([e.type, e.bubbles, e.composed, e.relatedTarget]));
+                t.addEventListener("focusout", e => log.push([e.type, e.bubbles, e.composed, e.relatedTarget]));
+                t.focus();
+                const before = document.activeElement.id;
+                t.remove();
+                return [before, document.activeElement.tagName, log];
+            })()""")
+            assert rem_res == [
+                "tmpFoc",
+                "BODY",
+                [["blur", False, True, None], ["focusout", True, True, None]],
+            ]
+
+            # Checkbox, label forwarding, click preventDefault rollback, submit ancestor activation
+            page.click("#cb")
+            assert page.evaluate_json("document.getElementById('cb').checked") is True
+            page.click("#lbl")
+            assert page.evaluate_json("document.getElementById('cb').checked") is False
+            page.evaluate("""{
+                const cb = document.getElementById("cb");
+                cb.addEventListener("click", e => e.preventDefault(), { once: true });
+            }""")
+            page.click("#cb")
+            assert page.evaluate_json("document.getElementById('cb').checked") is False
+
+            page.evaluate("""
+                window.__sub = null;
+                document.getElementById("frm").addEventListener("submit", e => {
+                    window.__sub = [e.isTrusted, e.submitter?.id || null];
+                    e.preventDefault();
+                });
+            """)
+            page.click("#subSpan")
+            assert page.evaluate_json("window.__sub") == [True, "sub"]
+
+            # Double-click and right-click contextmenu + mouse.move steps + shared state
+            page.evaluate("""
+                window.__moves = [];
+                window.__mouseEv = [];
+                const plain = document.getElementById("plain");
+                plain.addEventListener("dblclick", e => window.__mouseEv.push(["dbl", e.detail]));
+                plain.addEventListener("contextmenu", e => window.__mouseEv.push(["ctx", e.button, e.buttons]));
+                document.addEventListener("mousemove", e => window.__moves.push([e.clientX, e.clientY, e.button, e.which]));
+            """)
+            page.mouse.move(250, 40, steps=4)
+            moves = page.evaluate_json("window.__moves")
+            assert len(moves) == 4
+            assert moves[-1] == [250, 40, 0, 0]
+            page.mouse.click(250, 40, click_count=2)
+            page.mouse.down(button="right")
+            page.mouse.up(button="right")
+            assert page.evaluate_json("window.__mouseEv") == [["dbl", 2], ["ctx", 2, 0]]
+
+            # Obscured element times out when force=False, succeeds when force=True
+            with pytest.raises(TimeoutError):
+                page.click("#btn2", timeout=0.08)
+            page.evaluate(
+                "window.__b2 = 0; document.getElementById('btn2').addEventListener('click', () => window.__b2++);"
+            )
+            page.click("#btn2", force=True)
+            assert page.evaluate_json("window.__b2") == 1
+
+            # Missing / hidden elements time out
+            with pytest.raises(TimeoutError):
+                page.click("#does-not-exist", timeout=0.06)
+            with pytest.raises(TimeoutError):
+                page.click("#hid", timeout=0.06)
+
+            # Detach during delay aborts cleanly and clears :active
+            page.evaluate("""
+                const d = document.createElement("button");
+                d.id = "det";
+                d.style.cssText = "position:absolute;left:200px;top:120px;width:80px;height:30px;";
+                document.body.appendChild(d);
+                setTimeout(() => d.remove(), 30);
+            """)
+            with pytest.raises(NativeError):
+                page.click("#det", delay=0.2, timeout=2.0)
+            assert page.evaluate_json("document.querySelectorAll(':active').length") == 0
+
+            # Document replacement during delay fails with status=11 and sends no events to new doc
+            page.evaluate("""
+                const n = document.createElement("button");
+                n.id = "navBtn";
+                n.style.cssText = "position:absolute;left:200px;top:160px;width:80px;height:30px;";
+                document.body.appendChild(n);
+            """)
+            handle = page._click("#navBtn", delay=0.3, timeout=2.0)
+            time.sleep(0.05)
+            page.replace_document()
+            with pytest.raises(NativeError) as exc:
+                handle.result(timeout=2.0)
+            assert exc.value.status == 11
+
+            # Closing page during delay fails with status=4
+            page.set_content(html, url="http://h4.test/page2")
+            handle2 = page._click("#btn", delay=0.5, timeout=2.0)
+            time.sleep(0.05)
+            page.close()
+            with pytest.raises(NativeError) as exc2:
+                handle2.result(timeout=2.0)
+            assert exc2.value.status == 4
+
+
+def test_h4_page_interaction_async():
+    async def run():
+        html = """<!doctype html><html><head><style>
+          html, body { margin: 0; padding: 0; }
+          #a { position: absolute; left: 10px; top: 10px; width: 100px; height: 40px; }
+        </style></head><body><button id="a">go</button></body></html>"""
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile() as profile:
+                page = await profile.new_page()
+                await page.set_content(html, url="http://h4.test/async")
+                await page.evaluate("""
+                    window.__ev = [];
+                    const a = document.getElementById("a");
+                    a.addEventListener("mouseenter", () => window.__ev.push("enter"));
+                    a.addEventListener("click", e => window.__ev.push(["click", e.isTrusted]));
+                    a.addEventListener("dblclick", e => window.__ev.push(["dbl", e.detail]));
+                """)
+                await page.hover("#a")
+                await page.click("#a")
+                await page.mouse.move(60, 30, steps=2)
+                await page.mouse.down(click_count=2)
+                await page.mouse.up(click_count=2)
+                assert await page.evaluate_json("window.__ev") == [
+                    "enter",
+                    ["click", True],
+                    ["click", True],
+                    ["dbl", 2],
+                ]
+
+    asyncio.run(run())
+
+
+def test_h5_profile_persistence_sync(tmp_path):
+    import http.server
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    received = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            if self.path == "/login":
+                self.send_header("Set-Cookie", "sid=secret; Path=/; HttpOnly; Max-Age=3600")
+                self.send_header("Set-Cookie", "sess=temp; Path=/")
+                self.send_header(
+                    "Set-Cookie", "old=gone; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                )
+            elif self.path == "/probe":
+                received.append(self.headers.get("Cookie", ""))
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><title>h5</title>")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. Argument validation and in-memory default
+        with Browser() as browser:
+            mem = browser.new_profile()
+            mem.flush()
+            mem.close()
+            with pytest.raises(ValueError, match="requires user_data_dir"):
+                browser.new_profile(persist_session_cookies=True)
+            with pytest.raises(ValueError, match="non-empty"):
+                browser.new_profile(user_data_dir="")
+            with pytest.raises(TypeError, match="bool"):
+                browser.new_profile(user_data_dir=tmp_path / "t", persist_session_cookies=1)  # type: ignore[arg-type]
+            bad_file = tmp_path / "not-a-dir"
+            bad_file.write_bytes(b"file")
+            with pytest.raises(NativeError):
+                browser.new_profile(user_data_dir=bad_file)
+
+        # 2. persist_session_cookies=False vs True + localStorage + sessionStorage + override reconfigure
+        for keep_session in (False, True):
+            received.clear()
+            data_dir = tmp_path / f"sess-{int(keep_session)}"
+            with Browser() as browser:
+                with browser.new_profile(
+                    user_data_dir=data_dir,
+                    persist_session_cookies=keep_session,
+                ) as profile:
+                    # Header override reconfiguration must preserve lock, cookies, and localStorage
+                    profile.web_api_overrides.configure({"Navigator.userAgent": "CustomUA/1.0"})
+                    page = profile.new_page()
+                    assert page.evaluate("navigator.userAgent") == "CustomUA/1.0"
+                    page.goto(f"{base}/login", wait_until="load")
+                    page.evaluate(
+                        "document.cookie = 'vis=ok; Path=/; Max-Age=3600';"
+                        "localStorage.setItem('k', '你好');"
+                        "localStorage.setItem('rm', 'bye');"
+                        "sessionStorage.setItem('tab', 'only-mem');"
+                    )
+                    peer = profile.new_page()
+                    peer.set_content("<body></body>", url="https://other.test/")
+                    peer.evaluate("localStorage.setItem('o', '1');")
+                    page.evaluate("localStorage.removeItem('rm');")
+                    profile.flush()
+
+            with Browser() as browser:
+                with browser.new_profile(
+                    user_data_dir=str(data_dir),
+                    persist_session_cookies=keep_session,
+                ) as profile:
+                    page = profile.new_page()
+                    page.goto(f"{base}/probe", wait_until="load")
+                    expected = ["sid=secret", "vis=ok"]
+                    if keep_session:
+                        expected.insert(1, "sess=temp")
+                    assert received == ["; ".join(expected)]
+                    assert page.evaluate("document.cookie") == "; ".join(expected[1:])
+                    assert page.evaluate_json(
+                        "[localStorage.getItem('k'), localStorage.getItem('rm'), sessionStorage.getItem('tab')]"
+                    ) == ["你好", None, None]
+                    page.set_content("<body></body>", url="https://other.test/")
+                    assert page.evaluate_json("localStorage.getItem('o')") == "1"
+                    assert page.evaluate_json("localStorage.getItem('k')") is None
+
+        # Reopening session-cookie snapshot with persist_session_cookies=False omits session cookies
+        received.clear()
+        with Browser() as browser:
+            with browser.new_profile(
+                user_data_dir=tmp_path / "sess-1", persist_session_cookies=False
+            ) as profile:
+                page = profile.new_page()
+                page.goto(f"{base}/probe", wait_until="load")
+                assert received == ["sid=secret; vis=ok"]
+
+        # 3. Intra-process lock, cross-process lock, and crash recovery
+        crash_dir = tmp_path / "crash"
+        child = """
+import os, sys
+from pyv8c import Browser, NativeError
+
+with Browser() as browser:
+    try:
+        profile = browser.new_profile(user_data_dir=sys.argv[1])
+    except NativeError as err:
+        assert "already in use" in str(err), str(err)
+        print("locked")
+    else:
+        page = profile.new_page()
+        page.set_content("<body></body>", url="https://site.test/")
+        page.evaluate("localStorage.setItem('st', 'committed');")
+        profile.flush()
+        page.evaluate("localStorage.setItem('st', 'uncommitted');")
+        os._exit(31)
+"""
+        with Browser() as browser:
+            profile = browser.new_profile(user_data_dir=crash_dir)
+            with pytest.raises(NativeError, match="already in use"):
+                browser.new_profile(user_data_dir=crash_dir / ".." / crash_dir.name)
+            proc = subprocess.run(
+                [sys.executable, "-c", child, str(crash_dir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=os.environ.copy(),
+            )
+            assert (proc.returncode, proc.stdout.strip()) == (0, "locked"), proc.stderr
+            profile.close()
+
+        proc = subprocess.run(
+            [sys.executable, "-c", child, str(crash_dir)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=os.environ.copy(),
+        )
+        assert proc.returncode == 31, proc.stderr
+        with Browser() as browser:
+            with browser.new_profile(user_data_dir=crash_dir) as profile:
+                page = profile.new_page()
+                page.set_content("<body></body>", url="https://site.test/")
+                assert page.evaluate("localStorage.getItem('st')") == "committed"
+
+        # 4. Corrupt DB and unsupported schema preserve bytes and release lock
+        bad_dir = tmp_path / "bad"
+        bad_dir.mkdir()
+        state_file = bad_dir / "profile-state.json"
+        for payload, match in (
+            (b"not json", "Cannot read"),
+            (b'{"schema_version":999,"cookies":[],"local_storage":[]}', "Unsupported"),
+        ):
+            state_file.write_bytes(payload)
+            with Browser() as browser:
+                with pytest.raises(NativeError, match=match):
+                    browser.new_profile(user_data_dir=bad_dir)
+            assert state_file.read_bytes() == payload
+        state_file.unlink()
+        with Browser() as browser:
+            with browser.new_profile(user_data_dir=bad_dir):
+                pass
+
+        # 5. Failed flush / close retains lock and retries cleanly
+        retry_dir = tmp_path / "retry"
+        with Browser() as browser:
+            profile = browser.new_profile(user_data_dir=retry_dir)
+            page = profile.new_page()
+            page.set_content("<body></body>", url="https://retry.test/")
+            page.evaluate("localStorage.setItem('ok', 'yes');")
+            blocker = retry_dir / "profile-state.json"
+            blocker.mkdir()
+            (blocker / "keep").write_bytes(b"1")
+            with pytest.raises(NativeError, match="Cannot save"):
+                profile.flush()
+            with pytest.raises(NativeError, match="Cannot save"):
+                profile.close()
+            assert profile.closed is False
+            with pytest.raises(NativeError, match="already in use"):
+                browser.new_profile(user_data_dir=retry_dir)
+            shutil.rmtree(blocker)
+            profile.close()
+            assert profile.closed is True
+
+        with Browser() as browser:
+            with browser.new_profile(user_data_dir=retry_dir) as profile:
+                page = profile.new_page()
+                page.set_content("<body></body>", url="https://retry.test/")
+                assert page.evaluate("localStorage.getItem('ok')") == "yes"
+
+        # 6. Concurrent flush calls stay consistent
+        conc_dir = tmp_path / "concurrent"
+        with Browser() as browser:
+            with browser.new_profile(user_data_dir=conc_dir) as profile:
+                page = profile.new_page()
+                page.set_content("<body></body>", url="https://conc.test/")
+                errors = []
+
+                def writer(idx):
+                    try:
+                        for j in range(5):
+                            page.evaluate(f"localStorage.setItem('t{idx}', '{j}');")
+                            profile.flush()
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(writer, range(4)))
+                assert not errors
+                profile.flush()
+        with Browser() as browser:
+            with browser.new_profile(user_data_dir=conc_dir) as profile:
+                page = profile.new_page()
+                page.set_content("<body></body>", url="https://conc.test/")
+                assert page.evaluate_json(
+                    "[localStorage.getItem('t0'), localStorage.getItem('t1'), localStorage.getItem('t2'), localStorage.getItem('t3')]"
+                ) == ["4", "4", "4", "4"]
+    finally:
+        server.shutdown()
+
+
+def test_h5_profile_persistence_async(tmp_path):
+    import http.server
+
+    received = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            if self.path == "/login":
+                self.send_header("Set-Cookie", "sid=async; Path=/; HttpOnly; Max-Age=3600")
+                self.send_header("Set-Cookie", "sess=tmp; Path=/")
+            elif self.path == "/probe":
+                received.append(self.headers.get("Cookie", ""))
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><title>h5-async</title>")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    async def run():
+        data_dir = tmp_path / "async-profile"
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile(
+                user_data_dir=data_dir,
+                persist_session_cookies=True,
+            ) as profile:
+                page = await profile.new_page()
+                await page.goto(f"{base}/login", wait_until="load")
+                await page.evaluate(
+                    "document.cookie = 'vis=1; Path=/; Max-Age=3600';"
+                    "localStorage.setItem('a', 'b');"
+                    "sessionStorage.setItem('s', 'tmp');"
+                )
+                await profile.flush()
+
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile(
+                user_data_dir=data_dir,
+                persist_session_cookies=True,
+            ) as profile:
+                page = await profile.new_page()
+                await page.goto(f"{base}/probe", wait_until="load")
+                assert received == ["sid=async; sess=tmp; vis=1"]
+                assert await page.evaluate("document.cookie") == "sess=tmp; vis=1"
+                assert await page.evaluate_json(
+                    "[localStorage.getItem('a'), sessionStorage.getItem('s')]"
+                ) == ["b", None]
+                profile.cookies.clear()
+                await profile.flush()
+
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile(
+                user_data_dir=data_dir,
+                persist_session_cookies=True,
+            ) as profile:
+                assert profile.cookies.header_for(base) == ""
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()

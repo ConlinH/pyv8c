@@ -1,0 +1,217 @@
+//! FormData bindings. File wrappers are materialized lazily and reuse live
+//! handles in Session::objects so identity matches Web IDL / Chrome 159.
+use super::{Action, Arg, DataObject, Input, Inputs, Return, Session, result::ItemValue};
+use pyv8c_web::{
+    binary::Blob,
+    http::form_data::{self, FormData, FormValue},
+    tree::FormSubmitError,
+    values::Mode,
+};
+
+pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
+    use Action::*;
+    use Input::*;
+    if owner != "FormData" {
+        return None;
+    }
+    Some(match (key, action) {
+        ("constructor", Construct) => &[
+            Optional(&Native("HTMLFormElement"), None),
+            Optional(&Nullable(&Native("HTMLElement")), Some("null")),
+        ],
+        ("append" | "set", Method) => &[Text, FormValue, Overload(&Optional(&Text, None))],
+        ("delete" | "get" | "getAll" | "has", Method) => &[Text],
+        ("keys" | "values" | "entries", Method) => &[],
+        ("forEach", Method) => &[Callable],
+        _ => return None,
+    })
+}
+
+pub(crate) fn materialize_file(
+    session: &mut Session,
+    fd_id: u64,
+    index: usize,
+) -> Option<DataObject> {
+    let (existing, blob_clone) = match &FormData::from_object(session.objects.get(&fd_id)?)?
+        .entries()
+        .get(index)?
+        .value
+    {
+        FormValue::File { blob, handle } => (*handle, blob.clone()),
+        FormValue::Text(_) => return None,
+    };
+    if let Some(h) = existing
+        && let Some(obj) = session.objects.get(&h)
+    {
+        let brand = *session.plan.classes.get(obj.interface())?;
+        return Some(DataObject { handle: h, brand });
+    }
+    let handle = session.insert(blob_clone.into_object());
+    let brand = *session.plan.classes.get("File")?;
+    if let FormValue::File { handle: slot, .. } =
+        &mut FormData::object_mut(session.objects.get_mut(&fd_id)?)?
+            .entries_mut()
+            .get_mut(index)?
+            .value
+    {
+        *slot = Some(handle);
+    }
+    Some(DataObject { handle, brand })
+}
+
+fn entry_item(session: &mut Session, fd_id: u64, index: usize) -> Option<ItemValue> {
+    let is_file = matches!(
+        FormData::from_object(session.objects.get(&fd_id)?)?
+            .entries()
+            .get(index)?
+            .value,
+        FormValue::File { .. }
+    );
+    if is_file {
+        return Some(ItemValue::Object(materialize_file(session, fd_id, index)?));
+    }
+    match &FormData::from_object(session.objects.get(&fd_id)?)?
+        .entries()
+        .get(index)?
+        .value
+    {
+        FormValue::Text(s) => Some(ItemValue::Text(s.clone())),
+        FormValue::File { .. } => None,
+    }
+}
+
+pub(super) fn execute(
+    session: &mut Session,
+    key: &str,
+    action: Action,
+    receiver: u64,
+    args: &[Arg<'_>],
+) -> Option<Return> {
+    if action == Action::Construct {
+        let [form_arg, submitter_arg] = args else {
+            return None;
+        };
+        let (fd, form_for_event) = match form_arg {
+            Arg::Missing | Arg::ExplicitUndefined => (FormData::new(), None),
+            Arg::Handle(form_id) => {
+                if let Some(form_node) = session.services.node_id(*form_id)
+                    && session.effects.constructing_form.contains(&form_node)
+                {
+                    return Some(Return::Exception(
+                        "InvalidStateError",
+                        "Failed to construct 'FormData': The form is already constructing an entry list.",
+                    ));
+                }
+                let submitter_id = match submitter_arg {
+                    Arg::Handle(0) | Arg::Missing | Arg::ExplicitUndefined => None,
+                    Arg::Handle(id) => Some(*id),
+                    _ => return None,
+                };
+                match session.services.form_data_entries(*form_id, submitter_id) {
+                    Ok(entries) => (FormData::from_entries(entries), Some(*form_id)),
+                    Err(FormSubmitError::InvalidSubmitter) => {
+                        return Some(Return::TypeError(
+                            "The specified element is not a submit button.",
+                        ));
+                    }
+                    Err(FormSubmitError::NotOwned) => {
+                        return Some(Return::Exception(
+                            "NotFoundError",
+                            "The specified element is not owned by this form element.",
+                        ));
+                    }
+                }
+            }
+            _ => return None,
+        };
+        if let Some(form_handle) = form_for_event {
+            let fd_handle = session.insert(fd.object());
+            crate::events::queue_formdata_event(session, form_handle, fd_handle);
+            return Some(Return::Bound(fd_handle));
+        }
+        return Some(Return::Bind(fd.object()));
+    }
+    Some(match (key, args) {
+        ("append" | "set", [Arg::Text(name), value, filename]) => {
+            let name = String::from_utf16_lossy(name);
+            let is_append = key == "append";
+            match (value, filename) {
+                (Arg::Text(text), Arg::Missing) => {
+                    let val = String::from_utf16_lossy(text);
+                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    if is_append {
+                        fd.append_text(name, val);
+                    } else {
+                        fd.set_text(name, val);
+                    }
+                }
+                (Arg::Text(_), _) => {
+                    return Some(Return::TypeError("parameter 2 is not of type 'Blob'."));
+                }
+                (Arg::Handle(blob_id), Arg::Missing | Arg::ExplicitUndefined) => {
+                    let blob = Blob::get(session.objects.get(blob_id)?)?.clone();
+                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    if is_append {
+                        fd.append_file(name, &blob, None, Some(*blob_id));
+                    } else {
+                        fd.set_file(name, &blob, None, Some(*blob_id));
+                    }
+                }
+                (Arg::Handle(blob_id), Arg::Text(fname)) => {
+                    let blob = Blob::get(session.objects.get(blob_id)?)?.clone();
+                    let fname = String::from_utf16_lossy(fname);
+                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    if is_append {
+                        fd.append_file(name, &blob, Some(&fname), None);
+                    } else {
+                        fd.set_file(name, &blob, Some(&fname), None);
+                    }
+                }
+                _ => return None,
+            }
+            Return::Undefined
+        }
+        ("delete", [Arg::Text(name)]) => {
+            let name = String::from_utf16_lossy(name);
+            FormData::object_mut(session.objects.get_mut(&receiver)?)?.delete(&name);
+            Return::Undefined
+        }
+        ("has", [Arg::Text(name)]) => {
+            let name = String::from_utf16_lossy(name);
+            Return::Boolean(FormData::from_object(session.objects.get(&receiver)?)?.has(&name))
+        }
+        ("get", [Arg::Text(name)]) => {
+            let name = String::from_utf16_lossy(name);
+            let idx = FormData::from_object(session.objects.get(&receiver)?)?
+                .entries()
+                .iter()
+                .position(|e| e.name == name);
+            let Some(idx) = idx else {
+                return Some(Return::Null);
+            };
+            match entry_item(session, receiver, idx)? {
+                ItemValue::Text(s) => Return::Text(s.encode_utf16().collect()),
+                ItemValue::Object(obj) => Return::Object(obj.handle),
+            }
+        }
+        ("getAll", [Arg::Text(name)]) => {
+            let name = String::from_utf16_lossy(name);
+            let indices: Vec<usize> = FormData::from_object(session.objects.get(&receiver)?)?
+                .entries()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| (e.name == name).then_some(i))
+                .collect();
+            let mut items = Vec::with_capacity(indices.len());
+            for idx in indices {
+                items.push(entry_item(session, receiver, idx)?);
+            }
+            Return::Items(items)
+        }
+        ("keys", []) => Return::Iterator(form_data::cursor(Mode::Keys)),
+        ("values", []) => Return::Iterator(form_data::cursor(Mode::Values)),
+        ("entries", []) => Return::Iterator(form_data::cursor(Mode::Entries)),
+        ("forEach", []) => Return::ForEach(form_data::cursor(Mode::Entries)),
+        _ => return None,
+    })
+}

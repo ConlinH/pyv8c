@@ -61,3 +61,12 @@ impl Point {
         vec![("x", self.x), ("y", self.y), ("z", self.z), ("w", self.w)]
     }
 }
+
+pub fn coords(object: &crate::Object) -> Option<[f64; 4]> {
+    let p = object.downcast_ref::<Point>()?;
+    Some([p.x, p.y, p.z, p.w])
+}
+
+pub fn from_coords([x, y, z, w]: [f64; 4]) -> crate::Object {
+    crate::Object::new("DOMPoint", Some("DOMPointReadOnly"), Point { x, y, z, w })
+}

@@ -3,10 +3,32 @@
 import argparse
 import hashlib
 import json
+import sys
 import zipfile
 from pathlib import Path
 
 from check_layout import cargo_graph, sources
+
+ENGINE_LIB = (
+    "pyv8c_engine.dll"
+    if sys.platform == "win32"
+    else "libpyv8c_engine.dylib"
+    if sys.platform == "darwin"
+    else "libpyv8c_engine.so"
+)
+
+
+def _find_extension(package_files) -> str:
+    if sys.platform == "win32":
+        if "_pyv8c.pyd" not in package_files:
+            raise ValueError("Wheel is missing _pyv8c.pyd")
+        return "_pyv8c.pyd"
+    matches = sorted(
+        name for name in package_files if name.startswith("_pyv8c") and name.endswith(".so")
+    )
+    if len(matches) != 1:
+        raise ValueError(f"Expected one _pyv8c*.so extension in wheel, got {matches}")
+    return matches[0]
 
 
 def digest(path: Path) -> str:
@@ -28,21 +50,24 @@ def wheel_manifest(path: Path):
             for name in members
         ):
             raise ValueError("Unexpected wheel member path")
-        binaries = {name for name in members if name.lower().endswith((".dll", ".pyd"))}
-        expected = {"pyv8c/_pyv8c.pyd", "pyv8c/pyv8c_engine.dll"}
-        if binaries != expected:
-            raise ValueError(f"Unexpected wheel binaries: {sorted(binaries)}")
+        binaries = {
+            name for name in members if name.lower().endswith((".dll", ".pyd", ".dylib", ".so"))
+        }
         package = {
             name.removeprefix("pyv8c/"): hashlib.sha256(wheel.read(name)).hexdigest()
             for name in members
             if name.startswith("pyv8c/")
         }
+        extension = _find_extension(package)
+        expected = {f"pyv8c/{extension}", f"pyv8c/{ENGINE_LIB}"}
+        if binaries != expected:
+            raise ValueError(f"Unexpected wheel binaries: {sorted(binaries)}")
         required = {
             "__init__.py",
             "_pyv8c.pyi",
             "py.typed",
-            "_pyv8c.pyd",
-            "pyv8c_engine.dll",
+            extension,
+            ENGINE_LIB,
             "idl/idl.zip",
             "envs/default.json",
             "tls_profiles.json",
@@ -94,10 +119,10 @@ def verify_native(native_dir: Path, source_root: Path, staging):
             raise ValueError(f"SDK source path escapes repository: {name}")
         if digest(path) != expected.lower():
             raise ValueError(f"SDK source no longer matches build: {name}")
-    engine = sdk / "pyv8c_engine.dll"
+    engine = sdk / ENGINE_LIB
     icu = sdk / "icudtl.dat"
-    if digest(engine) != staging["inputs"]["pyv8c_engine.dll"]:
-        raise ValueError("Wheel was built from a different engine DLL")
+    if digest(engine) != staging["inputs"][ENGINE_LIB]:
+        raise ValueError("Wheel was built from a different engine library")
     if digest(icu) != staging["inputs"]["icudtl.dat"]:
         raise ValueError("Wheel was built from a different ICU data file")
     return verification, manifest
@@ -182,8 +207,8 @@ def main():
             "installed wheel members match staging hashes",
             "installed wheel verified in standard and free-threaded Python 3.15",
             f"{len(python['runs'][0]['tests'])} pytest cases passed in each mode",
-            "both Python modes loaded the same _pyv8c.pyd",
-            "wheel engine DLL and ICU data match the native SDK",
+            "both Python modes loaded the same extension binary",
+            "wheel engine library and ICU data match the native SDK",
             "default IDL and environment match packaged resources",
             f"validated {len(members)} wheel files",
             f"validated {len(manifest.splitlines())} SDK source entries",

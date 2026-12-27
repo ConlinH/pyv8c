@@ -11,6 +11,44 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from boringssl import find_libclang_dir
+
+
+def venv_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+if sys.platform == "win32":
+    ENGINE_LIB = "pyv8c_engine.dll"
+    ENGINE_LINK = "pyv8c_engine.lib"
+    WRITER_NAME = "pyv8c-log-writer.exe"
+    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-win_amd64.whl"
+elif sys.platform == "darwin":
+    ENGINE_LIB = "libpyv8c_engine.dylib"
+    ENGINE_LINK = "libpyv8c_engine.dylib"
+    WRITER_NAME = "pyv8c-log-writer"
+    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-macosx_*.whl"
+else:
+    ENGINE_LIB = "libpyv8c_engine.so"
+    ENGINE_LINK = "libpyv8c_engine.so"
+    WRITER_NAME = "pyv8c-log-writer"
+    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-*.whl"
+
+
+def _extension_member(packaged: list[str], expected_assets: dict[str, str]) -> str:
+    extras = sorted(set(packaged) - set(expected_assets))
+    if sys.platform == "win32":
+        if extras != ["_pyv8c.pyd"] or len(packaged) != len(expected_assets) + 1:
+            raise RuntimeError(f"Unexpected wheel contents: {packaged}")
+        return "_pyv8c.pyd"
+    if (
+        len(extras) != 1
+        or len(packaged) != len(expected_assets) + 1
+        or not (extras[0].startswith("_pyv8c") and extras[0].endswith(".so"))
+    ):
+        raise RuntimeError(f"Unexpected wheel contents: {packaged}")
+    return extras[0]
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -65,7 +103,7 @@ def verify(src: Path, build: Path, wheel: Path, python: Path, navigation: bool) 
         text=True,
     ).strip()
     venv = build / f"verify-{version}"
-    interpreter = venv / "Scripts/python.exe"
+    interpreter = venv_python(venv)
     if not interpreter.exists():
         subprocess.run([str(python), "-I", "-m", "venv", "--without-pip", str(venv)], check=True)
     subprocess.run(
@@ -121,10 +159,10 @@ def main() -> None:
         "idl/idl.zip": root / "idls" / f"{version}.zip",
         "envs/default.json": root / "envs" / f"{version}.json",
         "tls_profiles.json": src / "pyv8c" / "tls_profiles.json",
-        "pyv8c_engine.dll": sdk / "pyv8c_engine.dll",
+        ENGINE_LIB: sdk / ENGINE_LIB,
         "icudtl.dat": sdk / "icudtl.dat",
     }
-    if not (sdk / "pyv8c_engine.lib").is_file():
+    if not (sdk / ENGINE_LINK).is_file():
         parser.error(f"Missing CMake SDK: {sdk}")
     source_hash = sdk_sources(src, sdk, args.navigation)
     hashes = {name: digest(path.read_bytes()) for name, path in inputs.items()}
@@ -156,12 +194,16 @@ def main() -> None:
             PYO3_PYTHON=python,
             CARGO_TARGET_DIR=str(build / "python-target"),
         )
+        if sys.platform == "darwin":
+            env.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
         features = ["--features", "navigation"] if args.navigation else []
         if args.navigation:
-            clang, git = shutil.which("clang"), shutil.which("git")
-            if clang:
-                env.setdefault("LIBCLANG_PATH", str(Path(clang).parent))
-            if git and not shutil.which("perl"):
+            if not env.get("LIBCLANG_PATH"):
+                libclang = find_libclang_dir()
+                if libclang:
+                    env["LIBCLANG_PATH"] = libclang
+            git = shutil.which("git")
+            if sys.platform == "win32" and git and not shutil.which("perl"):
                 env["PATH"] += os.pathsep + str(Path(git).parents[1] / "usr/bin")
             env["BORING_BSSL_PATH"] = subprocess.check_output(
                 [sys.executable, root / "tools/boringssl.py", env["CARGO_TARGET_DIR"]],
@@ -186,7 +228,7 @@ def main() -> None:
             cwd=root,
             check=True,
         )
-        writer = Path(env["CARGO_TARGET_DIR"]) / "release/pyv8c-log-writer.exe"
+        writer = Path(env["CARGO_TARGET_DIR"]) / "release" / WRITER_NAME
         if not writer.is_file():
             raise RuntimeError(f"Cargo did not produce the log writer: {writer}")
         shutil.copy2(writer, package / writer.name)
@@ -208,19 +250,18 @@ def main() -> None:
             cwd=stage,
             check=True,
         )
-        (wheel,) = (stage / "wheels").glob("pyv8c-*-cp315-abi3.abi3t-win_amd64.whl")
+        (wheel,) = (stage / "wheels").glob(WHEEL_GLOB)
         with zipfile.ZipFile(wheel) as archive:
             packaged = [
                 name.removeprefix("pyv8c/")
                 for name in archive.namelist()
                 if name.startswith("pyv8c/") and not name.endswith("/")
             ]
-            if sorted(packaged) != sorted([*hashes, "_pyv8c.pyd"]):
-                raise RuntimeError(f"Unexpected wheel contents: {packaged}")
+            extension_name = _extension_member(packaged, hashes)
             for name, expected in hashes.items():
                 if digest(archive.read(f"pyv8c/{name}")) != expected:
                     raise RuntimeError(f"Wheel input mismatch: {name}")
-            hashes["_pyv8c.pyd"] = digest(archive.read("pyv8c/_pyv8c.pyd"))
+            hashes[extension_name] = digest(archive.read(f"pyv8c/{extension_name}"))
         if source_hash != sdk_sources(src, sdk, args.navigation):
             raise RuntimeError("SDK changed while building the wheel")
         output = build / "wheels" / wheel.name
