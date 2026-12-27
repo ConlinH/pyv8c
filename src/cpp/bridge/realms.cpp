@@ -102,7 +102,7 @@ Result State::RunLoad(Id origin, bool nested) {
       }
       case LoadStep::Links:
         ok = LinkObjects(ctx, doc, step.result);
-        if (ok && step.result.reactions && !vm->IsExecutionTerminating()) DrainReactions(ctx);
+        if (ok && step.result.reactions && !vm->IsExecutionTerminating()) DrainReactions();
         break;
       case LoadStep::Retain:
       case LoadStep::Release:
@@ -141,8 +141,8 @@ Result State::RunLoad(Id origin, bool nested) {
                               step.url_len ? std::string_view(step.url, step.url_len) : std::string_view{},
                               !nested);
         }
-        if (!vm->IsExecutionTerminating() && bindings_has_reactions(session, step.realm))
-          DrainReactions(ctx);
+        if (!vm->IsExecutionTerminating())
+          DrainReactions();
         break;
       }
       case LoadStep::Lifecycle:

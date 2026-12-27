@@ -1,5 +1,5 @@
 //! Internal failures stay inside the ABI. Normal JS validation remains a result.
-use crate::call::Session;
+use crate::runtime::session::Session;
 use std::{
     ffi::{c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},

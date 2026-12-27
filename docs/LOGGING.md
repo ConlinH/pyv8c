@@ -1,6 +1,6 @@
 # 运行日志与控制台输出
 
-在 `Browser` 构造时传入 `log=LogConfig(...)`。同一个 Browser 下的 Profile、Page 和 Worker 共用一个 Rust 写进程。省略 `log` 时不启动写进程，部分原有诊断仍可能出现在标准错误流。
+在 `Browser` 构造时传入 `log=LogConfig(...)`。同一个 Browser 下的 Profile、Page 和 Worker 共用一个 Rust writer thread。省略 `log` 时不启动 writer thread，部分原有诊断仍可能出现在标准错误流。
 
 | 场景 | 配置 |
 |---|---|
@@ -57,7 +57,7 @@ asyncio.run(main())
 
 ## 按 Loguru 的习惯写日志
 
-同步和异步共用 `trace()`、`debug()`、`info()`、`success()`、`warning()`、`error()`、`critical()`。动态选择级别时用 `logs.log("INFO", "加载 {}", url)`。这些方法直接返回 `LogReceipt`，两种模式都不用 `await`。`bind()` 返回带字段的日志对象，共用原写进程。
+同步和异步共用 `trace()`、`debug()`、`info()`、`success()`、`warning()`、`error()`、`critical()`。动态选择级别时用 `logs.log("INFO", "加载 {}", url)`。这些方法直接返回 `LogReceipt`，两种模式都不用 `await`。`bind()` 返回带字段的日志对象，共用原 writer thread。
 
 - `logs.info("加载 {url}", url=url)` 支持位置参数和命名参数，采用 Python `str.format` 语法。没有格式化参数时原样记录消息。普通消息在 JSONL 中使用事件名 `app.log`。
 - `logs.bind(page_id=1).info("页面就绪")` 会将 `page_id` 写入结构化字段，不会修改原日志对象。格式化参数只用于生成文本，需要单独检索的字段请用 `bind()` 绑定 JSON 值。
@@ -73,24 +73,24 @@ asyncio.run(main())
 | 确认此前日志已同步 | `logs.flush()` | `await logs.flush()` |
 | 查看进度 | `logs.stats()` | `await logs.stats()` |
 
-建议使用 `async with Browser(...)`，进入上下文时已完成写进程启动。直接构造异步 Browser 后立刻调用 `info()`，若写进程尚未就绪会抛出 `RuntimeError`。此时可用 `await logs.write(...)` 等待启动及发布。退出 Browser 上下文会自动排空并关闭，无需逐条 `flush()`。
+建议使用 `async with Browser(...)`，进入上下文时已完成writer thread 启动。直接构造异步 Browser 后立刻调用 `info()`，若 writer thread 尚未就绪会抛出 `RuntimeError`。此时可用 `await logs.write(...)` 等待启动及发布。退出 Browser 上下文会自动排空并关闭，无需逐条 `flush()`。
 
-每个启用日志的 Browser 预分配 16 MiB 共享缓冲区，按记录实际长度使用。普通级别方法会在调用线程格式化、校验并复制一条记录，不等磁盘、终端、发布锁或空闲空间。它们也不会主动让出事件循环。大批量循环应定期让出执行权，避免耗时的自定义格式化。
+每个启用日志的 Browser 使用容量受限的进程内 Rust 队列，按记录实际长度使用。普通级别方法会在调用线程格式化、校验并复制一条记录，不直接等待磁盘或终端；队列满时按发布策略处理。它们也不会主动让出事件循环。大批量循环应定期让出执行权，避免耗时的自定义格式化。
 
 缓冲区已满或其他线程正在发布时，立即发布可能抛出 `LogBackpressureError`。这条记录尚未发布，`published` 为 `False`，可像上例一样用 `write()` 重试。异步 `write()` 在专用线程池等待。多线程持续写入或需要等待并发发布时可直接用 `write()`。其他 `LogError` 要检查 `stage` 和 `published`，已发布的记录不要重复写。取消异步等待不会撤销已经开始的写入。
 
 ## 控制台与文件的保证
 
 - 控制台使用进程的 `stderr`，保留 `stdout` 给程序输出。默认在支持颜色的终端显示绿色时间、青色来源和按级别着色的消息。重定向时默认纯文本。非空 `NO_COLOR` 关闭颜色，重定向时非空且非 `0` 的 `FORCE_COLOR` 可强制启用颜色。`NO_COLOR` 优先。无需安装 Loguru。
-- 收到 `LogReceipt` 时，记录已经发布到共享内存。回执中的 `publish_sequence` 仅表示当前 Browser 中的发布顺序。`flush()` 返回本次等待的发布序号。
+- 收到 `LogReceipt` 时，记录已经发布到 Rust 进程内有界队列。回执中的 `publish_sequence` 仅表示当前 Browser 中的发布顺序。`flush()` 返回本次等待的发布序号。
 - **仅控制台**不会创建日志文件或索引。`flush()` 等待标准错误流完成写入，`written` 记录写入进度，`durable` 始终为 0。管道断开或写入长时间阻塞会通过 `LogError` 报告。
-- **配置文件后**，`written`、`durable`、`flush()` 都以文件为准。日志不逐条同步。显式 `flush()` 和正常关闭会同步文件。Python 宿主单独异常退出时，存活的写进程继续排空已发布记录并同步。写进程同时终止、磁盘故障或系统断电不在此保证内。文件是普通追加输出，不执行校验和检查或崩溃后尾部修复。
+- **配置文件后**，`written`、`durable`、`flush()` 都以文件为准。日志不逐条同步。显式 `flush()` 和正常关闭会同步文件。正常 flush 或 Browser 关闭会排空并同步已发布记录。Python 宿主异常退出、磁盘故障或系统断电不在此保证内。文件是普通追加输出，不执行校验和检查或崩溃后尾部修复。
 - **同时输出时**，独立线程负责控制台显示。终端堵塞、队列满或管道断开时，文件仍照常写入，部分控制台副本可能跳过。关闭时先完成文件同步，再给控制台最多 200 ms 收尾。`console_dropped` 在运行中记录跳过的副本，关闭后包含所有未确认写完的批次。需要完整记录时请以文件为准。
 
 
 ## 框架 DEBUG / TRACE
 
-应用日志与框架诊断共用一个 Browser 写进程。使用现有配置选择粒度，无需安装 Loguru 或启用 Web API Trace。
+应用日志与框架诊断共用一个 Browser writer thread。使用现有配置选择粒度，无需安装 Loguru 或启用 Web API Trace。
 
     from pyv8c import Browser, LogConfig
 
@@ -143,4 +143,4 @@ INFO 是默认级别，不输出本次新增的 DEBUG/TRACE。应用显式写入
 
 未配置日志或未达到相应级别时，不格式化 URL、事件类型和诊断 JSON；样式计时仅在 TRACE 开启时读取时钟。Rust 在解开 Cookie/owner 状态锁后发布，C++ 不新增浏览器日志决策。跨 DLL 复用已有普通数据日志回调，不把 V8 对象传给 writer。
 
-独立 writer 负责文件 I/O，但生产者仍要构造记录并复制到共享内存。自动诊断沿用最多 30 秒的发布预算，持续高负载使共享环满时可能等待；失败留在 stats.last_error，并由 flush/close 报告。TRACE 面向短期定位问题，不适合作为吞吐测试的默认设置。宿主单独异常退出后的保证仍只覆盖已经发布的记录。
+Rust 后台 writer thread 负责文件 I/O，生产者将记录提交到进程内有界队列。自动诊断沿用最多 30 秒的发布预算，持续高负载使队列满时可能等待；失败留在 stats.last_error，并由 flush/close 报告。TRACE 面向短期定位问题，不适合作为吞吐测试的默认设置。正常关闭时已发布记录会排空并同步；宿主进程突然崩溃时，尚未写入文件的队列记录可能丢失。

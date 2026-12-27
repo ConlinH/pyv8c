@@ -150,23 +150,23 @@ fn expand(interface: Interface, mut implementation: ItemImpl) -> syn::Result<Tok
                 let call = if factory {
                     quote! {
                         let value: #ty = <#ty>::#ident(#(#arguments),*);
-                        crate::Value::Object(crate::Object::new(#owner, #parent, value))
+                        crate::object::Value::Object(crate::object::Object::new(#owner, #parent, value))
                     }
                 } else {
                     let result = if kind == "Set" {
-                        quote! { target.#ident(#(#arguments),*); crate::Value::Undefined }
+                        quote! { target.#ident(#(#arguments),*); crate::object::Value::Undefined }
                     } else {
-                        quote! { crate::Value::from(target.#ident(#(#arguments),*)) }
+                        quote! { crate::object::Value::from(target.#ident(#(#arguments),*)) }
                     };
                     quote! {
                         let Some(target) = _receiver.and_then(|o| o.borrow::<#ty>(#owner)) else {
-                            return crate::Value::Undefined;
+                            return crate::object::Value::Undefined;
                         };
                         #result
                     }
                 };
                 entries.push(quote! {
-                    output.push(crate::Capability {
+                    output.push(crate::object::Capability {
                         interface: #owner, member: #name, action: crate::Action::#action,
                         fields: &[#(#fields),*], invoke: |_receiver, _args| { #call },
                     });
@@ -176,7 +176,7 @@ fn expand(interface: Interface, mut implementation: ItemImpl) -> syn::Result<Tok
     }
     Ok(quote! {
         #implementation
-        pub(super) fn register(output: &mut Vec<crate::Capability>) { #(#entries)* }
+        pub(super) fn register(output: &mut Vec<crate::object::Capability>) { #(#entries)* }
     }
     .into())
 }

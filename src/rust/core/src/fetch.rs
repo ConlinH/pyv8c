@@ -331,7 +331,7 @@ fn tokens<'a>(headers: &'a HeaderMap, key: &str) -> BTreeSet<&'a str> {
 
 fn safelisted(name: &str, value: &str) -> bool {
     if name != "range" {
-        return pyv8c_web::http::headers::no_cors(name, value);
+        return pyv8c_web::network::http::headers::no_cors(name, value);
     }
     if value.len() > 128 {
         return false;

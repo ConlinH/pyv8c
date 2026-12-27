@@ -32,16 +32,14 @@ Local<Map> EnsureMap(Local<Context> ctx, Local<Object> holder, Local<Private> ke
   return map;
 }
 
-Local<Map> PendingResolvers(State& state, Local<Context> ctx) {
-  auto val = ctx->GetEmbedderData(state.ResolverKey());
-  if (val->IsMap()) return val.As<Map>();
-  auto table = Map::New(state.vm);
-  ctx->SetEmbedderData(state.ResolverKey(), table);
-  return table;
+Local<Map> PendingResolvers(Local<Context> ctx, Local<Object> registry, Isolate* vm) {
+  return EnsureMap(ctx, registry, Private::ForApi(vm, Lit(vm, "pyv8c.pendingDefinitions")));
 }
 
-Local<Promise::Resolver> TakeResolver(State& state, Local<Context> ctx, std::uint64_t ticket) {
-  auto table = PendingResolvers(state, ctx);
+Local<Promise::Resolver> TakeResolver(State& state, Local<Context> ctx, Local<Object> registry,
+                                      std::uint64_t ticket) {
+  auto table = PendingResolvers(ctx, registry, state.vm);
+  if (table.IsEmpty()) return {};
   auto key = BigInt::NewFromUnsigned(state.vm, ticket);
   Local<Value> entry;
   if (!table->Get(ctx, key).ToLocal(&entry) || !entry->IsObject() ||
@@ -141,7 +139,7 @@ void HandleDefine(State& state, Local<Context> ctx, Local<Object> reg_obj,
     existing = found.As<BigInt>()->Uint64Value();
   const char* const* proto_props = nullptr;
   std::size_t proto_count = 0;
-  const char* const* ctor_props = nullptr;
+  const ConstructorProperty* ctor_props = nullptr;
   std::size_t ctor_count = 0;
   Effect err{};
   if (!bindings_define_begin(state.session, state.RealmId(ctx), reg_id, name_u16.data(),
@@ -173,24 +171,17 @@ void HandleDefine(State& state, Local<Context> ctx, Local<Object> reg_obj,
 
   // 3. Read constructor properties in Rust-supplied order.
   std::vector<std::uint16_t> attrs;
-  if (ctor_count > 0 && (cb_mask & (1u << 4)) != 0) {
-    Local<Value> obs;
-    if (!ctor->Get(ctx, Lit(vm, ctor_props[0])).ToLocal(&obs)) return;
-    if (!obs->IsUndefined()) {
-      if (!Each(ctx, obs, [&](Local<Value> item) { return AppendU16(vm, ctx, item, attrs); }))
-        return;
-    }
-  }
-  if (ctor_count > 1) {
-    Local<Value> disabled_val;
-    if (!ctor->Get(ctx, Lit(vm, ctor_props[1])).ToLocal(&disabled_val)) return;
-    if (!disabled_val->IsUndefined()) {
-      if (!Each(ctx, disabled_val, [&](Local<Value>) { return true; })) return;
-    }
-  }
-  if (ctor_count > 2) {
-    Local<Value> form_assoc_val;
-    if (!ctor->Get(ctx, Lit(vm, ctor_props[2])).ToLocal(&form_assoc_val)) return;
+  for (std::size_t i = 0; i < ctor_count; ++i) {
+    auto& property = ctor_props[i];
+    if (property.callback_mask && !(cb_mask & property.callback_mask)) continue;
+    Local<Value> value;
+    if (!ctor->Get(ctx, Lit(vm, property.name)).ToLocal(&value)) return;
+    if (value->IsUndefined() || property.conversion == ConstructorProperty::Read) continue;
+    if (!Each(ctx, value, [&](Local<Value> item) {
+          if (property.conversion == ConstructorProperty::CollectStrings)
+            return AppendU16(vm, ctx, item, attrs);
+          return !item->ToString(ctx).IsEmpty();
+        })) return;
   }
 
   // Commit in Rust.
@@ -205,7 +196,7 @@ void HandleDefine(State& state, Local<Context> ctx, Local<Object> reg_obj,
   auto tuple = Array::New(vm, stored.data(), stored.size());
   auto id_val = BigInt::NewFromUnsigned(vm, entry_id);
   if (entries->Set(ctx, id_val, tuple).IsEmpty() || rev->Set(ctx, ctor, id_val).IsEmpty()) return;
-  state.DrainReactions(ctx);
+  state.DrainReactions();
 }
 
 void HandleSuperConstruct(State& state, Local<Context> ctx, const Info& info) {
@@ -335,10 +326,15 @@ void ExecuteRegister(State& state, Id slot, const Info& info) {
           return state.ReturnPromise(info, ctor, false);
       }
       if (out.value) {
+        auto table = PendingResolvers(ctx, receiver, vm);
+        auto key = BigInt::NewFromUnsigned(vm, out.value);
+        Local<Value> existing;
+        if (table.IsEmpty() || !table->Get(ctx, key).ToLocal(&existing)) return;
+        if (existing->IsObject())
+          return info.GetReturnValue().Set(existing.As<Promise::Resolver>()->GetPromise());
         Local<Promise::Resolver> resolver;
-        if (!Promise::Resolver::New(ctx).ToLocal(&resolver)) return;
-        if (PendingResolvers(state, ctx)->Set(ctx, BigInt::NewFromUnsigned(vm, out.value), resolver).IsEmpty())
-          return;
+        if (!Promise::Resolver::New(ctx).ToLocal(&resolver) ||
+            table->Set(ctx, key, resolver).IsEmpty()) return;
         return info.GetReturnValue().Set(resolver->GetPromise());
       }
       return;
@@ -352,8 +348,8 @@ void ExecuteRegister(State& state, Id slot, const Info& info) {
       return ThrowEffectError(state, ctx, out);
     }
     case Effect::Undefined:
-      if (!vm->IsExecutionTerminating() && bindings_has_reactions(state.session, state.RealmId(ctx)))
-        state.DrainReactions(ctx);
+      if (!vm->IsExecutionTerminating())
+        state.DrainReactions();
       return;
     default:
       throw std::logic_error("Unexpected registry effect reply");
@@ -390,18 +386,23 @@ Local<Object> State::ConstructRegistered(Local<Context> ctx, std::uint64_t regis
     if (report.HasCaught()) ReportUncaughtError(*this, ctx, report, {}, false);
     return fallback();
   }
-  DrainReactions(ctx);
+  DrainReactions();
   return created;
 }
 
-void State::DrainReactions(Local<Context> ctx) {
+void State::DrainReactions() {
+  if (vm->IsExecutionTerminating() || !bindings_begin_reactions(session)) return;
+  struct BatchGuard {
+    Session* session;
+    ~BatchGuard() { bindings_end_reactions(session); }
+  } batch{session};
   while (!vm->IsExecutionTerminating()) {
     HandleScope scope(vm);
     ReactionStep step{};
-    if (!bindings_drain_reaction(session, RealmId(ctx), &step) || step.kind == ReactionStep::Done)
+    if (!bindings_drain_reaction(session, &step) || step.kind == ReactionStep::Done)
       return;
     auto target_ctx = FindContext(step.realm);
-    if (target_ctx.IsEmpty()) target_ctx = ctx;
+    if (target_ctx.IsEmpty()) continue;
     Context::Scope ctx_scope(target_ctx);
     if (step.links.link_count) {
       auto doc = target_ctx->GetEmbedderData(kBrands + view.count).As<Object>();
@@ -409,9 +410,10 @@ void State::DrainReactions(Local<Context> ctx) {
     }
     switch (step.kind) {
       case ReactionStep::ResolvePromise: {
-        auto resolver = TakeResolver(*this, target_ctx, step.ticket);
         auto reg = Lookup(step.registry);
-        if (resolver.IsEmpty() || reg.IsEmpty()) break;
+        if (reg.IsEmpty()) break;
+        auto resolver = TakeResolver(*this, target_ctx, reg, step.ticket);
+        if (resolver.IsEmpty()) break;
         auto entries = EnsureMap(target_ctx, reg, EntriesKey(vm));
         Local<Value> tuple, ctor;
         if (!entries.IsEmpty() &&
@@ -464,13 +466,13 @@ void State::DrainReactions(Local<Context> ctx) {
           break;
         TryCatch caught(vm);
         Local<Value> ignored;
-        if (step.callback_index == 3) {
+        if (step.arguments == ReactionStep::Handles) {
           auto old_doc = Lookup(step.args[0]);
           auto new_doc = Lookup(step.args[1]);
           Local<Value> argv[]{old_doc.IsEmpty() ? Local<Value>(Null(vm)) : Local<Value>(old_doc),
                               new_doc.IsEmpty() ? Local<Value>(Null(vm)) : Local<Value>(new_doc)};
           (void)cb_val.As<Function>()->Call(target_ctx, target, 2, argv).ToLocal(&ignored);
-        } else if (step.callback_index == 4) {
+        } else if (step.arguments == ReactionStep::NullableStrings) {
           Local<String> attr_name;
           if (!String::NewFromUtf8(vm, step.attr_len ? step.attr_name : "", NewStringType::kNormal,
                                    static_cast<int>(step.attr_len)).ToLocal(&attr_name))
@@ -489,8 +491,8 @@ void State::DrainReactions(Local<Context> ctx) {
                                     static_cast<int>(step.new_len)).ToLocal(&s))
               new_v = s;
           }
-          Local<Value> argv[]{attr_name, old_v, new_v};
-          (void)cb_val.As<Function>()->Call(target_ctx, target, 3, argv).ToLocal(&ignored);
+          Local<Value> argv[]{attr_name, old_v, new_v, Null(vm)};
+          (void)cb_val.As<Function>()->Call(target_ctx, target, 4, argv).ToLocal(&ignored);
         } else {
           (void)cb_val.As<Function>()->Call(target_ctx, target, 0, nullptr).ToLocal(&ignored);
         }

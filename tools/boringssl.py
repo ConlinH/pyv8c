@@ -38,7 +38,7 @@ def find_libclang_dir() -> str | None:
                 ["xcode-select", "-p"], text=True, stderr=subprocess.DEVNULL
             ).strip()
             candidates.append(Path(developer) / "Toolchains/XcodeDefault.xctoolchain/usr/lib")
-        except OSError, subprocess.CalledProcessError:
+        except (OSError, subprocess.CalledProcessError):
             pass
         candidates.append(Path("/Library/Developer/CommandLineTools/usr/lib"))
         for directory in candidates:

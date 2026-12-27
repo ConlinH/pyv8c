@@ -59,24 +59,13 @@ fn duration(seconds: f64) -> PyResult<Duration> {
         .ok_or_else(|| PyValueError::new_err("timeout must be finite and positive"))
 }
 
-type Stats = (
-    &'static str,
-    u64,
-    u64,
-    u64,
-    u64,
-    u64,
-    u32,
-    Option<String>,
-    u64,
-);
+type Stats = (&'static str, u64, u64, u64, u64, u64, Option<String>, u64);
 
 #[pymethods]
 impl NativeLogs {
     #[new]
     fn new(
         py: Python<'_>,
-        writer: String,
         output: Option<String>,
         format: &str,
         level: &str,
@@ -90,15 +79,7 @@ impl NativeLogs {
         };
         let level = parse_level(level)?;
         let context = py
-            .detach(|| {
-                LogContext::start(
-                    Path::new(&writer),
-                    output.as_deref().map(Path::new),
-                    format,
-                    level,
-                    console,
-                )
-            })
+            .detach(|| LogContext::start(output.as_deref().map(Path::new), format, level, console))
             .map_err(|error| failure(py, error, output.as_deref(), None))?;
         Ok(Self { context, output })
     }
@@ -171,7 +152,6 @@ impl NativeLogs {
             stats.durable,
             stats.pending,
             stats.backpressure_count,
-            stats.writer_pid,
             stats.last_error,
             stats.console_dropped,
         ))

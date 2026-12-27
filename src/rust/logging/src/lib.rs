@@ -1,2 +1,2 @@
-//! Browser-scoped log publication protocol and independent writer process.
+//! Browser-scoped logging with an in-process Rust writer thread.
 pub mod logging;

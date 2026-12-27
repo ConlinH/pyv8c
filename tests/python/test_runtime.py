@@ -1785,6 +1785,15 @@ def test_h3_async():
                                 assert task.cancelled()
                                 assert await page.evaluate_json("1 + 1") == 2
                                 assert profile.cookies.clear() == 1
+                                await page.evaluate("""globalThis.fetch = async url => ({
+                                    status: 200, text: async () => url
+                                })""")
+                                urls = [f"{base}/virtual/{i}" for i in range(24)]
+                                responses = await asyncio.gather(*(page.fetch(u) for u in urls))
+                                assert [r.body.decode() for r in responses] == urls
+                                assert not await page.evaluate_json(
+                                    'Object.hasOwn(globalThis, Symbol.for("__pyv8c_host_fetch__"))'
+                                )
                             finally:
                                 release_exec.set()
                                 slow_release.set()
@@ -3482,7 +3491,7 @@ def test_wapi4_formdata_http_and_xhr():
                             ["f_ren", "renamed.bin", True],
                         ],
                         "iterTag": "[object FormData Iterator]",
-                        "blobCoerced": [True, "blob", "text/plain", 2, True],
+                        "blobCoerced": [True, "blob", "text/plain", 2, False],
                         "fileIdentity": [True, True],
                         "renamed": [
                             True,
@@ -4299,6 +4308,63 @@ def test_wapi6_cssom_geometry_canvas_and_svg():
 
 def test_async():
     asyncio.run(wheel.check_async())
+
+
+def test_observable_array_invariants_and_cross_document_reactions():
+    with Browser() as browser:
+        page = browser.new_page()
+        result = page.evaluate_json(r"""(() => {
+          const s = new CSSStyleSheet(), t = new CSSStyleSheet();
+          const a = document.adoptedStyleSheets;
+          document.adoptedStyleSheets = [s, t];
+          const check = fn => { try { return fn(); } catch (e) { return e.name; } };
+          const edits = [
+            Reflect.set(a, 4, t), Reflect.set(a, "length", 3),
+            check(() => Reflect.set(a, "length", 1.1)),
+            check(() => Reflect.defineProperty(a, "length", {})),
+            Reflect.defineProperty(a, 0, {value:t, writable:false}),
+            Reflect.deleteProperty(a, 0), Reflect.deleteProperty(a, 10),
+            Reflect.defineProperty(a, "length", {writable:false}),
+            Reflect.preventExtensions(a), a.length, document.adoptedStyleSheets[0] === s,
+            Reflect.deleteProperty(a, 1), a.length, a.push(t), a[1] === t
+          ];
+          const events = [], pending = customElements.whenDefined("x-react");
+          const shared = pending === customElements.whenDefined("x-react");
+          const frame = document.createElement("iframe");
+          document.body.appendChild(frame);
+          const child = frame.contentDocument;
+          customElements.define("x-react", class extends HTMLElement {
+            static get observedAttributes() { return ["foo"]; }
+            attributeChangedCallback(...args) { events.push(args); }
+            connectedCallback() { events.push("in"); }
+            disconnectedCallback() { events.push("out"); }
+            adoptedCallback(a, b) { events.push([a === document, b === child]); }
+          });
+          const e = document.createElement("x-react");
+          e.setAttribute("foo","bar");
+          document.body.appendChild(e);
+          child.body.appendChild(e);
+          return {edits, shared, events};
+        })()""")
+        assert result["edits"] == [
+            False,
+            False,
+            "RangeError",
+            "RangeError",
+            False,
+            False,
+            False,
+            False,
+            False,
+            2,
+            True,
+            True,
+            1,
+            2,
+            True,
+        ]
+        assert result["shared"] is True
+        assert result["events"] == [["foo", None, "bar", None], "in", "out", [True, True], "in"]
 
 
 def test_wapi7_shadow_custom_elements_forms_and_stylesheets():

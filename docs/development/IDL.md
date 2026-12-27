@@ -23,13 +23,13 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
 主要实现位置：
 
 - IDL 归档校验：[archive.rs](../../src/rust/idl/src/archive.rs)；标准定义与签名：[definition.rs](../../src/rust/idl/src/definition.rs)。
-- Rust [链接计划](../../src/rust/bindings/src/plan.rs)按启动依赖决定安装时机。全局对象及祖先、特殊布局和要捕获的内建函数在脚本之前安装。普通接口首次访问构造器或首次包装实例时，由 [EnsureBrand](../../src/cpp/bridge/installer.cpp) 在目标 Realm 补齐继承链。脚本删除或遮蔽全局名称不会改变内部品牌。
-- 普通 DOM 成员从 [Rust 签名](../../src/rust/web/src/tree.rs) 出发，由[参数链接器](../../src/rust/bindings/src/plan/parameters.rs)核对 IDL 类型、必选项、重载与默认值。未匹配或存在歧义就拒绝构建计划。已支持的类型见 [service.rs](../../src/rust/web/src/service.rs)。
-- 调用时，[V8 适配器](../../src/cpp/bridge/service.cpp)先验证接收者和最少实参，再按顺序读取参数。[Rust 会话](../../src/rust/bindings/src/service.rs)解析句柄，调用领域实现。转换错误保留 JS 原异常，领域错误可返回 [DOMException](../../src/rust/web/src/exception.rs)，由当前方法所属 Realm 包装并抛出。
-- 节点和集合通过统一对象句柄返回。`NodeList`、`HTMLCollection` 的特殊属性模式在链接时确定，V8 [索引与具名拦截器](../../src/cpp/bridge/indexed.cpp)与深度 Trace 共用入口，[Rust 集合桥](../../src/rust/bindings/src/service/indexed.rs)调用与 `item`、`namedItem` 相同的查询逻辑。版本差异由 [DomRules](../../src/rust/web/src/tree.rs) 选择，与 Profile 环境无关。
-- [样式服务](../../src/rust/web/src/tree/style/view.rs)按 IDL 验证 Element 品牌、可空参数、默认值和 PutForwards 写入。链接器识别具名拦截器，普通 JS 属性不强制字符串化。样式属性、索引、规则及矩形列表复用[通用 V8 拦截器](../../src/cpp/bridge/indexed.cpp)；属性名映射、只读错误、版本差异和实际业务均留在 Rust。
-- [事件和观察者](../../src/rust/bindings/src/plan/effects.rs)在链接时核对选项字典，按基类到子类、同层字段名字序生成转换表。V8 按表读取，Rust 决定如何使用这些值。回调、JS 对象引用和序列按类型转换，不在 C++ 维护另一份字段名表。
-- [数据对象](../../src/rust/bindings/src/data.rs)将可信签名链接为共享的参数表，按需组合序列、记录、字典、联合、字节视图与写回描述。Rust 保留分组并在整个序列转换后校验参数对。V8 负责 Web IDL 转换、包装器、迭代回调和对象图序列化。URL、二进制内容及编解码状态由 Rust 持有。
+- Rust [链接计划](../../src/rust/bindings/src/linker/mod.rs)按启动依赖决定安装时机。全局对象及祖先、特殊布局和要捕获的内建函数在脚本之前安装。普通接口首次访问构造器或首次包装实例时，由 [EnsureBrand](../../src/cpp/bridge/installer.cpp) 在目标 Realm 补齐继承链。脚本删除或遮蔽全局名称不会改变内部品牌。
+- 普通 DOM 成员从 [Rust 签名](../../src/rust/web/src/dom/tree/mod.rs) 出发，由[参数链接器](../../src/rust/bindings/src/linker/parameters.rs)核对 IDL 类型、必选项、重载与默认值。未匹配或存在歧义就拒绝构建计划。已支持的类型见 [service.rs](../../src/rust/web/src/protocol/service.rs)。
+- 调用时，[V8 适配器](../../src/cpp/bridge/service.cpp)先验证接收者和最少实参，再按顺序读取参数。[Rust 会话](../../src/rust/bindings/src/bridge/service.rs)解析句柄，调用领域实现。转换错误保留 JS 原异常，领域错误可返回 [DOMException](../../src/rust/web/src/primitives/exception.rs)，由当前方法所属 Realm 包装并抛出。
+- 节点和集合通过统一对象句柄返回。`NodeList`、`HTMLCollection` 的特殊属性模式在链接时确定，V8 [索引与具名拦截器](../../src/cpp/bridge/indexed.cpp)与深度 Trace 共用入口，[Rust 集合桥](../../src/rust/bindings/src/bridge/indexed.rs)调用与 `item`、`namedItem` 相同的查询逻辑。版本差异由 [DomRules](../../src/rust/web/src/dom/tree/mod.rs) 选择，与 Profile 环境无关。
+- [样式服务](../../src/rust/web/src/dom/tree/style/view.rs)按 IDL 验证 Element 品牌、可空参数、默认值和 PutForwards 写入。链接器识别具名拦截器，普通 JS 属性不强制字符串化。样式属性、索引、规则及矩形列表复用[通用 V8 拦截器](../../src/cpp/bridge/indexed.cpp)；属性名映射、只读错误、版本差异和实际业务均留在 Rust。
+- [事件和观察者](../../src/rust/bindings/src/linker/effects.rs)在链接时核对选项字典，按基类到子类、同层字段名字序生成转换表。V8 按表读取，Rust 决定如何使用这些值。回调、JS 对象引用和序列按类型转换，不在 C++ 维护另一份字段名表。
+- [数据对象](../../src/rust/bindings/src/api/mod.rs)将可信签名链接为共享的参数表，按需组合序列、记录、字典、联合、字节视图与写回描述。Rust 保留分组并在整个序列转换后校验参数对。V8 负责 Web IDL 转换、包装器、迭代回调和对象图序列化。URL、二进制内容及编解码状态由 Rust 持有。
 - C++ 通用 V8 安装和绑定调用：src/cpp/bridge/；计划只在借用期间使用。
 - 离线构建工具：[tools/idl/README.md](../../tools/idl/README.md)。
 - 同版本 Chrome 环境采集：[tools/environment/README.md](../../tools/environment/README.md)。
@@ -64,10 +64,10 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
 
 ## Chrome 对照与复核
 
-先用精确版本 Chrome 为对应 IDL 归档采集本地 fixture 和完整 Window 反射基线，再用已安装本轮 wheel 的 Python 环境做 Host 对照。先采集后比较；145 与 154 分开串行运行：
+通过[统一入口](../../tests/chrome/README.md)先用匹配版本的 Chrome 采集独立原型和整页结果，再用安装本轮 wheel 的解释器比较。每个版本单独串行运行。以下命令共用同一输出目录。
 
-    build/visit315/Scripts/python.exe tools/compare_chrome.py --idl idls/154.0.8030.0.zip --chrome build/verification/chrome154/chrome-win64/chrome.exe --output build/runtime-ninja/compare
-    build/visit315/Scripts/python.exe tools/compare_chrome.py --idl idls/154.0.8030.0.zip --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/runtime-ninja/compare
+    build/visit315/Scripts/python.exe -m tests.chrome.runner prototypes integration --capture-only --idl idls/154.0.8030.0.zip --chrome build/verification/chrome154/chrome-win64/chrome.exe --output build/chrome/reference
+    build/visit315/Scripts/python.exe -m tests.chrome.runner prototypes integration --reuse-reference --idl idls/154.0.8030.0.zip --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/chrome/reference
 
 3.15t 对照将 Python 路径改为 build/runtime-ninja/verify-315t/Scripts/python.exe。145 需将 IDL 与 Chrome 路径分别换成 145 版本。该工具核对反射及本地 HTTP fixture 的分段建树、经典脚本顺序、iframe 导航和跨源限制、生命周期、节点变更与收养、选择器及集合、事件、微任务、URL、Blob/File、编解码、结构化克隆、迭代、几何、Fetch、异步 XHR、取消和跨源响应过滤结果；它不是所有 Web API 的全面兼容测试。
 

@@ -21,17 +21,14 @@ def venv_python(venv: Path) -> Path:
 if sys.platform == "win32":
     ENGINE_LIB = "pyv8c_engine.dll"
     ENGINE_LINK = "pyv8c_engine.lib"
-    WRITER_NAME = "pyv8c-log-writer.exe"
     WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-win_amd64.whl"
 elif sys.platform == "darwin":
     ENGINE_LIB = "libpyv8c_engine.dylib"
     ENGINE_LINK = "libpyv8c_engine.dylib"
-    WRITER_NAME = "pyv8c-log-writer"
     WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-macosx_*.whl"
 else:
     ENGINE_LIB = "libpyv8c_engine.so"
     ENGINE_LINK = "libpyv8c_engine.so"
-    WRITER_NAME = "pyv8c-log-writer"
     WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-*.whl"
 
 
@@ -211,28 +208,6 @@ def main() -> None:
                 env=env,
                 text=True,
             ).strip()
-        logging_crate = root / "src/rust/logging/Cargo.toml"
-        subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--manifest-path",
-                str(logging_crate),
-                "--locked",
-                "--offline",
-                "--release",
-                "--bin",
-                "pyv8c-log-writer",
-            ],
-            env=env,
-            cwd=root,
-            check=True,
-        )
-        writer = Path(env["CARGO_TARGET_DIR"]) / "release" / WRITER_NAME
-        if not writer.is_file():
-            raise RuntimeError(f"Cargo did not produce the log writer: {writer}")
-        shutil.copy2(writer, package / writer.name)
-        hashes[writer.name] = digest(writer.read_bytes())
         subprocess.run(
             [
                 "maturin",

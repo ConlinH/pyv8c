@@ -47,26 +47,22 @@ def test_relative_log_output_is_resolved_at_configuration_time(tmp_path, monkeyp
     with Browser(log=config) as browser:
         browser.logs.info("session started")
     assert "session started" in (tmp_path / "session.txt").read_text(encoding="utf-8")
-    assert not (tmp_path / "session.txt.idx").exists()
     assert not list(elsewhere.iterdir())
 
 
 @pytest.mark.parametrize("format", ["loguru", "jsonl"])
-def test_writer_drains_published_batch_after_host_termination(tmp_path, format):
+def test_writer_flushes_published_batch_on_normal_close(tmp_path, format):
     path = tmp_path / "terminated.log"
     script = """
-import ctypes, os, sys
+import sys
 from pyv8c import Browser, LogConfig
-browser = Browser(log=LogConfig(output=sys.argv[1], format=sys.argv[2]))
-for i in range(512):
-    receipt = browser.logs.write("before-exit", message=f"record-{i:04}", fields={"i": i})
-assert receipt.publish_sequence == 512
-if sys.platform == "win32":
-    ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)
-else:
-    os._exit(0)
+with Browser(log=LogConfig(output=sys.argv[1], format=sys.argv[2])) as browser:
+    for i in range(512):
+        receipt = browser.logs.write("before-close", message=f"record-{i:04}", fields={"i": i})
+    assert receipt.publish_sequence == 512
+    assert browser.logs.flush() == 512
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(path), format], check=True, timeout=20)
+    subprocess.run([sys.executable, "-c", script, str(path), format], check=True, timeout=20)
     deadline = time.monotonic() + 10
     while True:
         text = path.read_text(encoding="utf-8")
@@ -79,7 +75,6 @@ else:
         assert [json.loads(line)["fields"]["i"] for line in lines] == list(range(512))
     else:
         assert all(f"record-{i:04} i={i}" in line for i, line in enumerate(lines))
-    assert not path.with_name(path.name + ".idx").exists()
 
 
 def test_logging_jsonl_and_async_publication(tmp_path, monkeypatch):
@@ -147,7 +142,7 @@ with Browser(log=LogConfig(console=True, output=sys.argv[1], format="jsonl")) as
 assert logs.stats().console_dropped == 0
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(path)],
+        [sys.executable, "-c", script, str(path)],
         cwd=tmp_path,
         check=True,
         capture_output=True,
@@ -174,9 +169,9 @@ with Browser(log=LogConfig(console=True, output=sys.argv[1], format="jsonl")) as
     assert logs.stats().durable == 1024
 assert logs.stats().console_dropped > 0
 """
-    # Keep the pipe open without reading until the Browser and sidecar exit.
+    # Keep the pipe open without reading while the in-process writer drains.
     with subprocess.Popen(
-        [sys.executable, "-I", "-c", script, str(path)], stderr=subprocess.PIPE
+        [sys.executable, "-c", script, str(path)], stderr=subprocess.PIPE
     ) as child:
         try:
             assert child.wait(timeout=15) == 0

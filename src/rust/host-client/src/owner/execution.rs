@@ -259,14 +259,8 @@ pub(super) fn next_job(
                 continue;
             }
             Message::Job(job) => return Some(job),
-            Message::CheckConditions => {
-                if !check_conditions(session, shared) {
-                    return None;
-                }
-                continue;
-            }
-            Message::StartInput => {
-                if !super::input::advance(session, shared) {
+            Message::CheckConditions | Message::StartInput => {
+                if !check_waiters(session, shared) {
                     State::stop(shared);
                     return None;
                 }
@@ -282,7 +276,9 @@ pub(super) fn next_job(
             }
             #[cfg(feature = "navigation")]
             Message::CancelPageFetch(id) => {
-                if !super::fetch::cancel(session, shared, &settings.clock, id) {
+                if !super::fetch::cancel(session, shared, &settings.clock, id)
+                    || !check_waiters(session, shared)
+                {
                     State::stop(shared);
                     return None;
                 }
@@ -327,7 +323,7 @@ fn next_message(
                     }
                     continue;
                 }
-                if shared.lock().unwrap().has_waiters() || input_wait.is_some() {
+                if !shared.lock().unwrap().conditions.is_empty() || input_wait.is_some() {
                     let wait = input_wait
                         .unwrap_or(Duration::from_millis(10))
                         .min(Duration::from_millis(10));
@@ -379,7 +375,7 @@ fn next_message(
             }
             continue;
         }
-        let has_waiters = shared.lock().unwrap().has_waiters();
+        let has_waiters = !shared.lock().unwrap().conditions.is_empty();
         let mut wait = if has_waiters {
             delay.min(Duration::from_millis(10))
         } else {
@@ -393,7 +389,7 @@ fn next_message(
                 Ok(job) => return Some(job),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if has_waiters && !check_waiters(session, shared) {
+                    if (has_waiters || input_wait.is_some()) && !check_waiters(session, shared) {
                         State::stop(shared);
                         return None;
                     }

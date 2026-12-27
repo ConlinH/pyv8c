@@ -1,16 +1,17 @@
-//! Browser-scoped publication logging. Producers publish complete ordinary-data records to a
-//! bounded shared-memory ring; a separate writer process owns formatting and file I/O.
+//! Browser-scoped logging with an in-process Rust writer thread.
 mod console;
-mod ipc;
 mod journal;
 mod tracing_layer;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
@@ -36,9 +37,9 @@ impl Level {
             Self::Debug => "DEBUG",
             Self::Info => "INFO",
             Self::Success => "SUCCESS",
-            Self::Critical => "CRITICAL",
             Self::Warning => "WARNING",
             Self::Error => "ERROR",
+            Self::Critical => "CRITICAL",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -47,24 +48,14 @@ impl Level {
             "DEBUG" => Some(Self::Debug),
             "INFO" => Some(Self::Info),
             "SUCCESS" => Some(Self::Success),
-            "CRITICAL" => Some(Self::Critical),
             "WARNING" => Some(Self::Warning),
             "ERROR" => Some(Self::Error),
+            "CRITICAL" => Some(Self::Critical),
             _ => None,
         }
     }
 }
 
-impl Format {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Loguru => "loguru",
-            Self::Jsonl => "jsonl",
-        }
-    }
-}
-
-/// The stable data transferred from a Browser or one of its producers to the writer.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Event {
     pub run: u64,
@@ -72,9 +63,6 @@ pub struct Event {
     pub local: u64,
     pub ts_us: u64,
     pub level: String,
-    /// Stable display label for the thread that created the record.
-    /// This is a top-level field so text and JSONL output can expose the
-    /// execution source without duplicating it in structured event fields.
     pub thread: String,
     pub module: String,
     pub function: String,
@@ -84,18 +72,12 @@ pub struct Event {
     pub fields: BTreeMap<String, Value>,
 }
 
-/// Return the short, stable thread label used by both text and JSONL output.
-/// Rust's Debug representation is ThreadId(n); the public log format keeps
-/// the useful numeric identity while avoiding Rust-specific syntax.
 pub(crate) fn current_thread_label() -> String {
     let id = format!("{:?}", std::thread::current().id());
-    match id
+    id.clone()
         .strip_prefix("ThreadId(")
-        .and_then(|value| value.strip_suffix(')'))
-    {
-        Some(value) => format!("Thread-{value}"),
-        None => id,
-    }
+        .and_then(|v| v.strip_suffix(')'))
+        .map_or(id, |v| format!("Thread-{v}"))
 }
 
 impl Event {
@@ -128,7 +110,6 @@ impl Event {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Receipt {
     pub event_id: String,
-    /// Sequence in this Browser's publication ring. It is not a disk-sync sequence.
     pub publish_sequence: u64,
 }
 
@@ -140,7 +121,6 @@ pub struct Stats {
     pub durable: u64,
     pub pending: u64,
     pub backpressure_count: u64,
-    pub writer_pid: u32,
     pub last_error: Option<String>,
     pub console_dropped: u64,
 }
@@ -152,15 +132,12 @@ pub struct Error {
     pub message: String,
     pub system_error: Option<i32>,
 }
-
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.stage, self.message)
     }
 }
-
 impl std::error::Error for Error {}
-
 impl Error {
     fn new(stage: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -170,7 +147,6 @@ impl Error {
             system_error: None,
         }
     }
-
     fn io(stage: &'static str, error: std::io::Error) -> Self {
         Self {
             system_error: error.raw_os_error(),
@@ -179,62 +155,104 @@ impl Error {
     }
 }
 
+enum Command {
+    Event(Event),
+    Flush(mpsc::Sender<Result<u64, Error>>),
+    Close(mpsc::Sender<Result<Stats, Error>>),
+}
+#[derive(Default)]
+struct Counters {
+    published: AtomicU64,
+    written: AtomicU64,
+    durable: AtomicU64,
+    pending: AtomicU64,
+    backpressure: AtomicU64,
+    console_dropped: AtomicU64,
+}
+impl Counters {
+    fn snapshot(&self, state: &'static str, error: Option<String>) -> Stats {
+        Stats {
+            state,
+            published: self.published.load(Ordering::Acquire),
+            written: self.written.load(Ordering::Acquire),
+            durable: self.durable.load(Ordering::Acquire),
+            pending: self.pending.load(Ordering::Acquire),
+            backpressure_count: self.backpressure.load(Ordering::Acquire),
+            last_error: error,
+            console_dropped: self.console_dropped.load(Ordering::Acquire),
+        }
+    }
+}
+struct Writer {
+    tx: SyncSender<Command>,
+    counters: Arc<Counters>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
 enum State {
-    Active(Arc<ipc::ProcessWriter>),
+    Active(Arc<Writer>),
     Finished(Stats),
 }
-
 pub struct LogContext {
-    // This lock only hands out a short-lived IPC reference; never hold it while
-    // waiting for space, a writer acknowledgement, or process exit.
     state: RwLock<State>,
     close_result: OnceLock<Result<(), Error>>,
     automatic_failure: OnceLock<Error>,
     run: u64,
     minimum_level: Level,
 }
+const QUEUE_CAPACITY: usize = 4096;
 
 impl LogContext {
     pub fn dispatch(self: &Arc<Self>) -> tracing::Dispatch {
         tracing_layer::dispatch(Arc::clone(self))
     }
-
     pub fn start(
-        executable: &Path,
         path: Option<&Path>,
         format: Format,
         minimum_level: Level,
         console: bool,
     ) -> Result<Arc<Self>, Error> {
-        let writer = ipc::ProcessWriter::start(executable, path, format.as_str(), console)?;
+        let path = path.map(PathBuf::from);
+        let (tx, rx) = mpsc::sync_channel(QUEUE_CAPACITY);
+        let counters = Arc::new(Counters::default());
+        let thread_counters = Arc::clone(&counters);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("pyv8c-log-writer-thread".into())
+            .spawn(move || writer_loop(rx, path, format, console, thread_counters, ready_tx))
+            .map_err(|e| Error::io("open", e))?;
+        if let Err(error) = ready_rx
+            .recv()
+            .map_err(|_| Error::new("open", "log writer stopped"))?
+        {
+            let _ = join.join();
+            return Err(error);
+        }
         let run = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos() as u64
-            ^ (u64::from(writer.pid()) << 32);
+            ^ u64::from(std::process::id());
         Ok(Arc::new(Self {
-            state: RwLock::new(State::Active(Arc::new(writer))),
+            state: RwLock::new(State::Active(Arc::new(Writer {
+                tx,
+                counters,
+                join: Mutex::new(Some(join)),
+            }))),
             close_result: OnceLock::new(),
             automatic_failure: OnceLock::new(),
             run,
             minimum_level,
         }))
     }
-
     pub fn enabled(&self, level: Level) -> bool {
         level >= self.minimum_level
     }
-
-    fn writer(&self, stage: &'static str) -> Result<Arc<ipc::ProcessWriter>, Error> {
+    fn writer(&self, stage: &'static str) -> Result<Arc<Writer>, Error> {
         match &*self.state.read().unwrap() {
-            State::Active(writer) => Ok(writer.clone()),
+            State::Active(w) => Ok(w.clone()),
             State::Finished(_) => Err(Error::new(stage, "log writer is closed")),
         }
     }
-
-    /// Explicit application events bypass the automatic level filter.
-    /// None selects immediate admission. Never wait for a lock, free space,
-    /// or an acknowledgement on the caller's event loop.
     pub fn publish_explicit(
         &self,
         mut event: Event,
@@ -249,45 +267,61 @@ impl LogContext {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-        let producer = event.producer;
-        let writer = if timeout.is_some() {
-            self.writer("publish")?
-        } else {
-            let state = self
-                .state
-                .try_read()
-                .map_err(|_| Error::new("backpressure", "log writer state is busy"))?;
-            match &*state {
-                State::Active(writer) => writer.clone(),
-                State::Finished(_) => return Err(Error::new("publish", "log writer is closed")),
+        let writer = self.writer("publish")?;
+        let sequence = writer.counters.published.fetch_add(1, Ordering::AcqRel) + 1;
+        writer.counters.pending.fetch_add(1, Ordering::AcqRel);
+        let mut command = Command::Event(event);
+        let deadline = timeout.map(|t| Instant::now() + t);
+        loop {
+            match writer.tx.try_send(command) {
+                Ok(()) => {
+                    return Ok(Receipt {
+                        event_id: format!("{}:1:{sequence}", self.run),
+                        publish_sequence: sequence,
+                    });
+                }
+                Err(TrySendError::Disconnected(_)) => break,
+                Err(TrySendError::Full(next)) => {
+                    writer.counters.backpressure.fetch_add(1, Ordering::Relaxed);
+                    command = next;
+                    let Some(deadline) = deadline else { break };
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
-        };
-        let sequence = writer.publish(event, timeout)?;
-        Ok(Receipt {
-            event_id: format!("{}:{producer}:{sequence}", self.run),
-            publish_sequence: sequence,
+        }
+        writer.counters.pending.fetch_sub(1, Ordering::AcqRel);
+        Err(Error {
+            stage: if timeout.is_some() {
+                "backpressure"
+            } else {
+                "publish"
+            },
+            published: false,
+            message: "log writer queue is full or closed".into(),
+            system_error: None,
         })
     }
-
-    /// Trace publication ignores the ordinary log-level filter and waits for
-    /// bounded shared-ring admission. The independent writer owns persistence.
     pub fn publish_trace(&self, fields: BTreeMap<String, Value>) -> Result<Receipt, Error> {
-        let event = Event::new(
-            Level::Trace,
-            "pyv8c.trace",
-            "",
-            0,
-            "web_api.trace",
-            "",
-            fields,
+        let result = self.publish_explicit(
+            Event::new(
+                Level::Trace,
+                "pyv8c.trace",
+                "",
+                0,
+                "web_api.trace",
+                "",
+                fields,
+            ),
+            Some(Duration::from_secs(30)),
         );
-        let result = self.publish_explicit(event, Some(Duration::from_secs(30)));
-        if let Err(error) = &result {
-            let _ = self.automatic_failure.set(error.clone());
+        if let Err(e) = &result {
+            let _ = self.automatic_failure.set(e.clone());
         }
         result
     }
-
     pub fn publish_auto(
         &self,
         mut event: Event,
@@ -321,74 +355,167 @@ impl LogContext {
             }
             None => Err(Error::new("publish", "unsupported log level")),
         };
-        if let Err(error) = &result {
-            // Automatic producers do not have a Python waiter. Surface their
-            // first failure through stats/flush/close as well as to the caller.
-            let _ = self.automatic_failure.set(error.clone());
+        if let Err(e) = &result {
+            let _ = self.automatic_failure.set(e.clone());
         }
         result
     }
-
     fn report_failure<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
         let value = result?;
         match self.automatic_failure.get() {
-            Some(error) => Err(error.clone()),
+            Some(e) => Err(e.clone()),
             None => Ok(value),
         }
     }
-
-    /// Flush already published data even if an unrelated automatic record failed.
     pub fn flush(&self, timeout: Duration) -> Result<u64, Error> {
-        self.report_failure(self.writer("sync")?.flush(timeout))
+        let writer = self.writer("sync")?;
+        let (tx, rx) = mpsc::channel();
+        writer
+            .tx
+            .send(Command::Flush(tx))
+            .map_err(|_| Error::new("sync", "log writer stopped"))?;
+        let sequence = rx
+            .recv_timeout(timeout)
+            .map_err(|_| Error::new("sync", "log flush timed out"))??;
+        self.report_failure(Ok(sequence))
     }
-
     pub fn stats(&self) -> Result<Stats, Error> {
         let mut stats = match &*self.state.read().unwrap() {
-            State::Active(writer) => writer.stats(),
-            State::Finished(stats) => stats.clone(),
+            State::Active(w) => w.counters.snapshot("open", None),
+            State::Finished(s) => s.clone(),
         };
-        if let Some(error) = self.automatic_failure.get() {
-            stats.last_error.get_or_insert_with(|| error.to_string());
+        if let Some(e) = self.automatic_failure.get() {
+            stats.last_error.get_or_insert_with(|| e.to_string());
             stats.state = "failed";
         }
         Ok(stats)
     }
-
-    /// Concurrent callers join the same close. Replace IPC resources with a
-    /// snapshot so that retaining a closed Browser does not pin a mapping.
     pub fn close(&self) -> Result<(), Error> {
         self.close_result
             .get_or_init(|| {
-                let writer = self.writer("writer_exit")?;
-                let result = self.report_failure(writer.finish());
-                let mut stats = writer.stats();
-                match &result {
-                    Ok(()) => stats.state = "closed",
-                    Err(error) => {
-                        stats.state = "failed";
-                        stats.last_error = Some(error.to_string());
-                    }
+                let writer = self.writer("close")?;
+                let (tx, rx) = mpsc::channel();
+                writer
+                    .tx
+                    .send(Command::Close(tx))
+                    .map_err(|_| Error::new("close", "log writer stopped"))?;
+                let result = rx
+                    .recv()
+                    .map_err(|_| Error::new("close", "log writer stopped"))?;
+                if let Some(join) = writer.join.lock().unwrap().take() {
+                    let _ = join.join();
                 }
+                let mut stats = result.as_ref().map_or_else(
+                    |e| writer.counters.snapshot("failed", Some(e.to_string())),
+                    Clone::clone,
+                );
+                stats.state = if result.is_ok() { "closed" } else { "failed" };
                 *self.state.write().unwrap() = State::Finished(stats);
-                result
+                self.report_failure(result.map(|_| ()))
             })
             .clone()
     }
 }
 
-/// Entry point used by the packaged sidecar executable.
-#[doc(hidden)]
-pub fn run_writer_process() -> std::io::Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.len() != 4 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "expected <mapping> <path> <format> <console>",
-        ));
+fn writer_loop(
+    rx: Receiver<Command>,
+    path: Option<PathBuf>,
+    format: Format,
+    console: bool,
+    counters: Arc<Counters>,
+    ready: mpsc::Sender<Result<(), Error>>,
+) {
+    let mut journal = match path.as_deref().map(|p| {
+        journal::Journal::open(
+            p,
+            match format {
+                Format::Loguru => "loguru",
+                Format::Jsonl => "jsonl",
+            },
+        )
+    }) {
+        Some(Ok(j)) => Some(j),
+        Some(Err(e)) => {
+            let _ = ready.send(Err(Error::io("open", e)));
+            return;
+        }
+        None => None,
+    };
+    let mut console_writer = if console {
+        match console::Console::start(journal.is_some()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                let _ = ready.send(Err(Error::io("console", e)));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let _ = ready.send(Ok(()));
+    while let Ok(command) = rx.recv() {
+        match command {
+            Command::Event(event) => {
+                let result = (|| {
+                    if let Some(j) = journal.as_mut() {
+                        j.append_buffered(std::slice::from_ref(&event))
+                            .map_err(|e| Error::io("write", e))?;
+                    }
+                    if let Some(c) = console_writer.as_mut() {
+                        let dropped = c.submit(vec![event]).map_err(|e| Error::io("console", e))?;
+                        counters
+                            .console_dropped
+                            .fetch_add(dropped, Ordering::Relaxed);
+                    }
+                    Ok::<(), Error>(())
+                })();
+                counters.pending.fetch_sub(1, Ordering::AcqRel);
+                if result.is_ok() {
+                    counters.written.fetch_add(1, Ordering::Release);
+                }
+            }
+            Command::Flush(reply) => {
+                let has_file = journal.is_some();
+                let result = journal
+                    .as_ref()
+                    .map_or(Ok(()), |j| j.flush_durable())
+                    .map_err(|e| Error::io("sync", e));
+                if has_file && result.is_ok() {
+                    counters
+                        .durable
+                        .store(counters.written.load(Ordering::Acquire), Ordering::Release);
+                }
+                let sequence = if has_file {
+                    counters.durable.load(Ordering::Acquire)
+                } else {
+                    counters.written.load(Ordering::Acquire)
+                };
+                let _ = reply.send(result.map(|_| sequence));
+            }
+            Command::Close(reply) => {
+                let has_file = journal.is_some();
+                let result = journal
+                    .as_ref()
+                    .map_or(Ok(()), |j| j.flush_durable())
+                    .map_err(|e| Error::io("close", e));
+                if has_file && result.is_ok() {
+                    counters
+                        .durable
+                        .store(counters.written.load(Ordering::Acquire), Ordering::Release);
+                }
+                let stats = counters.snapshot(
+                    if result.is_ok() { "closed" } else { "failed" },
+                    result.as_ref().err().map(ToString::to_string),
+                );
+                let _ = reply.send(result.map(|_| stats));
+                if let Some(c) = console_writer.take() {
+                    counters.console_dropped.fetch_add(
+                        c.finish(counters.written.load(Ordering::Acquire)),
+                        Ordering::Relaxed,
+                    );
+                }
+                return;
+            }
+        }
     }
-    let path = (!args[1].is_empty()).then(|| Path::new(&args[1]));
-    let console = args[3]
-        .parse()
-        .map_err(|_| std::io::Error::other("invalid console flag"))?;
-    ipc::writer_main(&args[0], path, &args[2], console)
 }

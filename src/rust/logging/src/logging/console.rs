@@ -1,5 +1,5 @@
-//! The sidecar owns stderr. Mirroring must never wait for a terminal or pipe
-//! on the journal path. Console-only output instead acknowledges each batch.
+//! The logging writer thread owns stderr. Mirroring must never wait for a terminal or pipe
+//! on the journal path. Console-only output acknowledges each batch.
 use super::{Event, journal::format::Clock};
 use std::io::{self, IsTerminal, Write};
 #[cfg(windows)]
@@ -153,7 +153,7 @@ impl Console {
     pub fn finish(self, written: u64) -> u64 {
         drop(self.batches);
         // Only called after the file barrier. A stuck mirror thread has no
-        // access to IPC or journal handles and ends with this sidecar process.
+        // access to journal handles and ends with this console worker.
         if self.mirror {
             let _ = self.results.recv_timeout(MIRROR_GRACE);
         }

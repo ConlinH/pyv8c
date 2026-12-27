@@ -4,6 +4,8 @@
 
 本文件用于约束新增功能，使实现继续符合[当前架构](ARCHITECTURE.md)。如果需求似乎必须打破以下边界，先更新架构方案并说明所有权变化，再开始改功能代码。
 
+维护已有接口先用 [bindings 的 --find](../../src/rust/bindings/README.md) 查目标 IDL 对应的执行模块。查询的是声明该成员的接口，例如 Element.id；同一个属性的 getter 和 setter 可以走不同的执行入口。
+
 ## 新增 Web API 的步骤
 
 1. **确认接口定义和版本。** 检查目标 idls/<版本>.zip 中的 exposure、继承、成员种类、签名和描述符。IDL 负责声明浏览器表面，不直接实现行为；不要在运行时临时重写 IDL 或用 profile override 代替正式实现。
@@ -30,6 +32,7 @@
 - V8 安装、值转换、JS wrapper/回调：src/cpp/bridge/ 和 src/cpp/runtime/；平台初始化：src/cpp/embedder/。
 - 只有跨 DLL 的布局才放 src/abi/。不因内部函数调用新增 ABI。
 - C++/Rust 通用回归分别放 src/tests/ 与领域 crate 的 tests；用户 API 测试放 tests/python/。只为可观察的重要行为写测试，避免重复镜像实现的测试。
+- 本机浏览器行为对照归入 [tests/chrome/](../../tests/chrome/README.md)。按领域命名，优先扩展同领域脚本。构建、采集、生成、性能测量和 TLS 协议分析留在 `tools/`。
 
 ## 依赖准备
 
@@ -64,6 +67,21 @@ Windows x64 使用 MSVC、Ninja、CMake、LLVM/Clang、Git、Perl 和 rustup。�
     build/visit315/Scripts/python.exe tools/audit_pyo3.py --build build/runtime-ninja --native build/runtime-ninja
 
 构建时运行 wheel 自检；verify_python.py 在两个干净环境运行公开 API 测试，audit_pyo3.py 核对两个解释器加载同一份扩展及 SDK、源码、资源的一致性。Chrome 对照按 IDL 版本串行运行，必须使用对应版本的 Chrome 和同一份本地 fixture；对照反射结果不能代替行为测试。
+
+### 本机 Chrome 对照
+
+从仓库根目录使用 [统一入口](../../tests/chrome/README.md)。启动完整对照的解释器需要 Playwright，`--python` 指向安装本轮 wheel 的独立解释器。省略场景名运行全部对照，多个场景名用空格分隔。
+
+```powershell
+build/visit315/Scripts/python.exe -m tests.chrome.runner --list
+build/visit315/Scripts/python.exe -m tests.chrome.runner dom events --chrome build/verification/chrome154/chrome-win64/chrome.exe --idl idls/154.0.8030.0.zip --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/chrome/315
+```
+
+对照两个 ABI 时分别指定 `verify-315` 和 `verify-315t`，并使用不同输出目录。Chrome 145 与 154 分别选择精确匹配的 Chrome 和 IDL。Windows 下 Chrome 沙箱需有安装目录的读取和执行权限。`events` 和 `dom` 验证焦点和可见性，需保持前台窗口可用。
+
+`prototypes` 和 `integration` 复用 Playwright 浏览器，每次采集使用新的 BrowserContext。普通场景在独立标签页中串行运行，使用本机回环 HTTP 上报，目标 Python 子进程逐项隔离。涉及缓存、权限或首次启动时，使用 `--isolated` 验证独立进程行为。需要真实重启的场景应在 [runner.py](../../tests/chrome/runner.py) 的 `RESTART` 登记，分别维护独立的临时用户目录。
+
+`storage` 和 `storage_restore` 分别核对不恢复和恢复会话 Cookie。Chrome 的默认启动偏好可能随实验变化，需在首次退出和重开时都与 pyv8c 的策略一致，详见[存储对照](../../tests/chrome/README.md#结果与复用)。检查每个版本目录下的 `summary.json`，核对单项结果、耗时和清理异常。失败用例不会中断其余项目。常规 pytest 只收集 `tests/python/`。
 
 修改 ABI 或 Rust/C++ 通用布局后运行：
 

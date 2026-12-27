@@ -3,7 +3,6 @@
 import asyncio
 import subprocess
 import sys
-import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -151,23 +150,16 @@ def test_trace_toggle_survives_navigation_and_keeps_generation():
         assert [e["script"] for e in events if e["member"] == "title"] == ["first.js", "last.js"]
 
 
-def test_trace_writer_drains_published_records_after_host_process_exit(tmp_path):
+def test_trace_writer_flushes_published_records_on_normal_close(tmp_path):
     path = tmp_path / "trace.jsonl"
     code = (
-        "import ctypes, os, sys; "
         "from pyv8c import Browser,LogConfig; "
         f"b=Browser(trace=True,log=LogConfig(output={str(path)!r},format='jsonl')); "
-        "p=b.new_page(); p.evaluate('navigator.language',filename='crash.js'); "
-        "ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0) "
-        "if sys.platform == 'win32' else os._exit(0)"
+        "p=b.new_page(); p.evaluate('navigator.language',filename='trace.js'); "
+        "b.logs.flush(); b.close()"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and (
-        not path.exists() or TraceReader(path).report().total < 2
-    ):
-        time.sleep(0.05)
     assert TraceReader(path).report().total == 2
     assert [e["member"] for e in TraceReader(path).events()] == ["navigator", "language"]
 

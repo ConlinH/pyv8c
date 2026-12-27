@@ -194,7 +194,7 @@ void State::Service(Id index, const Info& info) {
   // can mutate the backing storage or detach the current Realm.
   ReturnService(info, out, ctx);
   if (out.external_changed) AccountExternal(bindings_external_bytes(session));
-  if (out.reactions && !vm->IsExecutionTerminating()) DrainReactions(ctx);
+  if (out.reactions && !vm->IsExecutionTerminating()) DrainReactions();
   if (!key.IsEmpty() && !vm->IsExecutionTerminating()) {
     auto value = info.GetReturnValue().Get();
     if (!value->IsUndefined() && !info.This()->SetPrivate(ctx, key, value).FromMaybe(false)) return;

@@ -60,6 +60,13 @@ std::int32_t nr_engine_catalog_idl(const std::uint8_t*,std::size_t,Sink,void*) n
 NR_ENGINE_API std::int32_t nr_engine_eval(EngineSession*, const char* source, std::size_t size,
                                           const char* filename, std::size_t filename_len,
                                           std::uint8_t mode, Sink sink, void* data) noexcept;
+// Owner-only asynchronous script. Start returns [Promise, cancel function] in V8.
+// Take returns 3 while pending and consumes the settled result as JSON.
+// Cancel consumes the handle before invoking the function. Bytes are borrowed.
+enum class PromiseOp : std::uint8_t { Start, Take, Cancel };
+NR_ENGINE_API std::int32_t nr_engine_promise(EngineSession*, std::uint64_t ticket, PromiseOp,
+                                              const char* source, std::size_t size,
+                                              Sink, void*) noexcept;
 // Owner only. Returns 1 if selector matches in current document, 0 if not,
 // or -1 with UTF-8 error message emitted to sink. Does not enter V8.
 NR_ENGINE_API std::int32_t nr_engine_selector_matches(EngineSession*, const char* selector,

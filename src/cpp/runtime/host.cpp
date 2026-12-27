@@ -5,10 +5,14 @@
 #include "runtime/realm.h"
 #include <filesystem>
 #include <mutex>
+#include <unordered_map>
+#include <utility>
 
 namespace {
 std::mutex service_mutex;
-std::unique_ptr<pyv8c::Platform> platform;
+// Only the Rust platform owner can dispose V8. A CRT static destructor would
+// also run on DLL detach after os._exit(), when that owner may already be gone.
+pyv8c::Platform* platform = nullptr;
 std::shared_ptr<v8::Platform> Acquire() {
   std::lock_guard guard(service_mutex);
   if (!platform)
@@ -36,6 +40,12 @@ struct EngineSession {
   pyv8c::Agent agent{engine};
   pyv8c::Bindings bindings;
   std::unique_ptr<pyv8c::Realm> realm;
+
+  struct Pending {
+    v8::Global<v8::Promise> promise;
+    v8::Global<v8::Function> cancel;
+  };
+  std::unordered_map<std::uint64_t, Pending> pending;
 
   // Record what actually unwound on the owner. A late interrupt can arrive
   // after a successful return and must not cancel an unrelated delivery.
@@ -68,7 +78,7 @@ struct EngineSession {
   }
 };
 
-std::uint32_t nr_engine_abi() noexcept { return 0x4e520015U; }
+std::uint32_t nr_engine_abi() noexcept { return 0x4e520016U; }
 
 std::int32_t nr_engine_initialize(const char *directory) noexcept {
   if (!directory)
@@ -83,7 +93,7 @@ std::int32_t nr_engine_initialize(const char *directory) noexcept {
 #endif
       if (!std::filesystem::is_regular_file(path))
         return 7;
-      platform = std::make_unique<pyv8c::Platform>(path.string().c_str());
+      platform = new pyv8c::Platform(path.string().c_str());
     }
     return 0;
   } catch (...) {
@@ -95,7 +105,7 @@ std::int32_t nr_engine_shutdown() noexcept {
   std::lock_guard guard(service_mutex);
   if (platform && platform->InUse())
     return 1;
-  platform.reset();
+  delete std::exchange(platform, nullptr);
   return 0;
 }
 
@@ -178,6 +188,71 @@ std::int32_t nr_engine_eval(EngineSession *session, const char *source,
     return session->Status(result.status);
   });
 }
+std::int32_t nr_engine_promise(EngineSession* session, std::uint64_t id, PromiseOp op,
+                               const char* source, std::size_t size, Sink sink, void* data) noexcept {
+  if (!session || !sink || !source || size > v8::String::kMaxLength) return 1;
+  return Invoke(sink, data, [&]() -> int {
+    using namespace v8;
+    auto* vm = session->vm;
+    Isolate::Scope entered(vm);
+    HandleScope handles(vm);
+    const bool top_level = !vm->InContext();
+    auto ctx = session->Current().context();
+    Context::Scope scope(ctx);
+    TryCatch caught(vm);
+    auto& pending = session->pending;
+    Local<String> text;
+    bool ok = false;
+    if (op == PromiseOp::Start) {
+      Local<String> src;
+      Local<Script> script;
+      Local<Value> pair, promise, cancel;
+      ok = String::NewFromUtf8(vm, source, NewStringType::kNormal, static_cast<int>(size)).ToLocal(&src) &&
+           Script::Compile(ctx, src).ToLocal(&script) && script->Run(ctx).ToLocal(&pair) &&
+           pair->IsArray() && pair.As<Array>()->Get(ctx, 0).ToLocal(&promise) && promise->IsPromise() &&
+           pair.As<Array>()->Get(ctx, 1).ToLocal(&cancel) && cancel->IsFunction();
+      if (ok) {
+        auto result = promise.As<Promise>();
+        result->MarkAsHandled();
+        auto& entry = pending[id];
+        entry.promise.Reset(vm, result);
+        entry.cancel.Reset(vm, cancel.As<Function>());
+      }
+    } else {
+      auto it = pending.find(id);
+      if (it == pending.end()) return op == PromiseOp::Cancel ? 0 : 1;
+      auto promise = it->second.promise.Get(vm);
+      if (op == PromiseOp::Take && promise->State() == Promise::kPending) return 3;
+      auto cancel = it->second.cancel.Get(vm);
+      pending.erase(it);
+      if (op == PromiseOp::Cancel) {
+        ok = !cancel->Call(ctx, Undefined(vm), 0, nullptr).IsEmpty();
+      } else if (op == PromiseOp::Take) {
+        if (promise->State() == Promise::kFulfilled)
+          ok = JSON::Stringify(ctx, promise->Result()).ToLocal(&text);
+        else
+          vm->ThrowException(promise->Result());
+      }
+    }
+    if (top_level && !caught.HasTerminated() && !vm->IsExecutionTerminating())
+      session->agent.queue()->PerformCheckpoint(vm);
+    if (caught.HasTerminated() || vm->IsExecutionTerminating()) {
+      pending.erase(id);
+      return session->Status(pyv8c::Result::Terminated);
+    }
+    if (!ok) {
+      auto message = caught.Message();
+      text = message.IsEmpty() ? String::NewFromUtf8Literal(vm, "Invalid async result") : message->Get();
+    }
+    if (!text.IsEmpty()) {
+      String::Utf8Value bytes(vm, text);
+      if (!*bytes) return 1;
+      sink(data, *bytes, bytes.length());
+    }
+    return session->Status(ok ? pyv8c::Result::Ok : pyv8c::Result::Exception);
+  });
+}
+
 std::int32_t nr_engine_selector_matches(EngineSession *session,
                                         const char *selector,
                                         std::size_t size, Sink sink,
@@ -280,6 +355,7 @@ std::int32_t nr_engine_commit(EngineSession *session, const char *snapshot,
     if (!pyv8c::bridge::bindings_document_meta(session->bindings.session(),
                                                replacement->id(), sink, data))
       throw std::runtime_error("Failed to read committed document metadata");
+    session->pending.clear();
     session->realm.swap(replacement);
     return 0;
   });

@@ -2,7 +2,7 @@
 //! each node and which resources to request; no JS or engine state travels here.
 use crate::{Cancel, FetchResponse, Response, Session};
 use anyhow::{Context, Result, ensure};
-pub use pyv8c_web::document::{Node, Snapshot};
+pub use pyv8c_web::dom::document::{Node, Snapshot};
 use scraper::Html;
 use std::{ops::Deref, time::Instant};
 use url::Url;

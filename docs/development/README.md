@@ -8,6 +8,7 @@
 | [开发规范与构建验收](DEVELOPMENT.md) | 目录放置、依赖准备、增量构建、SDK 与同一 wheel 的 3.15/3.15t 验收 |
 | [原生 ABI 与所有权](ABI.md) | 跨 DLL 布局、借用、分配释放和版本规则 |
 | [IDL 定义与绑定](IDL.md) | 归档格式、签名链接、定义生成及精确版本 Chrome 对照 |
+| [本机 Chrome 对照](../../tests/chrome/README.md) | 场景选择、双版本验证、证据复用与差异排查 |
 | [覆盖报告方法](COVERAGE.md) | 实现类别、审计命令与行为证据 |
 | [网络与 TLS 验证](NETWORK-TESTING.md) | ClientHello、套件真实握手、会话恢复与专项验证 |
 

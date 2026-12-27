@@ -28,7 +28,7 @@ with Browser(
     browser.logs.flush()
 ```
 
-Trace 与应用日志共用同一个 Browser writer。`browser.logs.flush()` 是文件同步屏障，包含屏障开始前已交接的应用日志和 Trace。普通日志等级设置不筛除显式开启的 Trace。没有配置 Trace 时不启用 Trace；`Browser(trace=True)` 未指定日志时会打开控制台。仅显式配置 `LogConfig(output=...)` 才提供宿主进程单独退出后的文件恢复能力。
+Trace 与应用日志共用同一个 Browser writer。`browser.logs.flush()` 是文件同步屏障，包含屏障开始前已交接的应用日志和 Trace。普通日志等级设置不筛除显式开启的 Trace。没有配置 Trace 时不启用 Trace；`Browser(trace=True)` 未指定日志时会打开控制台。正常关闭时，显式配置 `LogConfig(output=...)` 的日志会由 Rust writer 同步到文件；宿主进程异常退出时不保证尚未写入文件的队列记录。
 
 `TraceConfig` 只选择采集内容：
 
@@ -86,10 +86,10 @@ Loguru 文本用于终端人工查看。需要字段级分析时使用 JSONL。�
 
 ## 交付与失败
 
-每个完整事件在 owner 上过滤、脱敏并编码后发布到 Browser 日志共享内存；独立 writer 处理显示和文件写入。文件批量写入并同步，已发布记录不依赖 Python 正常退出或 `finally`。`browser.logs.flush()` 等待此前发布记录的持久化屏障；正常 Browser 关闭也会排空并同步。
+每个完整事件在 owner 上过滤、脱敏并编码后交给 Rust 进程内有界队列；后台 writer thread 处理显示和文件写入。文件批量写入并同步，已发布记录不依赖 Python `finally`。`browser.logs.flush()` 等待此前发布记录的持久化屏障；正常 Browser 关闭也会排空并同步。
 
-内存有界，writer 处理落后时 Trace 发布可能等待空间，期限为 30 秒。等待不是静默丢弃：写进程停止、日志关闭或发布超过单事件大小限制时，会将日志状态标为 failed，后续 `stats()`、`flush()` 或 Browser 关闭报告错误。有限内存无法同时保证无限生产、永不等待和零丢失。
+内存有界，writer 处理落后时 Trace 发布可能等待空间，期限为 30 秒。等待不是静默丢弃：writer thread 停止、日志关闭或发布超过单事件大小限制时，会将日志状态标为 failed，后续 `stats()`、`flush()` 或 Browser 关闭报告错误。有限内存无法同时保证无限生产、永不等待和零丢失。
 
-保证范围为“宿主单独异常退出后，writer 仍运行且文件系统可写”的已发布记录。尚未完整发布的当前事件、writer 同时被终止、磁盘故障和断电不在该保证内。
+保证范围是正常 `flush()` 或 Browser 关闭完成前已发布的记录。尚未完整发布的当前事件、宿主进程异常退出、磁盘故障和断电不在该保证内。
 
 Trace 写进标准错误或日志文件时仍可能暴露脚本 URL 和非敏感返回值；筛选接口和脚本，妥善保护输出文件。Trace 默认关闭，未启用时不增加采集。

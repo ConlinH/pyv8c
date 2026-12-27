@@ -11,7 +11,7 @@ use pyo3::{
     prelude::*,
 };
 use pyv8c_host_client::{self as host, Error, Idl, Override, Owner};
-use pyv8c_web::environment::Environment as Effective;
+use pyv8c_web::runtime::environment::Environment as Effective;
 use std::{
     ffi::CString,
     sync::Arc,

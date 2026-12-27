@@ -38,7 +38,7 @@ struct State {
     ConstructFrame* prev = nullptr;
   };
   ConstructFrame* construct_stack = nullptr;
-  void DrainReactions(v8::Local<v8::Context> ctx);
+  void DrainReactions();
   v8::Local<v8::Object> ConstructRegistered(v8::Local<v8::Context> ctx, std::uint64_t registry,
                                             std::uint64_t entry_id);
   // Only live V8 Contexts are pinned here. Rust owns their relationships,

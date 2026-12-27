@@ -111,6 +111,11 @@ bool bindings_finish_error_event(Session*, Id realm, std::uint64_t event) noexce
 bool bindings_microtask_event(Session*, Id realm, std::uint64_t* target, const char** name,
                               bool* bubbles, ServiceReply* links) noexcept;
 bool bindings_effect_continue(Session*, std::uint64_t token, bool accepted, Effect* out) noexcept;
+struct ConstructorProperty {
+  const char* name;
+  Id callback_mask;
+  enum Conversion : Id { CollectStrings, ConvertStrings, Read } conversion;
+};
 struct ReactionStep {
   enum Kind : Id { Done, Upgrade, Callback, ResolvePromise, DispatchEvent } kind;
   Id realm, callback_index, fallback_brand;
@@ -122,6 +127,7 @@ struct ReactionStep {
   const char* new_val;
   std::size_t new_len;
   bool has_old, has_new;
+  enum Arguments : std::uint8_t { None, Handles, NullableStrings } arguments;
   ServiceReply links;
 };
 static_assert(sizeof(ReactionStep) == 184 && offsetof(ReactionStep, links) == 120);
@@ -130,7 +136,7 @@ bool bindings_define_begin(Session*, Id realm, std::uint64_t registry,
                            const std::uint16_t* name, std::size_t name_len,
                            std::uint64_t existing_entry, bool is_ctor, bool has_extends,
                            const char* const** proto_props, std::size_t* proto_count,
-                           const char* const** ctor_props, std::size_t* ctor_count,
+                           const ConstructorProperty** ctor_props, std::size_t* ctor_count,
                            Effect* error) noexcept;
 bool bindings_define_commit(Session*, Id realm, std::uint64_t registry,
                             const std::uint16_t* name, std::size_t name_len,
@@ -141,10 +147,11 @@ bool bindings_super_construct(Session*, Id realm, std::uint64_t registry,
                               std::uint64_t entry_id, ServiceReply* out) noexcept;
 bool bindings_construct_fallback(Session*, Id realm, std::uint64_t registry,
                                  std::uint64_t entry_id, ServiceReply* out) noexcept;
-bool bindings_drain_reaction(Session*, Id realm, ReactionStep* step) noexcept;
+bool bindings_drain_reaction(Session*, ReactionStep* step) noexcept;
 void bindings_reaction_result(Session*, Id realm, std::uint64_t target,
                               std::uint64_t entry_id, bool ok) noexcept;
-bool bindings_has_reactions(const Session*, Id realm) noexcept;
+bool bindings_begin_reactions(Session*) noexcept;
+void bindings_end_reactions(Session*) noexcept;
 std::int32_t bindings_input(Session*, Id realm, const char* command, std::size_t size,
                             Effect* out,
                             void (*sink)(void*, const char*, std::size_t),

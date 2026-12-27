@@ -1,4 +1,4 @@
-use super::{Plan, call::Session};
+use super::{Plan, runtime::session::Session};
 use pyv8c_idl::definition::Install;
 use std::ffi::{CStr, c_char, c_void};
 
@@ -58,7 +58,7 @@ unsafe extern "C" fn nr_engine_catalog_idl(
             !zip.is_null() && len <= 64 * 1024 * 1024,
             "invalid IDL input"
         );
-        let plan = super::call::load(unsafe { std::slice::from_raw_parts(zip, len) })?;
+        let plan = crate::linker::cache::load(unsafe { std::slice::from_raw_parts(zip, len) })?;
         let mut rows = Vec::with_capacity(plan.slots.len());
         for (index, class) in plan.interfaces.iter().enumerate() {
             let name = plan.name(class.name);
@@ -108,7 +108,7 @@ fn lookup(
     let find = || {
         let (interface, key, kind) = (text(interface)?, text(key)?, text(kind)?);
         let owner = plan.classes.get(interface)?;
-        let environment = pyv8c_web::environment::Environment::supports(interface, key);
+        let environment = pyv8c_web::runtime::environment::Environment::supports(interface, key);
         if environment != (fixed.is_null() && !callback) || (environment && kind != "getter") {
             return None;
         }

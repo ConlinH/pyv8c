@@ -171,7 +171,6 @@ class LogStats:
     durable: int
     pending_records: int
     backpressure_count: int
-    writer_pid: int
     last_error: str | None
     console_dropped: int
 
@@ -327,13 +326,9 @@ class Logs(_Logger[LogReceipt]):
 
     @staticmethod
     def _open(config: LogConfig) -> _pyv8c.NativeLogs:
-        writer_name = "pyv8c-log-writer.exe" if sys.platform == "win32" else "pyv8c-log-writer"
-        writer = Path(__file__).with_name(writer_name)
         try:
             output = None if config.output is None else str(config.output)
-            return _pyv8c.NativeLogs(
-                str(writer), output, config.format, config.level, config.console
-            )
+            return _pyv8c.NativeLogs(output, config.format, config.level, config.console)
         except _pyv8c.NativeError as error:
             raise LogError(error) from error
 
@@ -354,7 +349,7 @@ class Logs(_Logger[LogReceipt]):
         native = self._native_until(end)
         remaining = end - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError("log publication timed out before IPC")
+            raise TimeoutError("log publication timed out before the writer")
         try:
             return LogReceipt(*native.write(record, source, remaining))
         except _pyv8c.NativeError as error:
@@ -369,7 +364,7 @@ class Logs(_Logger[LogReceipt]):
         native = self._native_until(end)
         remaining = end - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError("log flush timed out before IPC")
+            raise TimeoutError("log flush timed out before the writer")
         try:
             return native.flush(remaining)
         except _pyv8c.NativeError as error:

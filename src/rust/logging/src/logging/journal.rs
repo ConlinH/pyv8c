@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn output_is_plain_append_only_and_has_no_sidecar() {
+    fn output_is_plain_append_only_without_index_file() {
         for format in ["loguru", "jsonl"] {
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

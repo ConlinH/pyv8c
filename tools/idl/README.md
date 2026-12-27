@@ -10,7 +10,7 @@ python -m tools.environment.verify
 python -m tools.idl.audit --archive idls/154.0.8030.0.zip --output build/runtime/coverage/154.json
 ```
 
-两条命令使用本地 Cargo 缓存和 release 增量目录（默认路径 `build/runtime/rust`，可用 `CARGO_TARGET_DIR` 指定）。审计直接读取 [Rust 链接计划](../../src/rust/bindings/src/plan/coverage.rs)，可选 `--idl build/idl154/schema-v2.json` 核对提取快照。仅有定义包时尚未选择暴露范围，不能统计运行时覆盖。
+两条命令使用本地 Cargo 缓存和 release 增量目录（默认路径 `build/runtime/rust`，可用 `CARGO_TARGET_DIR` 指定）。审计直接读取 [Rust 链接计划](../../src/rust/bindings/src/linker/coverage.rs)，可选 `--idl build/idl154/schema-v2.json` 核对提取快照。仅有定义包时尚未选择暴露范围，不能统计运行时覆盖。
 
 - `actions` 按 Realm、接口、安装位置、成员键和动作区分，例如 `Window:Response:interface:json:call` 与 `Window:Response:prototype:json:call`。属性的 get 和 set 分开，构造调用与原型上的 constructor 引用分开。
 - `counts` 区分 Rust 值对象、字典、回调、服务、环境、全局引用、V8 内建、别名、反射数据、非法构造、普通未实现和未实现 Promise。别名只记录目标，不重复计算实现。已接线不等于已通过 Chrome 行为验证。

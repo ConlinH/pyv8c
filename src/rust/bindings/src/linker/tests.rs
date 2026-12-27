@@ -1,0 +1,272 @@
+use super::*;
+use std::{ffi::CStr, path::Path};
+
+#[test]
+fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
+    for (version, count, workers) in [("145.0.7632.162", 896, 256), ("154.0.8030.0", 917, 271)] {
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../idls/{version}.zip"));
+        let package = IdlPackage::load(archive)?;
+        parameters::check_dom_signatures(&package)?;
+        // The Window coverage audit also verifies that inherited instance
+        // rows reuse ancestor-owned slots without duplicating actions.
+        let coverage = coverage::coverage(&package)?;
+        assert_eq!(
+            coverage["actions"].as_object().unwrap().len(),
+            coverage["counts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|count| count.as_u64().unwrap() as usize)
+                .sum::<usize>()
+        );
+        let status = coverage::find(&package, "Response.status")?;
+        assert_eq!(
+            status["actions"]["Window:Response:prototype:status:get"]["implementation"]["bindings"],
+            "src/rust/bindings/src/api/fetch/response.rs"
+        );
+        let worker = link(&package, Realm::DedicatedWorker)?;
+        assert_eq!(worker.interfaces.len(), workers);
+        assert!(worker.inherits(worker.global, worker.classes["WorkerGlobalScope"]));
+        assert!(!worker.classes.contains_key("Window"));
+        assert!(!worker.classes.contains_key("Document"));
+        let worker_name = |offset: u32| {
+            CStr::from_bytes_until_nul(&worker.strings[offset as usize..])
+                .unwrap()
+                .to_str()
+                .unwrap()
+        };
+        let worker_member = |owner: &str, key: &str| {
+            let id = worker.classes[owner];
+            let item = &worker.interfaces[id as usize];
+            worker.members[item.first as usize..(item.first + item.count) as usize]
+                .iter()
+                .find(|m| worker_name(m.name) == key)
+                .unwrap()
+        };
+        assert_eq!(
+            worker.slots[worker_member("WorkerGlobalScope", "self").slot as usize].kind,
+            GLOBAL_THIS
+        );
+        assert_eq!(
+            worker.slots[worker_member("WorkerGlobalScope", "fetch").slot as usize].kind,
+            DATA
+        );
+        assert_eq!(
+            worker.slots[worker_member("WorkerGlobalScope", "atob").slot as usize].kind,
+            DATA
+        );
+        assert_eq!(
+            worker.slots[worker_member("WorkerGlobalScope", "location").slot as usize].kind,
+            SERVICE
+        );
+        assert_eq!(
+            worker.slots[worker_member("DedicatedWorkerGlobalScope", "name").slot as usize].kind,
+            SERVICE
+        );
+        assert_eq!(
+            worker.slots[worker_member("WorkerGlobalScope", "importScripts").slot as usize].kind,
+            DATA
+        );
+        let plan = link(&package, Realm::Window)?;
+        for iface_name in [
+            "BroadcastChannel",
+            "NamedNodeMap",
+            "Attr",
+            "FileList",
+            "MessageEvent",
+        ] {
+            assert!(
+                plan.classes.contains_key(iface_name),
+                "missing {iface_name}"
+            );
+        }
+        let channel = plan.classes["MessageChannel"];
+        let interface = &plan.interfaces[channel as usize];
+        assert_eq!(plan.slots[interface.slot as usize].kind, DATA);
+        let channel_members =
+            &plan.members[interface.first as usize..(interface.first + interface.count) as usize];
+        for member in channel_members
+            .iter()
+            .filter(|member| ["port1", "port2"].contains(&plan.name(member.name)))
+        {
+            assert_eq!(plan.slots[member.slot as usize].kind, DATA);
+        }
+        assert_eq!(plan.interfaces.len(), count);
+        assert_eq!(plan.slots.len(), plan.calls.len());
+        assert!(
+            plan.slots
+                .iter()
+                .zip(&plan.calls)
+                .all(|(slot, call)| match call.target {
+                    crate::Target::Native(_) => matches!(slot.kind, NATIVE | DICTIONARY),
+                    crate::Target::Data(_) => slot.kind == DATA,
+                    crate::Target::Effect(_) => slot.kind == CALLBACK,
+                    crate::Target::Dom(_) | crate::Target::Environment | crate::Target::Style =>
+                        slot.kind == SERVICE,
+                    crate::Target::General =>
+                        !matches!(slot.kind, NATIVE | DICTIONARY | DATA | SERVICE | CALLBACK),
+                })
+        );
+        assert_eq!(
+            plan.calls
+                .iter()
+                .filter(|call| matches!(call.target, crate::Target::Native(_)))
+                .count(),
+            pyv8c_web::capabilities().len()
+        );
+        assert!(
+            plan.interfaces
+                .iter()
+                .enumerate()
+                .all(|(i, t)| t.parent == ABSENT || (t.parent as usize) < i)
+        );
+        let name = |offset: u32| {
+            CStr::from_bytes_until_nul(&plan.strings[offset as usize..])
+                .unwrap()
+                .to_str()
+                .unwrap()
+        };
+        let interface = |key: &str| {
+            plan.interfaces
+                .iter()
+                .find(|v| name(v.name) == key)
+                .unwrap()
+        };
+        let member = |owner: &str, key: &str| {
+            let ty = interface(owner);
+            plan.members[ty.first as usize..(ty.first + ty.count) as usize]
+                .iter()
+                .find(|m| name(m.name) == key)
+                .unwrap()
+        };
+        for key in ["window", "self", "frames", "top", "parent"] {
+            assert_eq!(
+                plan.slots[member("Window", key).slot as usize].kind,
+                GLOBAL_THIS
+            );
+        }
+        assert_eq!(
+            plan.slots[interface("EventTarget").slot as usize].kind,
+            CALLBACK
+        );
+        assert_eq!(
+            plan.slots[member("DOMPointReadOnly", "matrixTransform").slot as usize].kind,
+            DATA
+        );
+        for (iface, key, expected) in [
+            ("CSS", "escape", DATA),
+            ("CSS", "supports", DATA),
+            ("DOMMatrix", "invertSelf", DATA),
+            ("DOMMatrix", "a", DATA),
+            ("DOMMatrixReadOnly", "inverse", DATA),
+            ("DOMMatrixReadOnly", "toJSON", DATA),
+            ("DOMQuad", "fromRect", DATA),
+            ("CanvasGradient", "addColorStop", DATA),
+            ("ImageData", "data", DATA),
+            ("CanvasRenderingContext2D", "createLinearGradient", DATA),
+            ("CanvasRenderingContext2D", "getImageData", DATA),
+            ("CanvasRenderingContext2D", "putImageData", DATA),
+            ("CanvasRenderingContext2D", "setTransform", DATA),
+            ("SVGGraphicsElement", "getCTM", DATA),
+            ("SVGGraphicsElement", "getScreenCTM", DATA),
+            ("SVGSVGElement", "viewBox", SERVICE),
+            ("SVGAnimatedRect", "baseVal", SERVICE),
+            ("Element", "scrollTop", DATA),
+            ("StyleSheet", "title", SERVICE),
+            ("CSSStyleSheet", "addRule", SERVICE),
+            ("CSSStyleSheet", "removeRule", SERVICE),
+            ("Element", "attachShadow", DATA),
+            ("Element", "shadowRoot", SERVICE),
+            ("Element", "slot", SERVICE),
+            ("Element", "assignedSlot", SERVICE),
+            ("Text", "assignedSlot", SERVICE),
+            ("ShadowRoot", "host", SERVICE),
+            ("ShadowRoot", "mode", SERVICE),
+            ("ShadowRoot", "delegatesFocus", SERVICE),
+            ("ShadowRoot", "slotAssignment", SERVICE),
+            ("ShadowRoot", "clonable", SERVICE),
+            ("ShadowRoot", "serializable", SERVICE),
+            ("ShadowRoot", "innerHTML", SERVICE),
+            ("ShadowRoot", "styleSheets", SERVICE),
+            ("ShadowRoot", "adoptedStyleSheets", DATA),
+            ("ShadowRoot", "onslotchange", CALLBACK),
+            ("ShadowRoot", "activeElement", SERVICE),
+            ("HTMLSlotElement", "name", SERVICE),
+            ("HTMLSlotElement", "assign", DATA),
+            ("HTMLSlotElement", "assignedNodes", DATA),
+            ("HTMLSlotElement", "assignedElements", DATA),
+            ("CSSStyleSheet", "replaceSync", DATA),
+            ("CSSStyleSheet", "replace", DATA),
+            ("Document", "adoptedStyleSheets", DATA),
+            ("Window", "customElements", SERVICE),
+            ("CustomElementRegistry", "define", CALLBACK),
+            ("CustomElementRegistry", "get", CALLBACK),
+            ("CustomElementRegistry", "getName", CALLBACK),
+            ("CustomElementRegistry", "whenDefined", CALLBACK),
+            ("CustomElementRegistry", "upgrade", CALLBACK),
+            ("FormDataEvent", "formData", CALLBACK),
+            ("SubmitEvent", "submitter", CALLBACK),
+            ("HTMLFormElement", "requestSubmit", CALLBACK),
+            ("HTMLFormElement", "submit", CALLBACK),
+            ("HTMLFormElement", "checkValidity", CALLBACK),
+            ("HTMLFormElement", "reportValidity", CALLBACK),
+            ("HTMLInputElement", "validity", SERVICE),
+            ("HTMLInputElement", "willValidate", SERVICE),
+            ("HTMLInputElement", "validationMessage", SERVICE),
+            ("HTMLInputElement", "setCustomValidity", SERVICE),
+            ("HTMLInputElement", "checkValidity", CALLBACK),
+            ("HTMLInputElement", "reportValidity", CALLBACK),
+            ("ValidityState", "valid", SERVICE),
+            ("HTMLElement", "click", CALLBACK),
+            ("HTMLElement", "focus", CALLBACK),
+            ("HTMLElement", "blur", CALLBACK),
+            ("HTMLElement", "onclick", CALLBACK),
+            ("HTMLElement", "onmousedown", CALLBACK),
+            ("HTMLElement", "onpointerdown", CALLBACK),
+            ("HTMLElement", "onfocus", CALLBACK),
+            ("HTMLElement", "onblur", CALLBACK),
+            ("Document", "activeElement", SERVICE),
+            ("Document", "elementFromPoint", DATA),
+            ("Document", "elementsFromPoint", DATA),
+            ("ShadowRoot", "elementFromPoint", DATA),
+            ("ShadowRoot", "elementsFromPoint", DATA),
+            ("UIEvent", "detail", CALLBACK),
+            ("FocusEvent", "relatedTarget", CALLBACK),
+            ("MouseEvent", "clientX", CALLBACK),
+            ("MouseEvent", "getModifierState", CALLBACK),
+            ("PointerEvent", "pointerId", CALLBACK),
+            ("PointerEvent", "getCoalescedEvents", DATA),
+            ("PointerEvent", "getPredictedEvents", DATA),
+        ] {
+            assert_eq!(
+                plan.slots[member(iface, key).slot as usize].kind,
+                expected,
+                "{iface}.{key}"
+            );
+        }
+        assert_eq!(
+            plan.slots[interface("HTMLElement").slot as usize].kind,
+            CALLBACK
+        );
+        let doc_ty = interface("Document");
+        let has_registry = plan.members
+            [doc_ty.first as usize..(doc_ty.first + doc_ty.count) as usize]
+            .iter()
+            .any(|m| name(m.name) == "customElementRegistry");
+        assert_eq!(has_registry, version == "154.0.8030.0");
+        let factory = &plan.slots[member("DOMRect", "fromRect").slot as usize];
+        assert_eq!(factory.kind, DICTIONARY);
+        let fields = &plan.args[factory.first as usize..(factory.first + factory.count) as usize];
+        assert_eq!(
+            fields
+                .iter()
+                .map(|a| (name(a.name), a.index))
+                .collect::<Vec<_>>(),
+            [("height", 3), ("width", 2), ("x", 0), ("y", 1)]
+        );
+        let point = &plan.slots[interface("DOMPoint").slot as usize];
+        assert_eq!(plan.args[point.first as usize + 3].default_value, 1.0);
+    }
+    Ok(())
+}

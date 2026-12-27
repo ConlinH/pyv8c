@@ -34,14 +34,11 @@ pub(super) struct PageFetchWaiter {
     pub deadline: Instant,
     pub slot: Arc<Slot<Response>>,
     pub _watch: Option<Watch>,
+    started: bool,
 }
 
 #[derive(Deserialize)]
-struct PollResult {
-    #[serde(default)]
-    missing: bool,
-    #[serde(default)]
-    done: bool,
+struct FetchResult {
     #[serde(default)]
     ok: bool,
     #[serde(default)]
@@ -55,8 +52,6 @@ struct PollResult {
     #[serde(default)]
     error: String,
 }
-
-const REGISTRY_KEY: &str = "__pyv8c_host_fetch__";
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -149,7 +144,7 @@ fn header_value_bytes(value: String) -> Vec<u8> {
     }
 }
 
-fn start_script(id: OperationId, spec: &PageFetchSpec) -> String {
+fn start_script(spec: &PageFetchSpec) -> String {
     let url = serde_json::to_string(&spec.url).expect("string JSON");
     let method = serde_json::to_string(&spec.method).expect("string JSON");
     let headers: Vec<[&str; 2]> = spec
@@ -171,22 +166,8 @@ fn start_script(id: OperationId, spec: &PageFetchSpec) -> String {
     let mode = serde_json::to_string(&spec.mode).expect("option JSON");
     let credentials = serde_json::to_string(&spec.credentials).expect("option JSON");
     let redirect = serde_json::to_string(&spec.redirect).expect("option JSON");
-    let key = serde_json::to_string(REGISTRY_KEY).expect("string JSON");
-    let op_id = id.0;
-
     format!(
         r#"(() => {{
-  const key = Symbol.for({key});
-  let map = globalThis[key];
-  if (!(map instanceof Map)) {{
-    map = new Map();
-    Object.defineProperty(globalThis, key, {{
-      value: map,
-      enumerable: false,
-      writable: false,
-      configurable: false,
-    }});
-  }}
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const decodeB64 = (str) => {{
     if (!str) return new Uint8Array(0);
@@ -253,48 +234,23 @@ fn start_script(id: OperationId, spec: &PageFetchSpec) -> String {
     }}
     return new Uint8Array(out);
   }};
-  const id = {op_id};
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const entry = {{ done: false, controller }};
-  map.set(id, entry);
-  const fail = (err) => {{
-    if (map.get(id) !== entry) return;
-    let message;
-    if (err && typeof err === "object" && ("name" in err || "message" in err)) {{
-      const name = err.name ? String(err.name) : "Error";
-      const text = err.message ? String(err.message) : "";
-      message = text ? `${{name}}: ${{text}}` : name;
-    }} else {{
-      message = String(err);
-    }}
-    map.set(id, {{ done: true, ok: false, error: message }});
-  }};
-  if (typeof globalThis.fetch !== "function") {{
-    fail(new TypeError("globalThis.fetch is not a function"));
-    return;
-  }}
-  const init = {{ method: {method} }};
-  const headers = {headers};
-  if (headers.length > 0) init.headers = headers;
-  const bodyText = {body_text};
-  const bodyB64 = {body_b64};
-  if (bodyText !== null) init.body = bodyText;
-  else if (bodyB64 !== null) init.body = decodeB64(bodyB64);
-  const mode = {mode};
-  if (mode !== null) init.mode = mode;
-  const credentials = {credentials};
-  if (credentials !== null) init.credentials = credentials;
-  const redirect = {redirect};
-  if (redirect !== null) init.redirect = redirect;
-  if (controller) init.signal = controller.signal;
-  let pending;
-  try {{
-    pending = globalThis.fetch({url}, init);
-  }} catch (err) {{
-    fail(err);
-    return;
-  }}
-  Promise.resolve(pending).then(async (resp) => {{
+  const controller = new AbortController();
+  const run = async () => {{
+    const init = {{ method: {method} }};
+    const headers = {headers};
+    if (headers.length > 0) init.headers = headers;
+    const bodyText = {body_text};
+    const bodyB64 = {body_b64};
+    if (bodyText !== null) init.body = bodyText;
+    else if (bodyB64 !== null) init.body = decodeB64(bodyB64);
+    const mode = {mode};
+    if (mode !== null) init.mode = mode;
+    const credentials = {credentials};
+    if (credentials !== null) init.credentials = credentials;
+    const redirect = {redirect};
+    if (redirect !== null) init.redirect = redirect;
+    init.signal = controller.signal;
+    const resp = await globalThis.fetch({url}, init);
     if (!resp || typeof resp !== "object") {{
       throw new TypeError("fetch did not resolve to a Response object");
     }}
@@ -328,56 +284,11 @@ fn start_script(id: OperationId, spec: &PageFetchSpec) -> String {
     }} else {{
       bytes = new Uint8Array(0);
     }}
-    if (map.get(id) !== entry) return;
-    map.set(id, {{
-      done: true,
-      ok: true,
-      status,
-      url,
-      headers: pairs,
-      body: encodeB64(bytes),
-    }});
-  }}, fail).catch(fail);
-}})()"#
-    )
-}
-
-fn poll_script(id: OperationId) -> String {
-    let key = serde_json::to_string(REGISTRY_KEY).expect("string JSON");
-    format!(
-        r#"(() => {{
-  const map = globalThis[Symbol.for({key})];
-  const entry = map && map.get({op_id});
-  if (!entry) return {{ missing: true }};
-  if (!entry.done) return {{ done: false }};
-  map.delete({op_id});
-  if (!entry.ok) return {{ done: true, ok: false, error: entry.error }};
-  return {{
-    done: true,
-    ok: true,
-    status: entry.status,
-    url: entry.url,
-    headers: entry.headers,
-    body: entry.body,
+    return {{ ok: true, status, url, headers: pairs, body: encodeB64(bytes) }};
   }};
-}})()"#,
-        op_id = id.0
-    )
-}
-
-fn cancel_script(id: OperationId) -> String {
-    let key = serde_json::to_string(REGISTRY_KEY).expect("string JSON");
-    format!(
-        r#"(() => {{
-  const map = globalThis[Symbol.for({key})];
-  if (!map) return;
-  const entry = map.get({op_id});
-  map.delete({op_id});
-  if (entry && entry.controller && typeof entry.controller.abort === "function") {{
-    entry.controller.abort();
-  }}
-}})()"#,
-        op_id = id.0
+  const result = run().catch(err => ({{ok:false, error:String(err)}}));
+  return [result, () => controller.abort()];
+}})()"#
     )
 }
 
@@ -387,6 +298,11 @@ pub(super) fn start(
     id: OperationId,
     spec: PageFetchSpec,
 ) -> bool {
+    // Request encoding can be large and must not block close or cancellation.
+    if !shared.lock().unwrap().page_fetches.contains_key(&id) {
+        return true;
+    }
+    let script = start_script(&spec);
     let mut state = shared.lock().unwrap();
     if state.pending.is_none() {
         return false;
@@ -402,9 +318,10 @@ pub(super) fn start(
         }
         return true;
     }
-    let script = start_script(id, &spec);
-    let (outcome, mut state) =
-        execute(shared, state, session, id, || session.evaluate(&script, ""));
+    state.page_fetches.get_mut(&id).unwrap().started = true;
+    let (outcome, mut state) = execute(shared, state, session, id, || {
+        session.start_promise(id.0, &script)
+    });
     let closed = state.pending.is_none();
     match outcome {
         Ok(Ok(_)) => {
@@ -446,6 +363,7 @@ pub(super) fn check(session: &Session, shared: &Shared) -> bool {
         let mut items: Vec<_> = state
             .page_fetches
             .iter()
+            .filter(|(_, waiter)| waiter.started)
             .map(|(&id, waiter)| (id, waiter.deadline))
             .collect();
         items.sort_by_key(|(id, _)| id.0);
@@ -470,20 +388,18 @@ pub(super) fn check(session: &Session, shared: &Shared) -> bool {
             }
             continue;
         }
-        let script = poll_script(id);
-        let (outcome, mut state) = execute(shared, state, session, id, || {
-            session.evaluate_json(&script, "")
-        });
-        let closed = state.pending.is_none();
-        let settled = match outcome {
-            Ok(Ok(json)) => match serde_json::from_str::<PollResult>(&json) {
-                Ok(result) if result.missing => {
-                    Some(Err(Error::Failed("Page fetch state was lost".to_owned())))
-                }
-                Ok(result) if !result.done => None,
-                Ok(result) if !result.ok => Some(Err(Error::Failed(result.error))),
+        let (outcome, state) = execute(shared, state, session, id, || session.take_promise(id.0));
+        if state.pending.is_none() {
+            return false;
+        }
+        // Decode outside the owner lock. Cancellation may remove the waiter meanwhile.
+        drop(state);
+        let result = match outcome {
+            Ok(Ok(None)) => continue,
+            Ok(Ok(Some(json))) => match serde_json::from_str::<FetchResult>(&json) {
+                Ok(result) if !result.ok => Err(Error::Failed(result.error)),
                 Ok(result) => match base64_decode(&result.body) {
-                    Ok(body) => Some(Ok(Response {
+                    Ok(body) => Ok(Response {
                         url: result.url,
                         status: result.status,
                         headers: result
@@ -492,45 +408,34 @@ pub(super) fn check(session: &Session, shared: &Shared) -> bool {
                             .map(|[k, v]| (k, header_value_bytes(v)))
                             .collect(),
                         body,
-                    })),
-                    Err(error) => Some(Err(Error::Failed(error))),
+                    }),
+                    Err(error) => Err(Error::Failed(error)),
                 },
-                Err(error) => Some(Err(Error::Failed(format!(
-                    "Invalid page fetch result: {error}"
-                )))),
+                Err(error) => Err(Error::Failed(format!("Invalid page fetch result: {error}"))),
             },
-            Ok(Err(message)) => Some(Err(if closed {
-                Error::Closed
-            } else if Instant::now() >= deadline {
+            Ok(Err(message)) => Err(if Instant::now() >= deadline {
                 Error::Timeout
             } else {
                 Error::Failed(message)
-            })),
+            }),
             Err(_) => {
-                drop(state);
                 State::stop(shared);
                 return false;
             }
         };
-        let waiter = if let Some(result) = settled {
-            state.page_fetches.remove(&id).map(|w| (w, result))
-        } else if Instant::now() >= deadline {
-            if let Some(sender) = &state.pending {
-                let _ = sender.send(Message::CancelPageFetch(id));
+        let waiter = {
+            let mut state = shared.lock().unwrap();
+            if state.pending.is_none() {
+                return false;
             }
-            state
-                .page_fetches
-                .remove(&id)
-                .map(|w| (w, Err(Error::Timeout)))
-        } else {
-            None
+            state.page_fetches.remove(&id)
         };
-        drop(state);
-        if let Some((waiter, result)) = waiter {
-            waiter.slot.complete(result);
-        }
-        if closed {
-            return false;
+        if let Some(waiter) = waiter {
+            waiter.slot.complete(if Instant::now() >= deadline {
+                Err(Error::Timeout)
+            } else {
+                result
+            });
         }
     }
     true
@@ -550,9 +455,8 @@ pub(super) fn cancel(session: &Session, shared: &Shared, clock: &Clock, id: Oper
     }) else {
         return false;
     };
-    let script = cancel_script(id);
     let (outcome, state) = execute(shared, state, session, ticket, || {
-        session.run_task(Some((script.as_bytes(), "")))
+        session.cancel_promise(id.0)
     });
     let closed = state.pending.is_none();
     drop(state);
@@ -589,6 +493,7 @@ impl Owner {
                 deadline,
                 slot: slot.clone(),
                 _watch: Some(watch),
+                started: false,
             },
         );
         let sent = state.pending.as_ref().is_some_and(|send| {

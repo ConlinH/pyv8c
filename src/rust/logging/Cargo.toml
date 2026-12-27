@@ -23,7 +23,3 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[[bin]]
-name = "pyv8c-log-writer"
-path = "src/bin/log_writer.rs"

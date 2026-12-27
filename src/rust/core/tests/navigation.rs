@@ -1,6 +1,6 @@
 use anyhow::Result;
 use pyv8c_core::{Cancel, Document, DocumentResource, Environment, Session};
-use pyv8c_web::document::Snapshot;
+use pyv8c_web::dom::document::Snapshot;
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,

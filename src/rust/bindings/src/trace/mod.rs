@@ -4,7 +4,7 @@ mod filter;
 mod record;
 mod value;
 
-use crate::{Plan, call::Session, plan};
+use crate::{Plan, linker, runtime::session::Session};
 use anyhow::{Result, ensure};
 use pyv8c_web::Action;
 use record::Record;
@@ -66,7 +66,7 @@ fn identity(plan: &Plan, i: usize, target: u32) -> (&str, &str, &'static str, &'
         1 => "python_override",
         2 => "fixed_override",
         3 => "illegal_constructor",
-        _ => plan::route(slot, interface, member).unwrap_or("unknown"),
+        _ => linker::route(slot, interface, member).unwrap_or("unknown"),
     };
     (interface, member, kind, route)
 }

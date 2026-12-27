@@ -75,6 +75,16 @@ unsafe extern "C" {
         sink: Sink,
         data: *mut c_void,
     ) -> i32;
+    #[cfg(feature = "navigation")]
+    fn nr_engine_promise(
+        page: *mut c_void,
+        ticket: u64,
+        op: u8,
+        source: *const u8,
+        len: usize,
+        sink: Sink,
+        data: *mut c_void,
+    ) -> i32;
     fn nr_engine_selector_matches(
         page: *mut c_void,
         selector: *const u8,
@@ -656,6 +666,34 @@ impl Session {
                 data,
             )
         })
+    }
+    #[cfg(feature = "navigation")]
+    pub fn start_promise(&self, ticket: u64, source: &str) -> Result<String, String> {
+        self.call(|p, sink, data| unsafe {
+            nr_engine_promise(p, ticket, 0, source.as_ptr(), source.len(), sink, data)
+        })
+    }
+    #[cfg(feature = "navigation")]
+    pub fn take_promise(&self, ticket: u64) -> Result<Option<String>, String> {
+        let (status, text) = self.invoke(|p, sink, data| unsafe {
+            nr_engine_promise(p, ticket, 1, "".as_ptr(), 0, sink, data)
+        });
+        match status {
+            0 => Ok(Some(text)),
+            3 => Ok(None),
+            _ => Err(text),
+        }
+    }
+    #[cfg(feature = "navigation")]
+    pub fn cancel_promise(&self, ticket: u64) -> Result<(), TaskError> {
+        let (status, text) = self.invoke(|p, sink, data| unsafe {
+            nr_engine_promise(p, ticket, 2, "".as_ptr(), 0, sink, data)
+        });
+        match status {
+            0 => Ok(()),
+            2 => Err(TaskError::Terminated),
+            _ => Err(TaskError::Failed(text)),
+        }
     }
     pub fn selector_matches(&self, selector: &str) -> Result<bool, String> {
         let (status, text) = self.invoke(|p, sink, data| unsafe {

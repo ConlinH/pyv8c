@@ -383,7 +383,7 @@ impl Session {
     ) -> Result<FetchResponse> {
         request.validate()?;
         let started = Instant::now();
-        tracing::debug!(target: "pyv8c.network", request_id, method = %request.method, url = %pyv8c_web::http::diagnostic_url(&request.url), "network.request.started");
+        tracing::debug!(target: "pyv8c.network", request_id, method = %request.method, url = %pyv8c_web::network::http::diagnostic_url(&request.url), "network.request.started");
         let mut url = Url::parse(&request.url)?;
         for hop in 0..=20 {
             ensure!(
@@ -448,7 +448,7 @@ impl Session {
                 {
                     return Ok(FetchResponse::filtered(Some(http_url)));
                 }
-                tracing::debug!(target: "pyv8c.network", request_id, hop, status, url = %pyv8c_web::http::diagnostic_url(next.as_str()), "network.request.redirect");
+                tracing::debug!(target: "pyv8c.network", request_id, hop, status, url = %pyv8c_web::network::http::diagnostic_url(next.as_str()), "network.request.redirect");
                 request.redirect(status, url.origin() != next.origin());
                 url = next;
                 continue;

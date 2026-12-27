@@ -90,8 +90,14 @@ bool bindings_next(Session*, std::uint64_t source, std::uint64_t cursor, Iterati
 bool bindings_next_script(Session*, std::uint64_t cursor, DataReply*) noexcept;
 void bindings_discard_delivery(Session*, Id realm, std::uint64_t ticket) noexcept;
 bool bindings_drain_links(Session*, ServiceReply*) noexcept;
+// Descriptor facts are supplied only when explicitly present.
+enum DescriptorFacts : Id {
+  Accessor = 1, ReadOnly = 2, Enumerable = 4, NonEnumerable = 8,
+  Configurable = 16, NonConfigurable = 32
+};
 bool bindings_observable_sync(Session*, Id slot, Id realm, std::uint64_t owner,
-                              const std::uint64_t* items, std::size_t count,
+                              bool length, bool deleting, Id index, Id facts,
+                              std::uint64_t value, double number,
                               DataReply* out) noexcept;
 }
 }  // namespace pyv8c::bridge

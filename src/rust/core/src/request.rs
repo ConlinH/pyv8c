@@ -66,7 +66,7 @@ impl Hooks {
                                 break;
                             }
                             let started = std::time::Instant::now();
-                            tracing::trace!(target: "pyv8c.network", kind, url = %pyv8c_web::http::diagnostic_url(&request.url), "network.hook.started");
+                            tracing::trace!(target: "pyv8c.network", kind, url = %pyv8c_web::network::http::diagnostic_url(&request.url), "network.hook.started");
                             out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 hook(&request)
                             }))
