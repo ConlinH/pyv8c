@@ -1,6 +1,7 @@
 #pragma once
 
 #include "embedder/platform.h"
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -38,6 +39,8 @@ class Agent final {
   std::unique_ptr<Storage> storage_;
 };
 
+enum class EvalMode : std::uint8_t { Discard = 0, String = 1, Boolean = 2, Json = 3, WorkerEntry = 4 };
+
 struct Result {
   enum Status { Ok, Exception, Terminated } status;
   std::string text;
@@ -46,7 +49,7 @@ struct Result {
 // Compile and run in the current Context. The entry boundary owns the
 // checkpoint; nested invocations must leave the outer JS stack intact.
 Result RunScript(v8::Local<v8::Context>, std::string_view source, std::string_view filename,
-                 bool stringify, ScriptCache* cache = nullptr);
+                 EvalMode mode, ScriptCache* cache = nullptr);
 
 class Realm final {
  public:
@@ -63,11 +66,12 @@ class Realm final {
   Realm& operator=(const Realm&) = delete;
   [[nodiscard]] std::uint32_t id() const { return id_; }
   [[nodiscard]] v8::Local<v8::Context> context() const;
-  [[nodiscard]] Result Evaluate(std::string_view source, std::string_view filename = {});
+  [[nodiscard]] Result Evaluate(std::string_view source, std::string_view filename = {},
+                                EvalMode mode = EvalMode::String);
   [[nodiscard]] Result Execute(std::string_view source, std::string_view filename = {});
 
  private:
-  Result Run(std::string_view source, std::string_view filename, bool stringify);
+  Result Run(std::string_view source, std::string_view filename, EvalMode mode);
   Agent& agent_;
   v8::Global<v8::Context> context_;
   std::unique_ptr<ScriptCache> scripts_;

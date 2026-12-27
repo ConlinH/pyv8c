@@ -92,7 +92,7 @@ impl Tree {
                 // A fragment passed directly to a Node operation must remain
                 // intact on failure. Only its children enter the new document.
                 self.validate(id, place, &[child])?;
-                if self[child].kind == 11 {
+                if self[child].kind == 11 && !self.is_shadow_root(child) {
                     let nodes = self.take_children(child);
                     self.insert(id, place, &nodes);
                 } else {
@@ -169,12 +169,18 @@ impl Tree {
                         "The node provided is of type '#document', which may not be adopted.",
                     ));
                 }
+                if self.is_shadow_root(source) {
+                    return Err(Hierarchy("ShadowRoot nodes cannot be adopted."));
+                }
                 self.detach(source);
                 self.adopt_into(source, document);
                 Ok(Node(source))
             }
             "importNode" | "cloneNode" => {
                 let source = node(0).unwrap_or(id);
+                if self.is_shadow_root(source) {
+                    return Err(Unsupported("ShadowRoot nodes are not clonable."));
+                }
                 if key == "importNode" && self[source].kind == 9 {
                     return Err(Unsupported(
                         "The node provided is a document, which may not be imported.",
@@ -208,7 +214,9 @@ impl Tree {
         let mut nodes = Vec::with_capacity(args.len());
         for arg in args {
             match arg {
-                Argument::Node(n) if self[*n].kind == 11 => nodes.extend(self.take_children(*n)),
+                Argument::Node(n) if self[*n].kind == 11 && !self.is_shadow_root(*n) => {
+                    nodes.extend(self.take_children(*n))
+                }
                 Argument::Node(n) => nodes.push(*n),
                 Argument::Text(text) => {
                     nodes.push(self.allocate(LiveNode::new(doc, 3, "#text", text)))
@@ -236,16 +244,19 @@ impl Tree {
         }
         if kind != 9 {
             for &node in nodes {
+                if self.is_shadow_root(node) {
+                    return Err(InvalidChild(node, parent));
+                }
                 if node == parent {
                     return Err(CYCLE);
                 }
-                if !self[node].children.is_empty() {
-                    let mut ancestor = self[parent].parent;
+                if !self[node].children.is_empty() || self[node].shadow_root.is_some() {
+                    let mut ancestor = Some(parent);
                     while let Some(current) = ancestor {
                         if current == node {
                             return Err(CYCLE);
                         }
-                        ancestor = self[current].parent;
+                        ancestor = self[current].parent.or(self[current].shadow_host);
                     }
                 }
             }
@@ -265,13 +276,13 @@ impl Tree {
         }
         if kind == 9 {
             let additions = match nodes {
-                [n] if self[*n].kind == 11 => &self[*n].children[..],
+                [n] if self[*n].kind == 11 && !self.is_shadow_root(*n) => &self[*n].children[..],
                 _ => nodes,
             };
             self.validate_document(parent, place, additions)
         } else if let Some(&bad) = nodes
             .iter()
-            .find(|&&n| !matches!(self[n].kind, 1 | 3 | 7 | 8 | 11))
+            .find(|&&n| !matches!(self[n].kind, 1 | 3 | 7 | 8 | 11) || self.is_shadow_root(n))
         {
             Err(InvalidChild(bad, parent))
         } else {
@@ -376,7 +387,13 @@ impl Tree {
         self.splice_children(parent, start, count, nodes);
     }
 
-    fn splice_children(&mut self, parent: NodeId, start: usize, count: usize, nodes: &[NodeId]) {
+    pub(super) fn splice_children(
+        &mut self,
+        parent: NodeId,
+        start: usize,
+        count: usize,
+        nodes: &[NodeId],
+    ) {
         if count == 0 && nodes.is_empty() {
             return;
         }
@@ -405,32 +422,66 @@ impl Tree {
     }
 
     fn adopt_into(&mut self, id: NodeId, document: NodeId) {
-        if self[id].document == document {
+        let old_doc = self[id].document;
+        if old_doc == document {
             return;
         }
-        let nodes: Vec<_> = self.subtree(id).collect();
+        let nodes: Vec<_> = self.shadow_including_subtree(id).collect();
         for node in nodes {
             self[node].document = document;
         }
-        self.adopted(id);
+        self.adopted(id, old_doc, document);
     }
 
     fn duplicate(&mut self, id: NodeId, document: NodeId, deep: bool) -> NodeId {
         let root = self.clone_shallow(id, document);
+        let owner = self[root].document;
+        let mut pending = Vec::new();
+        if let Some(sr) = self[id].shadow_root
+            && let Some(meta) = self[sr].shadow.clone()
+            && meta.clonable
+        {
+            let mut copy_sr = LiveNode::new(owner, 11, "#document-fragment", "");
+            copy_sr.shadow_host = Some(root);
+            copy_sr.shadow = Some(Box::new(super::arena::ShadowMeta {
+                adopted_sheets: Vec::new(),
+                ..*meta
+            }));
+            let sr_id = self.allocate(copy_sr);
+            self[root].shadow_root = Some(sr_id);
+            if !self[sr].children.is_empty() {
+                pending.push((sr, sr_id));
+            }
+        }
         if deep {
             // Walk iteratively; document depth does not consume the Rust stack.
-            let mut pending = vec![(id, root)];
-            let owner = self[root].document;
-            while let Some((source, dest)) = pending.pop() {
-                for position in 0..self[source].children.len() {
-                    let child = self[source].children[position];
-                    let copy = self.clone_shallow(child, owner);
-                    self[copy].parent = Some(dest);
-                    self[copy].position = position;
-                    self[dest].children.push(copy);
-                    if !self[child].children.is_empty() {
-                        pending.push((child, copy));
+            pending.push((id, root));
+        }
+        while let Some((source, dest)) = pending.pop() {
+            for position in 0..self[source].children.len() {
+                let child = self[source].children[position];
+                let copy = self.clone_shallow(child, owner);
+                self[copy].parent = Some(dest);
+                self[copy].position = position;
+                self[dest].children.push(copy);
+                if let Some(child_sr) = self[child].shadow_root
+                    && let Some(meta) = self[child_sr].shadow.clone()
+                    && meta.clonable
+                {
+                    let mut copy_sr = LiveNode::new(owner, 11, "#document-fragment", "");
+                    copy_sr.shadow_host = Some(copy);
+                    copy_sr.shadow = Some(Box::new(super::arena::ShadowMeta {
+                        adopted_sheets: Vec::new(),
+                        ..*meta
+                    }));
+                    let sr_id = self.allocate(copy_sr);
+                    self[copy].shadow_root = Some(sr_id);
+                    if !self[child_sr].children.is_empty() {
+                        pending.push((child_sr, sr_id));
                     }
+                }
+                if !self[child].children.is_empty() {
+                    pending.push((child, copy));
                 }
             }
         }

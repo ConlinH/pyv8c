@@ -11,26 +11,46 @@ from pathlib import Path
 
 
 def build_server(work, bssl):
-    # MSVC environment and native build products stay local to the test process.
     source = Path(__file__).with_name("certificate_server.cpp").resolve()
-    build = """
-        $ErrorActionPreference = 'Stop'
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-        $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
-        Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
-        cl /nologo /utf-8 /std:c++17 /EHsc /MD /O2 /I "$env:PROBE_BSSL/include" $env:PROBE_CPP /link "/LIBPATH:$env:PROBE_BSSL/lib" ssl.lib crypto.lib ws2_32.lib bcrypt.lib advapi32.lib
-        exit $LASTEXITCODE
-    """
+    if sys.platform == "win32":
+        # MSVC environment and native build products stay local to the test process.
+        build = """
+            $ErrorActionPreference = 'Stop'
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+            cl /nologo /utf-8 /std:c++17 /EHsc /MD /O2 /I "$env:PROBE_BSSL/include" $env:PROBE_CPP /link "/LIBPATH:$env:PROBE_BSSL/lib" ssl.lib crypto.lib ws2_32.lib bcrypt.lib advapi32.lib
+            exit $LASTEXITCODE
+        """
+        subprocess.run(
+            ["pwsh", "-NoProfile", "-Command", build],
+            env=dict(os.environ, PROBE_BSSL=str(bssl.resolve()), PROBE_CPP=str(source)),
+            cwd=work,
+            check=True,
+            timeout=60,
+            stdout=sys.stderr,
+        )
+        return work / "certificate_server.exe"
+    output = work / "certificate_server"
     subprocess.run(
-        ["pwsh", "-NoProfile", "-Command", build],
-        env=dict(os.environ, PROBE_BSSL=str(bssl.resolve()), PROBE_CPP=str(source)),
+        [
+            "clang++",
+            "-std=c++17",
+            "-O2",
+            f"-I{bssl.resolve() / 'include'}",
+            str(source),
+            str(bssl.resolve() / "lib/libssl.a"),
+            str(bssl.resolve() / "lib/libcrypto.a"),
+            "-o",
+            str(output),
+        ],
         cwd=work,
         check=True,
         timeout=60,
         stdout=sys.stderr,
     )
-    return work / "certificate_server.exe"
+    return output
 
 
 def encode(body):
@@ -134,7 +154,8 @@ def main():
     args = parser.parse_args()
     if args.boringssl is None:
         cache = Path(__file__).resolve().parents[2] / "build/runtime-ninja/python-target/boringssl"
-        latest = max(cache.glob("*/lib/ssl.lib"), key=lambda p: p.stat().st_mtime, default=None)
+        lib_name = "ssl.lib" if sys.platform == "win32" else "libssl.a"
+        latest = max(cache.glob(f"*/lib/{lib_name}"), key=lambda p: p.stat().st_mtime, default=None)
         if latest is None:
             parser.error("--boringssl must point at an existing BoringSSL include/lib cache")
         args.boringssl = latest.parent.parent

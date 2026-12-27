@@ -2,16 +2,29 @@
 
 import atexit as _atexit
 import os as _os
+from contextlib import nullcontext as _nullcontext
 from pathlib import Path as _Path
 
 _package = _Path(__file__).resolve().parent
-with _os.add_dll_directory(str(_package)):
+_dll_context = (
+    _os.add_dll_directory(str(_package)) if hasattr(_os, "add_dll_directory") else _nullcontext()
+)
+with _dll_context:
     from . import _pyv8c as _native
     from ._pyv8c import NativeError
     from .logging import LogBackpressureError, LogConfig, LogError, LogReceipt, Logs, LogStats
-    from .network import CipherSuites, Request, Response, TLSOptions, Transport
+    from .network import (
+        CipherSuites,
+        Cookie,
+        Cookies,
+        FetchOptions,
+        Request,
+        Response,
+        TLSOptions,
+        Transport,
+    )
     from .operation import OperationHandle
-    from .sync_api import Browser, Page, Profile, _shutdown
+    from .sync_api import Browser, Mouse, Page, Profile, _shutdown
     from .trace import TraceConfig, TraceReader, TraceReport
     from .web_api_overrides import WebAPIOverrides
 
@@ -22,8 +35,12 @@ __all__ = [
     "Browser",
     "Profile",
     "Page",
+    "Mouse",
     "NativeError",
     "WebAPIOverrides",
+    "Cookie",
+    "Cookies",
+    "FetchOptions",
     "Request",
     "Response",
     "Transport",

@@ -18,7 +18,7 @@ pub(super) enum Edge {
     Enqueue,
 }
 #[repr(C)]
-pub(super) struct Link {
+pub(crate) struct Link {
     handle: u64,
     anchor: u64,
     document: u64,
@@ -38,6 +38,22 @@ pub(super) struct Graph {
     // (static list, component root) -> number of distinct members in the component.
     roots: HashMap<(u64, u64), usize>,
     pub implementations: HashMap<u64, NodeId>,
+    pub class_lists: HashMap<u64, NodeId>,
+    class_list_by_node: HashMap<NodeId, u64>,
+    pub named_maps: HashMap<u64, NodeId>,
+    named_map_by_node: HashMap<NodeId, u64>,
+    pub file_lists: HashMap<u64, Vec<pyv8c_web::binary::Blob>>,
+    pub input_files: HashMap<NodeId, (u64, u64)>,
+    pub datasets: HashMap<u64, NodeId>,
+    dataset_by_node: HashMap<NodeId, u64>,
+    pub histories: HashMap<u64, NodeId>,
+    history_by_doc: HashMap<NodeId, u64>,
+    pub svg_view_boxes: HashMap<u64, NodeId>,
+    pub svg_view_box_by_node: HashMap<NodeId, u64>,
+    pub svg_rects: HashMap<(u64, bool), u64>,
+    pub svg_rect_owners: HashMap<u64, (u64, bool)>,
+    pub validity_states: HashMap<u64, NodeId>,
+    validity_by_node: HashMap<NodeId, u64>,
     pub links: Vec<Link>,
 }
 
@@ -69,6 +85,7 @@ impl Graph {
         if let Some(node) = self.nodes.remove(&handle) {
             self.groups.remove(&handle);
             self.pins.remove(&node);
+            self.input_files.remove(&node);
             // All exposed descendants and static lists reference this root.
             // A GC callback for a member alone never reclaims its relatives.
             if tree.is_root(node) {
@@ -90,6 +107,24 @@ impl Graph {
             } else {
                 self.live.remove(&(collection.root, collection.filter));
             }
+        } else if let Some(node) = self.class_lists.remove(&handle) {
+            self.class_list_by_node.remove(&node);
+        } else if let Some(node) = self.named_maps.remove(&handle) {
+            self.named_map_by_node.remove(&node);
+        } else if self.file_lists.remove(&handle).is_some() {
+            self.input_files.retain(|_, (h, _)| *h != handle);
+        } else if let Some(node) = self.datasets.remove(&handle) {
+            self.dataset_by_node.remove(&node);
+        } else if let Some(doc) = self.histories.remove(&handle) {
+            self.history_by_doc.remove(&doc);
+        } else if let Some(node) = self.svg_view_boxes.remove(&handle) {
+            self.svg_view_box_by_node.remove(&node);
+            self.svg_rects.remove(&(handle, false));
+            self.svg_rects.remove(&(handle, true));
+        } else if let Some(key) = self.svg_rect_owners.remove(&handle) {
+            self.svg_rects.remove(&key);
+        } else if let Some(node) = self.validity_states.remove(&handle) {
+            self.validity_by_node.remove(&node);
         } else {
             self.implementations.remove(&handle);
         }
@@ -174,7 +209,7 @@ impl Session {
         let handle = if let Some(&handle) = self.services.graph.pins.get(&id) {
             handle
         } else {
-            let (root, doc) = self.anchor(tree.root(id))?;
+            let (root, doc) = self.anchor(tree.component_root(id))?;
             self.member(id, root, doc)?
         };
         Some(Output {
@@ -199,6 +234,101 @@ impl Session {
             let g = &mut self.services.graph;
             g.implementations.insert(id, doc);
             g.retain(id, g.pins[&doc], Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            handle,
+            brand,
+            ..Default::default()
+        })
+    }
+    pub(super) fn expose_class_list(&mut self, elem: NodeId, anchor: u64) -> Option<Output> {
+        let brand = self.class_id("DOMTokenList")?;
+        let handle = if let Some(&id) = self.services.graph.class_list_by_node.get(&elem) {
+            id
+        } else {
+            let id = self.insert(Object::host_object("DOMTokenList"));
+            let g = &mut self.services.graph;
+            g.class_lists.insert(id, elem);
+            g.class_list_by_node.insert(elem, id);
+            g.retain(id, anchor, Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            handle,
+            brand,
+            ..Default::default()
+        })
+    }
+    pub(super) fn expose_named_map(&mut self, elem: NodeId, anchor: u64) -> Option<Output> {
+        let brand = self.class_id("NamedNodeMap")?;
+        let handle = if let Some(&id) = self.services.graph.named_map_by_node.get(&elem) {
+            id
+        } else {
+            let id = self.insert(Object::host_object("NamedNodeMap"));
+            let g = &mut self.services.graph;
+            g.named_maps.insert(id, elem);
+            g.named_map_by_node.insert(elem, id);
+            g.retain(id, anchor, Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            handle,
+            brand,
+            ..Default::default()
+        })
+    }
+    pub(super) fn expose_dataset(&mut self, elem: NodeId, anchor: u64) -> Option<Output> {
+        let brand = self.class_id("DOMStringMap")?;
+        let handle = if let Some(&id) = self.services.graph.dataset_by_node.get(&elem) {
+            id
+        } else {
+            let id = self.insert(Object::host_object("DOMStringMap"));
+            let g = &mut self.services.graph;
+            g.datasets.insert(id, elem);
+            g.dataset_by_node.insert(elem, id);
+            g.retain(id, anchor, Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            handle,
+            brand,
+            ..Default::default()
+        })
+    }
+    pub(super) fn expose_validity(&mut self, elem: NodeId, anchor: u64) -> Option<Output> {
+        let brand = self.class_id("ValidityState")?;
+        let handle = if let Some(&id) = self.services.graph.validity_by_node.get(&elem) {
+            id
+        } else {
+            let id = self.insert(Object::host_object("ValidityState"));
+            let g = &mut self.services.graph;
+            g.validity_states.insert(id, elem);
+            g.validity_by_node.insert(elem, id);
+            g.retain(id, anchor, Edge::SameObject);
+            id
+        };
+        Some(Output {
+            kind: Kind::Object,
+            handle,
+            brand,
+            ..Default::default()
+        })
+    }
+    pub(super) fn expose_history(&mut self, doc: NodeId, anchor: u64) -> Option<Output> {
+        let brand = self.class_id("History")?;
+        let handle = if let Some(&id) = self.services.graph.history_by_doc.get(&doc) {
+            id
+        } else {
+            let id = self.insert(Object::host_object("History"));
+            let g = &mut self.services.graph;
+            g.histories.insert(id, doc);
+            g.history_by_doc.insert(doc, id);
+            g.retain(id, anchor, Edge::SameObject);
             id
         };
         Some(Output {
@@ -244,7 +374,18 @@ impl Session {
         let graph = &mut self.services.graph;
         let kind = if matches!(
             c.filter,
-            Filter::All | Filter::Children | Filter::ChildNodes
+            Filter::All
+                | Filter::Children
+                | Filter::ChildNodes
+                | Filter::Scripts
+                | Filter::Forms
+                | Filter::Images
+                | Filter::Links
+                | Filter::FormElements
+                | Filter::FieldSetElements
+                | Filter::SelectOptions
+                | Filter::SelectedOptions
+                | Filter::Labels
         ) {
             Edge::SameObject
         } else {
@@ -262,12 +403,17 @@ impl Session {
             let unique: HashSet<_> = moved.iter().copied().collect();
             for &id in &unique {
                 let s = &self.services;
-                let root = s.tree.root(id);
+                let root = s.tree.component_root(id);
                 let mut pins = Vec::new();
                 let mut tracked = Vec::new();
-                for node in s.tree.subtree(id) {
+                for node in s.tree.shadow_including_subtree(id) {
                     if s.graph.pins.contains_key(&node) {
                         pins.push(node);
+                    }
+                    for &attr in s.tree.attr_nodes_of(node) {
+                        if s.graph.pins.contains_key(&attr) {
+                            pins.push(attr);
+                        }
                     }
                     if s.graph.snapshots.contains_key(&node) {
                         tracked.push(node);
@@ -301,6 +447,39 @@ impl Session {
         if self.services.mutations.observers.collecting() {
             self.collect_records()?;
         }
+        let signal_slots = self.services.tree.take_signal_slots();
+        if !signal_slots.is_empty() {
+            for slot in signal_slots {
+                let doc = self.services.tree.document(slot);
+                let Some(owner) = self.services.loading.owner(doc) else {
+                    continue;
+                };
+                let agent = self.services.loading.root(owner);
+                let Some(doc_handle) = self
+                    .timelines
+                    .get(&agent)
+                    .and_then(|t| t.window)
+                    .map(|(_, d)| d)
+                else {
+                    continue;
+                };
+                let slot_handle = self.expose(slot)?.handle;
+                let was_empty = self
+                    .services
+                    .microtask_events
+                    .get(&agent)
+                    .is_none_or(std::collections::VecDeque::is_empty);
+                self.services
+                    .microtask_events
+                    .entry(agent)
+                    .or_default()
+                    .push_back((slot_handle, c"slotchange", true));
+                if was_empty {
+                    self.services.graph.notify(0, 0, doc_handle, true);
+                }
+            }
+        }
+        self.drain_tree_ce_events();
         // Unreturned text, failed conversions and never-exposed removed nodes
         // have no JS finalizer. Reclaim them at the end of the mutation.
         for id in pending.into_iter().chain(moved) {

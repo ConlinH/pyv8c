@@ -4,7 +4,7 @@
 
 ## 文档与脚本
 
-HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async 及动态插入脚本。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化和加载事件属性。
+HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async 及动态插入脚本（含 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离、`async` 属性清除 `force_async`、`textContent`/`innerText`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`integrity`/`charset`/`event`/`htmlFor` 与静态 `HTMLScriptElement.supports("classic")`）。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化、加载事件属性，以及经典脚本未捕获语法/运行时异常派发 `window` `ErrorEvent`（含 5 参数 `window.onerror`、`document.currentScript` 保活与外链 `<script>` `load` 保留）。
 
 iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口代理身份及同源访问检查。移除或替换会使旧文档的任务和请求失效。每棵页面树最多 1,000 个 iframe、嵌套 32 层。
 
@@ -16,35 +16,46 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块�
 
 ## DOM、选择器与表单
 
-支持普通 light DOM 节点的创建、插入、移动、移除、替换、克隆、导入及跨文档收养，节点身份在移动和收养时保留。支持属性、文本、邻接遍历、选择器和基本命名空间操作。
+支持普通 light DOM 节点的创建、插入、移动、移除、替换、克隆、导入、跨文档收养、`normalize`、`isEqualNode`、`compareDocumentPosition` 及命名空间查询（`lookupNamespaceURI` / `lookupPrefix` / `isDefaultNamespace`），节点身份在移动和收养时保留。支持常规属性、`getAttributeNames()`（返回可变数组）、`*AttributeNS`、文本、邻接遍历、选择器、`classList`（`DOMTokenList`，含 `[PutForwards=value]`、索引与迭代；`supports()` 按空支持表抛 `TypeError`）、`dataset`（`DOMStringMap`，含 camelCase 互转、删除、枚举、`SyntaxError`/`InvalidCharacterError` 校验及变更通知）、`innerHTML` / `outerHTML` / `insertAdjacentHTML` / `insertAdjacentElement` / `insertAdjacentText`（HTML 片段解析会标记 `<script>` 不执行）以及 `HTMLElement.{title, lang, dir}`。
 
-`querySelectorAll()` 返回静态 NodeList；`childNodes`、`children`、`getElementsBy*` 返回会跟随树及相关属性变化的集合。支持 `:scope` 及常用选择器。input、textarea、select、option、button、fieldset、optgroup 支持已接入的值和状态字段，状态选择器与表单状态一致。
+`Document` 支持 `characterSet`/`charset`/`inputEncoding`、`contentType`、`compatMode`、`scrollingElement`、`domain`、`referrer`、`hidden`/`visibilityState`/`hasFocus`、`dir`、`location` 以及实时 `[SameObject]` 的 `scripts`/`forms`/`images`/`links`。`Window` 支持 `origin`、`isSecureContext`、`name`、`location` 与 `history`；`Location` 支持地址分量读取、`toString()` 和 `hash` 写入（同步更新 `document.URL`/`documentURI`/`location.href`），`History` 支持 `length`、`state` 和 `scrollRestoration`。
 
 `document.all` 是可直接调用的实时 `HTMLAllCollection`。它有独立原型，`typeof document.all` 返回 `"undefined"`，布尔值为假，与 `null` 宽松相等，与 `undefined` 严格不等。直接调用和 `item()` 优先按数组索引查询，`namedItem()` 始终按名称查询。多个元素命中同一名称时，返回实时 `HTMLCollection`。查无结果时，方法返回 `null`，属性访问得到 `undefined`。
 
-这些功能不包含完整表单校验与交互、自定义元素升级、Shadow DOM 或全部 DOM API。
+`querySelectorAll()` 返回静态 NodeList；`childNodes`、`children`、`getElementsBy*` 及 `scripts`/`forms`/`images`/`links` 返回会跟随树及相关属性变化的集合；`Element.attributes` / `NamedNodeMap`、`Attr`、`Document.createAttribute*` 与 `Element.*AttributeNode*` 支持实时同步、`NonMasking` 命名属性访问、命名空间属性与归属/冲突异常（`InUseAttributeError`、`NotFoundError`、`InvalidCharacterError`）。`HTMLInputElement.files` 与 `FileList` 支持按 `type="file"` 切换失效、`[SameObject]`、索引/迭代与 `item()`。支持 `:scope`、`:target` 及常用表单状态伪类（含 `form="id"` 关联的 `:default` 和 `<form>` `:valid`/`:invalid`）。`HTMLFormElement`、`HTMLInputElement`、`HTMLTextAreaElement`、`HTMLSelectElement`、`HTMLOptionElement`、`HTMLButtonElement`、`HTMLLabelElement`、`HTMLFieldSetElement`、`HTMLOptGroupElement` 支持常用值、属性反映、`form`/`labels`/`list`/`control` 关联、`elements`/`options`/`selectedOptions`（含 `HTMLFormControlsCollection`、`HTMLOptionsCollection`、`RadioNodeList` 及表单/下拉框索引和具名访问）以及派发可取消 `reset` 事件（含 `onreset` 与重入保护）的 `form.reset()`。
+
+这些功能不包含顶层脚本 `location` 跳转、`history.pushState`/`replaceState`/`back`/`forward`/`go`、`HTMLOptionsCollection.add`/`HTMLSelectElement.add`、完整 HTML5 容错分词或全部 DOM API。
+
+## Shadow DOM、Custom Elements 与高级表单
+
+- **Shadow DOM**：支持 `ShadowRoot`、`Element.attachShadow()`（`open`/`closed`、`delegatesFocus`、`slotAssignment`、`clonable`、`serializable` 与宿主标签白名单/`NotSupportedError` 校验）、`Element.shadowRoot`、`Node.getRootNode({ composed })`、shadow-including `Node.isConnected`、`Element.slot`、`Element`/`Text.assignedSlot`、`HTMLSlotElement.{name, assign, assignedNodes, assignedElements}`（含 `flatten` 与 `manual` 预分配）、微任务 `slotchange` 事件、`ShadowRoot.{host, mode, delegatesFocus, slotAssignment, clonable, serializable, innerHTML, styleSheets, onslotchange, adoptedStyleSheets, activeElement}`、事件路径重定向与 `composedPath()`（含 closed shadow 隐藏规则）以及 shadow 作用域 CSS 级联（`:host`、`:host(...)`、`::slotted(...)`、flat-tree 继承与布局）。
+- **构造样式表**：支持 `new CSSStyleSheet(init)`、`replaceSync(text)`、`replace(text)` Promise、`@import` 规则忽略与非构造表 `NotAllowedError`，以及 `Document.adoptedStyleSheets` / `ShadowRoot.adoptedStyleSheets`（`ObservableArray<CSSStyleSheet>`，保留 Proxy 身份并实时驱动样式更新）。
+- **Custom Elements**：支持 `window.customElements` 与 scoped `new CustomElementRegistry()`、`define`/`get`/`getName`/`whenDefined`/`upgrade`、154 的 `Document`/`ShadowRoot`/`Element.customElementRegistry`、`HTMLElement` `[HTMLConstructor]` (`super()`)、`:defined` 伪类、升级时序与 `define` 属性读取顺序、构造异常捕获并上报 `window.onerror` 后回退为 `HTMLUnknownElement`，以及 `connectedCallback`/`disconnectedCallback`/`adoptedCallback`/`attributeChangedCallback` 生命周期回调（含解析期元素升级）。
+- **高级表单**：支持 `FormDataEvent`、`SubmitEvent`、`ValidityState`（全部 11 项只读标志）、`willValidate`、`validationMessage`、`setCustomValidity`、`checkValidity`、`reportValidity`（派发可取消不冒泡的 `invalid`）、`HTMLFormElement.{requestSubmit, submit}`、`new FormData(form)` 同步派发 `formdata` 事件及重入保护（`InvalidStateError`），以及 `HTMLElement.click()`（派发非受信 `PointerEvent`，支持 checkbox/radio/button/`<label>` 默认动作与 `preventDefault()` 回滚）。
+- **页面交互与 UI 事件**：支持 `UIEvent`、`FocusEvent`、`MouseEvent`（含 `getModifierState`）与 `PointerEvent`（含 `getCoalescedEvents`/`getPredictedEvents` 空快照）、常用 `on*` 处理器属性、`HTMLElement.{focus, blur}`、`Document`/`ShadowRoot.{activeElement, elementFromPoint, elementsFromPoint}`（含 `z-index` 层叠、`pointer-events: none` 继承/覆盖与 Shadow DOM 重定向）、`:hover`/`:active`/`:focus`/`:focus-within`，以及宿主 `page.hover`、`page.click` 和 `page.mouse.{move, down, up, click}`（共享指针状态、遮挡检查/`force`、`delay` 中止及跨文档取消）。
 
 ## 事件、观察者与时间
 
-支持 EventTarget、DOM 树捕获/目标/冒泡、传播停止、默认动作取消、CustomEvent、事件属性和回调重入。派发路径在开始时确定，监听器内移动节点不改变本轮路径。MutationObserver 支持观察选项、记录队列、takeRecords、disconnect 和微任务交付。
+支持 EventTarget、DOM 树捕获/目标/冒泡、传播停止、默认动作取消、`Event.timeStamp`、`Event.initEvent`、`CustomEvent` / `initCustomEvent`、`ErrorEvent`（构造器、`message`/`filename`/`lineno`/`colno`/`error`/`isTrusted`）、事件属性和回调重入。派发路径在开始时确定，监听器内移动节点不改变本轮路径。MutationObserver 支持观察选项、记录队列、takeRecords、disconnect 和微任务交付。
 
-支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、performance.now 与 timeOrigin。文档替换或关闭会清理旧文档任务。
+支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、`performance.now`、`timeOrigin`、`toJSON`、`mark` / `measure` / `clearMarks` / `clearMeasures` / `getEntries*`（按 `startTime` 排序并保持包装器身份、`detail` 结构化克隆与缓存）、`clearResourceTimings`、`setResourceTimingBufferSize`、`onresourcetimingbufferfull` 以及 `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure`。文档替换或关闭会清理旧文档任务与时间线。
 
-未实现 Shadow DOM 事件重定向、完整 UI 事件族、完整 Performance Timeline、后台节流和渲染帧调度。
+未实现 `Performance.{navigation, timing, memory, eventCounts, interactionCount}`、资源/导航计时条目自动采集、后台节流、渲染帧调度及键盘/滚轮/触摸事件。
 
 ## 页面网络
 
 | 接口 | 支持范围 |
 | --- | --- |
 | Headers | 名称和值校验、读写、删除、迭代、forEach 及请求/响应保护规则 |
-| Request、Response | 构造、克隆、头和元数据、一次性 text/json/blob/bytes/arrayBuffer 正文读取 |
+| FormData | 构造（含 `HTMLFormElement` 与 `submitter` 校验、fieldset/datalist/checkbox/hidden `_charset_`/空 file/image submitter）、append/set（含Blob转File、重命名保留 lastModified、原地替换去重、显式 `undefined` 区分）、delete/get/getAll/has、keys/values/entries/forEach 及 multipart/form-data 序列化与解析 |
+| Request、Response | 构造、克隆、头和元数据、支持 FormData 正文与一次性 text/json/blob/bytes/arrayBuffer/formData 正文读取 |
 | Fetch | HTTP(S)、本 Realm 的 Blob URL、CORS 与预检、凭据、重定向、响应过滤和取消 |
 | AbortController、AbortSignal | reason 身份、throwIfAborted、abort/any/timeout、事件及监听器解绑 |
-| XMLHttpRequest | 异步 open/send/abort、状态和响应头、文本/JSON/ArrayBuffer/Blob、超时与事件 |
+| XMLHttpRequest | 异步 open/send/abort、状态和响应头、overrideMimeType（含 charset 解码与跨 open 保留）、upload 上传进度事件（`XMLHttpRequestUpload`）、文本/JSON/ArrayBuffer/Blob、超时与事件 |
 
-导航、子资源、Worker 加载、Fetch、XHR、CORS 预检和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 按文档 URL 查询当前 Cookie，排除 HttpOnly。宿主请求不套用页面脚本的 CORS 规则。
+导航、子资源、Worker 加载、Fetch、XHR、CORS 预检和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 支持按文档 URL 读写当前 Cookie，排除 `HttpOnly` 并拒绝脚本写入、覆盖或删除 `HttpOnly` 与控制字符，`Secure` 在 HTTPS 及回环来源（`localhost`/`*.localhost`/回环 IP）可用；离线/退役文档静默忽略，非顶层空来源抛 `SecurityError`，并记录带 `source` 的 `pyv8c.cookie` 日志。宿主请求不套用页面脚本的 CORS 规则。
 
-响应完整缓冲后交付，不支持正文 Streams、FormData、同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度；upload、overrideMimeType、responseXML 等未实现。配置与网络隔离详见[网络文档](NETWORK.md)。
+响应完整缓冲后交付，不支持正文 Streams、同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度（上传进度在提交与完成/中止/错误时报告完整载荷）；responseXML 等未实现。配置与网络隔离详见[网络文档](NETWORK.md)。
 
 ## 数据对象
 
@@ -54,25 +65,28 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`、模块�
 
 ## Worker 与消息
 
-支持经典 DedicatedWorker 的 HTTP(S)、Blob 和 data URL 入口、Window 与 Worker 的消息、MessageChannel/MessagePort、结构化数据及端口转移、错误通知和终止。端口转移撤销旧绑定并保留未读消息，关闭和导航会取消相关任务。DedicatedWorker 发送到 Window 的消息中 `event.source` 为 null。
+支持经典 DedicatedWorker 的 HTTP(S)、Blob 和 data URL 入口、同步经典 `importScripts()`（先全量校验 URL，再顺序拉取并校验状态与 JS MIME，支持 `blob:`/`data:`，停止于首个错误并随 `terminate()`/`close()` 取消）、Worker 内 Fetch、Window 与 Worker 的消息、MessageChannel/MessagePort、BroadcastChannel（按 Profile + 来源隔离，不透明来源按文档 token 隔离、不自投递、关闭后抛 `InvalidStateError`）、`MessageEvent` 构造器与 `initMessageEvent()`（含 `lastEventId`、`source` 校验与冻结 `ports`）、结构化数据及端口转移、未捕获 `ErrorEvent` 冒泡（经 `self.onerror` 未阻止时转发父 `worker.onerror`，加载失败保持普通 `Event`）和终止。端口转移撤销旧绑定并保留未读消息，关闭和导航会取消相关任务。DedicatedWorker 发送到 Window 的消息中 `event.source` 为 null。
 
-未实现 module Worker、SharedWorker、ServiceWorker、importScripts、Worker 内 Fetch 等网络 API，以及跨 owner WindowProxy 消息 source。
+未实现 module Worker、SharedWorker、ServiceWorker 以及跨 owner WindowProxy 消息 source。
 
 ## 样式与布局
 
-支持行内声明、style 元素、HTTP(S) 外链样式表、CSSOM 规则读取与编辑、常用属性和简写、级联继承、var/calc、相对单位、块布局、Flex、有限 Grid 和二维变换。
+支持行内声明、style 元素、HTTP(S) 外链样式表、CSSOM 规则读取与编辑（含 `StyleSheet.title`、`CSSStyleSheet.{addRule, removeRule}`、`CSS.escape()`、`CSS.supports()`）、常用属性和简写、级联继承、var/calc、相对单位、块布局、Flex、有限 Grid 和二维变换。
 
-`getComputedStyle()` 保留的对象会读取变更后的值；`getBoundingClientRect()` 及矩形列表是读取时的快照。支持常用 offset/client/scroll 几何。跨源样式表可以应用，但未授权的 cssRules/rules 读取抛 SecurityError，目前不能通过 ACAO 开放其 CSSOM。
+`getComputedStyle()` 保留的对象会读取变更后的值；`getBoundingClientRect()` 及矩形列表是读取时的快照。支持常用 offset/client/scroll 几何（含 `Element.{scrollTop, scrollLeft}` 读写及按 `overflow` 与 `scroll* - client*` 夹紧）。跨源样式表可以应用，但未授权的 cssRules/rules 读取抛 SecurityError，目前不能通过 ACAO 开放其 CSSOM。
 
-文本宽度为近似值。未实现完整行内排版、字体塑形、绘制、通用 at-rule、伪元素、构造样式表和完整 CSS 属性表。Grid 仅处理有界显式轨道。布局盒深度上限为 96，超过时对应子树不生成盒，DOM 不截断。
+文本宽度为近似值。未实现完整行内排版、字体塑形、绘制、通用 at-rule、伪元素、`ResizeObserver`/`IntersectionObserver` 和完整 CSS 属性表。Grid 仅处理有界显式轨道。布局盒深度上限为 96，超过时对应子树不生成盒，DOM 不截断。
 
 ## 存储、绘图与媒体查询
 
 | 功能 | 支持范围 | 限制 |
 | --- | --- | --- |
-| localStorage/sessionStorage | 按来源隔离、字符串键值、具名和数字属性、查询/删除/清空；同一 Profile 同源共享 localStorage，sessionStorage 按顶层页面隔离 | 仅在内存，每来源 10 MiB 配额；无跨进程持久化、第三方分区和 storage 事件；键序可能与 Chrome 不同 |
-| Canvas 2D | 纯色矩形、清除、透明度、状态栈、重置和 PNG 导出 | 仅 alpha 上下文选项；单边最多 32767 像素、面积最多 4096²；无文字、图片、渐变、WebGL 或其他编码 |
-| SVG | SVGPoint/SVGRect/SVGMatrix、二维变换、基础形状与分组的 getBBox 快照 | 未覆盖 path、文本、百分比或嵌套 viewBox |
+| localStorage/sessionStorage | 按来源隔离、字符串键值、具名和数字属性、查询/删除/清空；同一 Profile 同源共享 localStorage，sessionStorage 按顶层页面隔离；指定 `user_data_dir` 后可经 `profile.flush()` / `profile.close()` 原子持久化并恢复 HTTP(S) `localStorage` 与 Cookie（支持独占目录锁、失败重试与 `persist_session_cookies` 开关） | 每来源 10 MiB 配额；默认内存模式，无第三方分区和 storage 事件；键序可能与 Chrome 不同；`sessionStorage` 不落盘 |
+| StorageManager | `navigator.storage`（`[SameObject]`，`Window`/`WorkerNavigator`）：`estimate()`（实时来源用量与 10 MiB 配额）、`persisted()` / `persist()`（返回 `false`）；不透明来源与已退役文档拒绝为 `TypeError` | `getDirectory()` 仍为占位 |
+| Crypto / SubtleCrypto | `window.crypto` / `self.crypto`、`crypto.subtle`（`[SameObject]`）：`randomUUID()`、`getRandomValues()`（整数视图校验与 64 KiB 上限）、`subtle.digest()`（异步 `SHA-1`/`SHA-256`/`SHA-384`/`SHA-512`，非法算法拒为 `NotSupportedError`） | 仅支持 `digest()`；其余 `SubtleCrypto` 操作及 `NavigatorUAData` 仍为占位 |
+| 几何值对象 | `DOMPoint`/`DOMPointReadOnly`（含 `matrixTransform`）、`DOMRect`/`DOMRectReadOnly`、`DOMMatrix`/`DOMMatrixReadOnly`（2D/4x4、CSS transform 解析、序列化、Float32/64 转换、不可逆 NaN 矩阵与结构化克隆）及 `DOMQuad`（`[SameObject]` `p1`–`p4`、`getBounds()`、`toJSON()` 与结构化克隆） | `DOMMatrix` 仅解析绝对 CSS 长度（px/cm/mm/Q/in/pt/pc），拒绝百分比与相对单位 |
+| Canvas 2D | 纯色/渐变填充与描边（`CanvasGradient` 线性/径向/锥形）、路径与 `isPointInPath`、二维变换栈、`lineWidth`/`lineCap`/`lineJoin`/`miterLimit`/`setLineDash`/`getLineDash`/`globalCompositeOperation`/`shadow*`/`imageSmoothing*`、`getContextAttributes()`、`isContextLost()`、`ImageData`（创建/读取/写回）、透明度、状态栈、重置和 PNG 导出 | 单边最多 32767 像素、面积最多 4096²；无文字、图片、pattern、`Path2D`、阴影/混合全量栅格化、WebGL 或其他编码 |
+| SVG | `SVGPoint`/`SVGRect`/`SVGMatrix`、`SVGSVGElement.viewBox`（`SVGAnimatedRect` 与实时 `baseVal`/只读 `animVal`）、`getCTM()`/`getScreenCTM()`/`nearestViewportElement`/`farthestViewportElement`、二维变换、基础形状与分组的 `getBBox` 快照 | 未覆盖 path、文本、百分比、`preserveAspectRatio` 非默认模式或动画值 |
 | matchMedia | 常用尺寸、方向、宽高比、分辨率与颜色位数；保留列表按当前视口重新求值 | 无自动 change 通知、旧式监听器、系统偏好和样式表内 @media 规则 |
 
 ## TLS 与运行诊断

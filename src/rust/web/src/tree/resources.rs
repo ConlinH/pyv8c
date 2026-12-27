@@ -20,7 +20,14 @@ pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<&'stat
     let input = match (owner, key) {
         ("HTMLScriptElement", "src") => &[Param::ScriptUrl],
         ("HTMLScriptElement", "text") => &[Param::ScriptText],
-        ("HTMLScriptElement", "type") => &[Param::String],
+        ("HTMLScriptElement", "textContent" | "crossOrigin" | "referrerPolicy") => {
+            &[Param::NullableString]
+        }
+        ("HTMLScriptElement", "innerText") => &[Param::ScriptNullToEmpty],
+        (
+            "HTMLScriptElement",
+            "type" | "integrity" | "fetchPriority" | "charset" | "event" | "htmlFor",
+        ) => &[Param::String],
         ("HTMLScriptElement", "async" | "defer" | "noModule") => &[Param::Boolean],
         ("HTMLIFrameElement", "srcdoc") => &[Param::HtmlText],
         ("HTMLIFrameElement", "src") | ("HTMLBaseElement" | "HTMLLinkElement", "href") => {
@@ -47,7 +54,7 @@ impl Tree {
     }
 
     pub fn connected(&self, id: NodeId) -> bool {
-        self.contains_id(id) && self.root(id) == self.document(id)
+        self.contains_id(id) && self[self.shadow_including_root(id)].kind == 9
     }
 
     pub fn set_current_script(&mut self, document: NodeId, script: Option<NodeId>) {
@@ -120,11 +127,24 @@ impl Tree {
         write: bool,
         args: &[Argument],
     ) -> Option<ResultValue> {
-        use ResultValue::{Bool, Text, Undefined};
-        let attribute = if key == "noModule" { "nomodule" } else { key };
+        use ResultValue::{Bool, Null, Text, Undefined};
+        let attribute = match key {
+            "noModule" => "nomodule",
+            "crossOrigin" => "crossorigin",
+            "referrerPolicy" => "referrerpolicy",
+            "fetchPriority" => "fetchpriority",
+            "htmlFor" => "for",
+            _ => key,
+        };
         if write {
             match (key, args.first()?) {
-                ("text", Argument::Text(text)) => self.replace_text(id, text),
+                ("text" | "textContent" | "innerText", Argument::Text(text)) => {
+                    self.replace_text(id, text)
+                }
+                ("textContent", Argument::Null) => self.replace_text(id, ""),
+                ("crossOrigin" | "referrerPolicy", Argument::Null) => {
+                    self.set_attr(id, attribute, None)
+                }
                 (_, Argument::Text(text)) => self.set_attr(id, attribute, Some(text)),
                 (_, Argument::Bool(enabled)) => {
                     if key == "async" && !enabled {
@@ -140,8 +160,43 @@ impl Tree {
         let value = self[id].attr(attribute);
         Some(match key {
             "text" => Text(self.script_text(id)),
+            "textContent" | "innerText" => Text(self.text_content(id)),
             "async" => Bool(self.script_async(id)),
             "defer" | "noModule" => Bool(value.is_some()),
+            "crossOrigin" => match value {
+                None => Null,
+                Some(raw) if raw.eq_ignore_ascii_case("use-credentials") => {
+                    Text("use-credentials".into())
+                }
+                Some(_) => Text("anonymous".into()),
+            },
+            "referrerPolicy" => {
+                let policy = value
+                    .map(str::to_ascii_lowercase)
+                    .filter(|s| {
+                        matches!(
+                            s.as_str(),
+                            "" | "no-referrer"
+                                | "no-referrer-when-downgrade"
+                                | "origin"
+                                | "origin-when-cross-origin"
+                                | "same-origin"
+                                | "strict-origin"
+                                | "strict-origin-when-cross-origin"
+                                | "unsafe-url"
+                        )
+                    })
+                    .unwrap_or_default();
+                Text(policy)
+            }
+            "fetchPriority" => {
+                let prio = match value.map(str::to_ascii_lowercase).as_deref() {
+                    Some("high") => "high",
+                    Some("low") => "low",
+                    _ => "auto",
+                };
+                Text(prio.into())
+            }
             "href" if value.is_none() && self[id].name == "base" => {
                 Text(self.documents[&self.document(id)].url.clone())
             }
@@ -179,10 +234,13 @@ impl Tree {
         }
         let node = &self[id];
         let change = match (node.name.as_str(), name) {
-            ("script", "async") => return,
-            ("script", "src")
-                if !node.started && node.attr("src").is_some_and(|s| !s.is_empty()) =>
-            {
+            ("script", "async") => {
+                if self[id].attr("async").is_some() {
+                    self[id].force_async = false;
+                }
+                return;
+            }
+            ("script", "src") if !node.started && node.attr("src").is_some() => {
                 ResourceChange::Script(id)
             }
             ("iframe", "srcdoc") => ResourceChange::Frame(id),
@@ -271,5 +329,100 @@ mod tests {
         tree[base].parent = None;
         tree.changed(root, &[base], &[], None, None);
         assert_eq!(tree.base_uri(root), "https://example.test/dir/page");
+    }
+
+    #[test]
+    fn script_attributes_and_async_flag() {
+        let mut tree = Tree::default();
+        let document = tree.new_document(Document {
+            url: "https://example.test/".into(),
+            ..Default::default()
+        });
+        let script = tree.allocate(LiveNode::new(document, 1, "script", ""));
+        assert!(tree.script_async(script));
+        tree.set_attr(script, "async", Some(""));
+        assert!(tree.script_async(script));
+        tree.set_attr(script, "async", None);
+        assert!(!tree.script_async(script));
+
+        assert!(matches!(
+            tree.resource_property(script, "crossOrigin", false, &[]),
+            Some(ResultValue::Null)
+        ));
+        tree.resource_property(script, "crossOrigin", true, &[Argument::Text("".into())]);
+        assert!(matches!(
+            tree.resource_property(script, "crossOrigin", false, &[]),
+            Some(ResultValue::Text(ref s)) if s == "anonymous"
+        ));
+        tree.resource_property(
+            script,
+            "crossOrigin",
+            true,
+            &[Argument::Text("use-credentials".into())],
+        );
+        assert!(matches!(
+            tree.resource_property(script, "crossOrigin", false, &[]),
+            Some(ResultValue::Text(ref s)) if s == "use-credentials"
+        ));
+        tree.resource_property(script, "crossOrigin", true, &[Argument::Null]);
+        assert!(matches!(
+            tree.resource_property(script, "crossOrigin", false, &[]),
+            Some(ResultValue::Null)
+        ));
+
+        tree.resource_property(
+            script,
+            "referrerPolicy",
+            true,
+            &[Argument::Text("INVALID".into())],
+        );
+        assert!(matches!(
+            tree.resource_property(script, "referrerPolicy", false, &[]),
+            Some(ResultValue::Text(ref s)) if s.is_empty()
+        ));
+        tree.resource_property(
+            script,
+            "referrerPolicy",
+            true,
+            &[Argument::Text("NO-REFERRER".into())],
+        );
+        assert!(matches!(
+            tree.resource_property(script, "referrerPolicy", false, &[]),
+            Some(ResultValue::Text(ref s)) if s == "no-referrer"
+        ));
+        tree.resource_property(
+            script,
+            "fetchPriority",
+            true,
+            &[Argument::Text("HIGH".into())],
+        );
+        assert!(matches!(
+            tree.resource_property(script, "fetchPriority", false, &[]),
+            Some(ResultValue::Text(ref s)) if s == "high"
+        ));
+        tree.resource_property(
+            script,
+            "fetchPriority",
+            true,
+            &[Argument::Text("bogus".into())],
+        );
+        assert!(matches!(
+            tree.resource_property(script, "fetchPriority", false, &[]),
+            Some(ResultValue::Text(ref s)) if s == "auto"
+        ));
+        tree.resource_property(
+            script,
+            "textContent",
+            true,
+            &[Argument::Text("window.x=1".into())],
+        );
+        assert_eq!(tree.script_text(script), "window.x=1");
+        tree.resource_property(
+            script,
+            "innerText",
+            true,
+            &[Argument::Text("window.y=2".into())],
+        );
+        assert_eq!(tree.script_text(script), "window.y=2");
     }
 }

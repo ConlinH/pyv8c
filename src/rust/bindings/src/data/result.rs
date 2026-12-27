@@ -17,6 +17,7 @@ pub(crate) enum Return {
     TypeError(&'static str),
     RangeError(&'static str),
     Exception(&'static str, &'static str),
+    DomException(DomException),
     Iterator(Object),
     ForEach(Object),
     Bytes(Vec<u8>),
@@ -29,12 +30,58 @@ pub(crate) enum Return {
     Json(Vec<u16>),
     Actions(u32, u64),
     ExternalBytes(usize),
+    Objects(Vec<super::DataObject>),
+    Items(Vec<ItemValue>),
+    Serialized(Vec<u8>, u64),
+    WriteView(Vec<u8>),
+    RunScripts(u64),
+    TypedBytes(u32, Vec<u8>),
+    Retained,
+    BindView(Object, Option<Vec<u8>>),
+    ObjectView(u64, Option<Vec<u8>>),
+    Record(Vec<RecordField>),
+    ExternalBytesAndRetain(usize, u64),
+    UndefinedAndRetain(u64),
+    Observable(Vec<super::DataObject>),
 }
+
+pub(crate) enum RecordField {
+    Number(&'static str, f64),
+    Boolean(&'static str, bool),
+    Object(&'static str, u64),
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct DataField {
+    name: *const u8,
+    size: usize,
+    kind: u32,
+    brand: u32,
+    handle: u64,
+    number: f64,
+}
+const _: () = assert!(size_of::<DataField>() == 40);
+
+pub(crate) enum ItemValue {
+    Text(String),
+    Object(super::DataObject),
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct DataItem {
+    pub(crate) object: super::DataObject,
+    pub(crate) text: Slice,
+}
+const _: () = assert!(size_of::<DataItem>() == 32);
 
 pub(crate) enum Read {
     Text(Blob),
     Buffer(Blob),
     Bytes(Blob),
+    Json(String),
+    Boolean(bool),
 }
 
 #[repr(u32)]
@@ -65,6 +112,16 @@ enum Kind {
     Actions,
     Deadline,
     ExternalBytes,
+    Objects,
+    Serialized,
+    WriteView,
+    Items,
+    RunScripts,
+    Record,
+    Retained,
+    BindView,
+    ObjectView,
+    Observable,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -90,6 +147,12 @@ enum Storage {
         _strings: Vec<String>,
         views: Vec<Slice>,
     },
+    Objects(Vec<super::DataObject>),
+    Items {
+        _strings: Vec<String>,
+        views: Vec<DataItem>,
+    },
+    Fields(Vec<DataField>),
 }
 impl DataReply {
     pub(crate) fn deadline(handle: u64) -> Self {
@@ -114,6 +177,9 @@ impl DataReply {
             Storage::Bytes(b) => (b.as_ptr().cast(), b.len()),
             Storage::Blob(b) => (b.bytes().as_ptr().cast(), b.bytes().len()),
             Storage::Strings { views, .. } => (views.as_ptr().cast(), views.len()),
+            Storage::Objects(items) => (items.as_ptr().cast(), items.len()),
+            Storage::Items { views, .. } => (views.as_ptr().cast(), views.len()),
+            Storage::Fields(fields) => (fields.as_ptr().cast(), fields.len()),
         };
         Self {
             kind,
@@ -130,18 +196,104 @@ impl Read {
             Self::Text(b) => DataReply::payload(Kind::Text, Storage::Text(b.text())),
             Self::Buffer(b) => DataReply::payload(Kind::Buffer, Storage::Blob(b)),
             Self::Bytes(b) => DataReply::payload(Kind::Bytes, Storage::Blob(b)),
+            Self::Json(text) => {
+                DataReply::payload(Kind::Json, Storage::Text(text.encode_utf16().collect()))
+            }
+            Self::Boolean(value) => DataReply {
+                kind: Kind::Boolean,
+                handle: value.into(),
+                ..Default::default()
+            },
         }
     }
 }
 
 impl Return {
-    pub(super) fn lower(self, session: &mut Session, realm: u32) -> Option<DataReply> {
+    pub(crate) fn lower(self, session: &mut Session, realm: u32) -> Option<DataReply> {
         let mut out = DataReply::default();
         out.kind = match self {
             Self::Undefined => Kind::Undefined,
+            Self::UndefinedAndRetain(owner) => {
+                out.related = owner;
+                Kind::Undefined
+            }
             Self::ExternalBytes(bytes) => {
                 out.size = bytes;
                 Kind::ExternalBytes
+            }
+            Self::ExternalBytesAndRetain(bytes, owner) => {
+                out.size = bytes;
+                out.related = owner;
+                Kind::ExternalBytes
+            }
+            Self::Retained => Kind::Retained,
+            Self::TypedBytes(kind, bytes) => {
+                let mut reply = DataReply::payload(Kind::Bytes, Storage::Bytes(bytes));
+                reply.brand = kind;
+                return Some(reply);
+            }
+            Self::BindView(value, bytes) => {
+                let handle = session.insert(value);
+                if let Some(bytes) = bytes {
+                    let mut reply = DataReply::payload(Kind::BindView, Storage::Bytes(bytes));
+                    reply.handle = handle;
+                    reply.related = 1;
+                    return Some(reply);
+                }
+                out.handle = handle;
+                Kind::BindView
+            }
+            Self::ObjectView(handle, bytes) => {
+                let brand = *session
+                    .plan
+                    .classes
+                    .get(session.objects.get(&handle)?.interface())?;
+                if let Some(bytes) = bytes {
+                    let mut reply = DataReply::payload(Kind::ObjectView, Storage::Bytes(bytes));
+                    reply.handle = handle;
+                    reply.brand = brand;
+                    reply.related = 1;
+                    return Some(reply);
+                }
+                out.handle = handle;
+                out.brand = brand;
+                Kind::ObjectView
+            }
+            Self::Record(fields) => {
+                let mut lowered = Vec::with_capacity(fields.len());
+                for field in fields {
+                    lowered.push(match field {
+                        RecordField::Number(name, number) => DataField {
+                            name: name.as_ptr(),
+                            size: name.len(),
+                            kind: 0,
+                            number,
+                            ..Default::default()
+                        },
+                        RecordField::Boolean(name, flag) => DataField {
+                            name: name.as_ptr(),
+                            size: name.len(),
+                            kind: 1,
+                            handle: u64::from(flag),
+                            ..Default::default()
+                        },
+                        RecordField::Object(name, handle) => {
+                            let brand = *session
+                                .plan
+                                .classes
+                                .get(session.objects.get(&handle)?.interface())?;
+                            DataField {
+                                name: name.as_ptr(),
+                                size: name.len(),
+                                kind: 2,
+                                brand,
+                                handle,
+                                ..Default::default()
+                            }
+                        }
+                    });
+                }
+                return Some(DataReply::payload(Kind::Record, Storage::Fields(lowered)));
             }
             Self::Null => Kind::Null,
             Self::Boolean(b) => {
@@ -190,6 +342,57 @@ impl Return {
             Self::Bytes(bytes) => {
                 return Some(DataReply::payload(Kind::Bytes, Storage::Bytes(bytes)));
             }
+            Self::WriteView(bytes) => {
+                return Some(DataReply::payload(Kind::WriteView, Storage::Bytes(bytes)));
+            }
+            Self::Serialized(bytes, token) => {
+                let mut reply = DataReply::payload(Kind::Serialized, Storage::Bytes(bytes));
+                reply.related = token;
+                return Some(reply);
+            }
+            Self::Objects(items) => {
+                return Some(DataReply::payload(Kind::Objects, Storage::Objects(items)));
+            }
+            Self::Observable(items) => {
+                return Some(DataReply::payload(
+                    Kind::Observable,
+                    Storage::Objects(items),
+                ));
+            }
+            Self::Items(items) => {
+                let mut strings = Vec::with_capacity(items.len());
+                let mut slots = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        ItemValue::Text(s) => {
+                            let idx = strings.len();
+                            strings.push(s);
+                            slots.push(Err(idx));
+                        }
+                        ItemValue::Object(obj) => slots.push(Ok(obj)),
+                    }
+                }
+                let views = slots
+                    .into_iter()
+                    .map(|slot| match slot {
+                        Ok(object) => DataItem {
+                            object,
+                            text: Slice::default(),
+                        },
+                        Err(idx) => DataItem {
+                            object: super::DataObject::default(),
+                            text: Slice::from(strings[idx].as_str()),
+                        },
+                    })
+                    .collect();
+                return Some(DataReply::payload(
+                    Kind::Items,
+                    Storage::Items {
+                        _strings: strings,
+                        views,
+                    },
+                ));
+            }
             Self::Encoded { read, bytes } => {
                 out = DataReply::payload(Kind::Encoded, Storage::Bytes(bytes));
                 out.number = read as f64;
@@ -197,7 +400,9 @@ impl Return {
             }
             Self::Bound(id) => {
                 out.handle = id;
-                out.related = u64::from(crate::events::attach(session, id));
+                let has_signal = crate::events::attach(session, id);
+                let has_pending = session.effects.has_pending_commands(id);
+                out.related = u64::from(has_signal || has_pending);
                 Kind::Bind
             }
             Self::Bind(value) => {
@@ -225,6 +430,10 @@ impl Return {
                 )?;
                 return Some(DataReply::exception(err));
             }
+            Self::DomException(error) => {
+                let err = publish(session, error.into_object())?;
+                return Some(DataReply::exception(err));
+            }
             Self::TypeError(reason) | Self::RangeError(reason) => {
                 out.data = reason.as_ptr().cast();
                 out.size = reason.len();
@@ -245,6 +454,10 @@ impl Return {
             Self::ForEach(cursor) => {
                 out.handle = session.insert(cursor);
                 Kind::ForEach
+            }
+            Self::RunScripts(cursor) => {
+                out.handle = cursor;
+                Kind::RunScripts
             }
             Self::Deferred(read) => {
                 // A retained method of a retired Realm has no task destination.

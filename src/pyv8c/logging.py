@@ -327,7 +327,8 @@ class Logs(_Logger[LogReceipt]):
 
     @staticmethod
     def _open(config: LogConfig) -> _pyv8c.NativeLogs:
-        writer = Path(__file__).with_name("pyv8c-log-writer.exe")
+        writer_name = "pyv8c-log-writer.exe" if sys.platform == "win32" else "pyv8c-log-writer"
+        writer = Path(__file__).with_name(writer_name)
         try:
             output = None if config.output is None else str(config.output)
             return _pyv8c.NativeLogs(

@@ -51,12 +51,15 @@ struct Document {
     token: Realm,
     origin: String,
     referrer: String,
+    window_name: String,
+    scroll_restoration: &'static str,
     allow_scripts: bool,
     phase: Phase,
     scripts: Scripts,
     stylesheets: Stylesheets,
     current: Vec<NodeId>,
     commits: VecDeque<(NodeId, Ticket, Option<Snapshot>)>,
+    notify_dom_content_loaded: bool,
     notify: bool,
 }
 impl Document {
@@ -67,6 +70,13 @@ impl Document {
     fn deferred(&mut self) {
         debug_assert!(matches!(self.phase, Phase::Deferred));
         self.phase = Phase::Children;
+    }
+    fn dom_content_loaded(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Children) {
+            return false;
+        }
+        self.notify_dom_content_loaded = self.parent.is_none();
+        true
     }
     fn completing(&mut self) {
         debug_assert!(matches!(self.phase, Phase::Children));
@@ -82,6 +92,7 @@ impl Document {
     }
     fn cancel(&mut self) {
         self.phase = Phase::Idle;
+        self.notify_dom_content_loaded = false;
         self.notify = false;
         self.scripts = Scripts::default();
         self.stylesheets = Stylesheets::default();
@@ -182,21 +193,43 @@ impl Services {
                 token,
                 origin,
                 referrer,
+                window_name: String::new(),
+                scroll_restoration: "auto",
                 allow_scripts,
                 phase,
                 scripts: Default::default(),
                 stylesheets: Default::default(),
                 current: vec![],
                 commits: VecDeque::new(),
+                notify_dom_content_loaded: false,
                 notify: false,
             },
         );
         Some(node)
     }
+    pub(crate) fn document_meta(&self, realm: Realm) -> Option<(&str, &str)> {
+        let doc = self.loading.documents.get(&realm)?;
+        let url = self.tree.document_url(doc.node)?;
+        Some((url, doc.origin.as_str()))
+    }
+    pub(crate) fn selector_matches(&self, realm: Realm, selector: &str) -> Result<bool, String> {
+        let Some(doc) = self.loading.documents.get(&realm) else {
+            return Err("No mounted document".into());
+        };
+        self.tree
+            .selector_matches(doc.node, selector)
+            .map_err(|error| format!("{}: {}", error.name(), error.message()))
+    }
 }
 impl Loading {
     pub(crate) fn root(&self, realm: Realm) -> Realm {
         self.documents.get(&realm).map_or(realm, |d| d.root)
+    }
+    pub(crate) fn document_node(&self, realm: Realm) -> Option<NodeId> {
+        self.documents.get(&realm).map(|d| d.node)
+    }
+    pub(crate) fn token(&self, realm: Realm) -> Option<u32> {
+        self.documents.get(&realm).map(|d| d.token)
     }
     pub(crate) fn serialized_origin(&self, realm: Realm) -> Option<&str> {
         self.documents.get(&realm).map(|doc| doc.origin.as_str())
@@ -212,6 +245,94 @@ impl Loading {
             &doc.referrer
         })
     }
+    pub(crate) fn is_secure_context(&self, mut realm: Realm) -> bool {
+        while let Some(doc) = self.documents.get(&realm) {
+            if doc.origin == "null" {
+                return false;
+            }
+            let Ok(url) = resolve(&doc.origin, None) else {
+                return false;
+            };
+            let secure = url.scheme() == "https"
+                || url.host_str().is_some_and(|host| {
+                    host.eq_ignore_ascii_case("localhost")
+                        || host.to_ascii_lowercase().ends_with(".localhost")
+                        || host
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                        || host == "[::1]"
+                });
+            if !secure {
+                return false;
+            }
+            if let Some((parent, _)) = doc.parent {
+                realm = parent;
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+    pub(crate) fn window_name(&self, realm: Realm) -> &str {
+        self.documents
+            .get(&realm)
+            .map_or("", |d| d.window_name.as_str())
+    }
+    pub(crate) fn set_window_name(&mut self, realm: Realm, name: String) {
+        if let Some(doc) = self.documents.get_mut(&realm) {
+            doc.window_name = name;
+        }
+    }
+    pub(crate) fn scroll_restoration(&self, doc: NodeId) -> &'static str {
+        self.owner(doc)
+            .and_then(|realm| self.documents.get(&realm))
+            .map_or("auto", |d| d.scroll_restoration)
+    }
+    pub(crate) fn set_scroll_restoration(&mut self, doc: NodeId, mode: &'static str) {
+        if let Some(realm) = self.owner(doc)
+            && let Some(entry) = self.documents.get_mut(&realm)
+        {
+            entry.scroll_restoration = mode;
+        }
+    }
+    pub(crate) fn document_domain(&self, tree: &pyv8c_web::tree::Tree, doc: NodeId) -> String {
+        let Some(realm) = self.owner(doc) else {
+            return tree.document_inherited_domain(doc).to_owned();
+        };
+        let Some(entry) = self.documents.get(&realm) else {
+            return String::new();
+        };
+        if entry.origin == "null" {
+            return String::new();
+        }
+        resolve(&entry.origin, None)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+    pub(crate) fn document_referrer(&self, doc: NodeId) -> String {
+        let Some(realm) = self.owner(doc) else {
+            return String::new();
+        };
+        let Some((parent, _)) = self.documents.get(&realm).and_then(|d| d.parent) else {
+            return String::new();
+        };
+        let Some(pdoc) = self.documents.get(&parent) else {
+            return String::new();
+        };
+        if pdoc.origin == "null" {
+            return String::new();
+        }
+        resolve(&pdoc.referrer, None)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|mut u| {
+                u.set_fragment(None);
+                u.into()
+            })
+            .unwrap_or_default()
+    }
     pub(super) fn frame_path(&self, doc: NodeId) -> Option<Vec<NodeId>> {
         let mut current = self.owner(doc)?;
         let mut path = vec![];
@@ -224,7 +345,7 @@ impl Loading {
         }
         Some(path)
     }
-    pub(super) fn owner(&self, node: NodeId) -> Option<Realm> {
+    pub(crate) fn owner(&self, node: NodeId) -> Option<Realm> {
         self.documents
             .iter()
             .find_map(|(&realm, d)| (d.node == node).then_some(realm))
@@ -242,6 +363,11 @@ impl Loading {
             || doc.scripts.available()
             || doc.stylesheets.available()
             || doc.advanceable(matches!(doc.phase, Phase::Children) && self.waiting(realm))
+    }
+    pub(crate) fn take_dom_content_loaded(&mut self, root: Realm) -> bool {
+        self.documents
+            .get_mut(&root)
+            .is_some_and(|doc| std::mem::take(&mut doc.notify_dom_content_loaded))
     }
     pub(crate) fn take_success(&mut self, root: Realm) -> bool {
         self.documents

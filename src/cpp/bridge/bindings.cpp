@@ -21,6 +21,38 @@ std::string_view Bindings::Diagnostics(bool reset) {
 }
 Bindings::~Bindings() = default;
 bridge::Session* Bindings::session() const noexcept { return state_->session; }
+void Bindings::ReportError(v8::Local<v8::Context> ctx, v8::TryCatch& caught,
+                           std::string_view fallback_url) {
+  bridge::ReportUncaughtError(*state_, ctx, caught, fallback_url, true);
+}
+Result Bindings::Input(Realm& realm, std::string_view command, TraceSink sink, void* data) noexcept {
+  auto* vm = state_->vm;
+  v8::Isolate::Scope entered(vm);
+  v8::HandleScope handles(vm);
+  auto ctx = realm.context();
+  v8::Context::Scope scope(ctx);
+  v8::TryCatch caught(vm);
+  bridge::Effect effect{};
+  const auto status = bridge::bindings_input(state_->session, realm.id(), command.data(),
+                                             command.size(), &effect, sink, data);
+  if (status != 0) return {Result::Exception, {}};
+  if (effect.kind == bridge::Effect::Commands) {
+    if (!bridge::RunCommands(*state_, effect, true)) {
+      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+      const std::string_view msg("Input dispatch failed");
+      if (sink) sink(data, msg.data(), msg.size());
+      return {Result::Exception, {}};
+    }
+    if (auto* queue = ctx->GetMicrotaskQueue(); queue && !vm->IsExecutionTerminating())
+      queue->PerformCheckpoint(vm);
+  }
+  if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  if (caught.HasCaught()) {
+    bridge::ReportUncaughtError(*state_, ctx, caught, {}, true);
+    if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  }
+  return {Result::Ok, {}};
+}
 Realm::Installer Bindings::installer(std::uint64_t elapsed_ns) {
   return [this, elapsed_ns](v8::Isolate* vm, v8::MicrotaskQueue* queue) {
     if (vm != state_->vm) throw std::logic_error("binding plan belongs to another isolate");

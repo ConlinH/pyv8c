@@ -76,13 +76,13 @@ Realm::~Realm() {
 
 v8::Local<v8::Context> Realm::context() const { return context_.Get(agent_.isolate()); }
 
-Result Realm::Evaluate(std::string_view source, std::string_view filename) {
-  return Run(source, filename, true);
+Result Realm::Evaluate(std::string_view source, std::string_view filename, EvalMode mode) {
+  return Run(source, filename, mode);
 }
 Result Realm::Execute(std::string_view source, std::string_view filename) {
-  return Run(source, filename, false);
+  return Run(source, filename, EvalMode::Discard);
 }
-Result Realm::Run(std::string_view source, std::string_view filename, bool stringify) {
+Result Realm::Run(std::string_view source, std::string_view filename, EvalMode mode) {
   auto* vm = agent_.isolate();
   v8::Isolate::Scope entered(vm);
   v8::HandleScope handles(vm);
@@ -90,7 +90,7 @@ Result Realm::Run(std::string_view source, std::string_view filename, bool strin
   const bool top_level = !vm->InContext();
   v8::Context::Scope scope(ctx);
   v8::TryCatch catcher(vm);
-  auto result = RunScript(ctx, source, filename, stringify, stringify ? scripts_.get() : nullptr);
+  auto result = RunScript(ctx, source, filename, mode, mode != EvalMode::Discard ? scripts_.get() : nullptr);
   if (result.status == Result::Terminated) return result;
   if (top_level) agent_.queue()->PerformCheckpoint(vm);
   if (catcher.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};

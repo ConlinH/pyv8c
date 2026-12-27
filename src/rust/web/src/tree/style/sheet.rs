@@ -14,6 +14,9 @@ struct Contents {
     disabled: Cell<bool>,
     href: Option<String>,
     origin_clean: bool,
+    constructed: bool,
+    owner_doc: Option<NodeId>,
+    media_text: RefCell<String>,
 }
 #[derive(Clone)]
 pub struct Rule(Rc<RefCell<cssom::Rule>>);
@@ -54,7 +57,44 @@ impl Sheet {
             disabled: Cell::new(false),
             href,
             origin_clean,
+            constructed: false,
+            owner_doc: None,
+            media_text: RefCell::new(String::new()),
         }))
+    }
+    pub fn constructed(owner_doc: NodeId, disabled: bool, media: String) -> Self {
+        Self(Rc::new(Contents {
+            rules: RefCell::new(Vec::new()),
+            disabled: Cell::new(disabled),
+            href: None,
+            origin_clean: true,
+            constructed: true,
+            owner_doc: Some(owner_doc),
+            media_text: RefCell::new(media),
+        }))
+    }
+    pub fn is_constructed(&self) -> bool {
+        self.0.constructed
+    }
+    pub fn owner_doc(&self) -> Option<NodeId> {
+        self.0.owner_doc
+    }
+    pub fn media_text(&self) -> String {
+        self.0.media_text.borrow().clone()
+    }
+    pub fn replace_rules(&self, source: &str) {
+        let rules = cssom::sheet(source)
+            .into_iter()
+            .map(|text| Rule(Rc::new(RefCell::new(text))))
+            .collect();
+        *self.0.rules.borrow_mut() = rules;
+    }
+    pub(super) fn rules_snapshot(&self) -> Vec<Rule> {
+        if self.disabled() {
+            vec![]
+        } else {
+            self.0.rules.borrow().clone()
+        }
     }
     pub fn id(&self) -> usize {
         Rc::as_ptr(&self.0) as usize
@@ -70,6 +110,9 @@ impl Sheet {
     }
     pub fn len(&self) -> usize {
         self.0.rules.borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.rules.borrow().is_empty()
     }
     pub fn item(&self, i: usize) -> Option<Rule> {
         self.0.rules.borrow().get(i).cloned()
@@ -153,12 +196,53 @@ impl Tree {
             sheets.remove(&node);
         }
     }
+    pub fn adopted_sheets(&self, scope: NodeId) -> &[Sheet] {
+        if !self.contains_id(scope) {
+            return &[];
+        }
+        if self[scope].kind == 9 {
+            return self
+                .documents
+                .get(&scope)
+                .map_or(&[], |d| d.adopted_sheets.as_slice());
+        }
+        if self.is_shadow_root(scope) {
+            return self[scope]
+                .shadow
+                .as_deref()
+                .map_or(&[], |m| m.adopted_sheets.as_slice());
+        }
+        &[]
+    }
+    pub fn set_adopted_sheets(&mut self, scope: NodeId, sheets: Vec<Sheet>) -> bool {
+        if !self.contains_id(scope) {
+            return false;
+        }
+        let doc = self.document(scope);
+        if self[scope].kind == 9 {
+            if let Some(d) = self.documents.get_mut(&scope) {
+                d.adopted_sheets = sheets;
+                self.clear_layout(doc);
+                return true;
+            }
+            return false;
+        }
+        if self.is_shadow_root(scope)
+            && let Some(meta) = self[scope].shadow.as_deref_mut()
+        {
+            meta.adopted_sheets = sheets;
+            self.clear_layout(doc);
+            return true;
+        }
+        false
+    }
     pub(super) fn owns_sheet(&self, id: NodeId, sheet: &Sheet) -> bool {
-        self.documents[&self[id].document]
-            .style
-            .sheets
-            .get(&id)
-            .is_some_and(|s| s.id() == sheet.id())
+        !sheet.is_constructed()
+            && self.documents[&self[id].document]
+                .style
+                .sheets
+                .get(&id)
+                .is_some_and(|s| s.id() == sheet.id())
     }
     pub(super) fn style_nodes(&self, doc: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.subtree(doc).filter(|&node| self.is_style_node(node))

@@ -11,6 +11,7 @@ use std::{
 pub(super) struct Signals {
     records: HashMap<u64, Signal>,
     associated: HashMap<u64, u64>,
+    pending_commands: HashMap<u64, Vec<Command>>,
     watched: HashMap<u64, BTreeSet<u64>>,
     deadlines: HashMap<u32, BTreeSet<(Instant, u64)>>,
     // Borrowed only until the adapter copies the commands (before reentry).
@@ -41,9 +42,11 @@ enum Op {
     Hold,
     Subscribe,
     Unsubscribe,
+    DispatchEvent,
+    Continue,
 }
 #[repr(C)]
-struct Command {
+pub(crate) struct Command {
     op: Op,
     destination: u32,
     object: u64,
@@ -51,6 +54,51 @@ struct Command {
     name: *const std::ffi::c_char,
 }
 const _: () = assert!(size_of::<Command>() == 32);
+pub(crate) fn create_cmd(brand: u32, object: u64) -> Command {
+    Command {
+        op: Op::Create,
+        destination: brand,
+        object,
+        value: 0,
+        name: std::ptr::null(),
+    }
+}
+pub(super) fn store_object_cmd(brand: u32, object: u64, value: u64) -> Command {
+    Command {
+        op: Op::StoreObject,
+        destination: brand,
+        object,
+        value,
+        name: std::ptr::null(),
+    }
+}
+pub(crate) fn dispatch_event_cmd(target: u64, event: u64) -> Command {
+    Command {
+        op: Op::DispatchEvent,
+        destination: 0,
+        object: target,
+        value: event,
+        name: std::ptr::null(),
+    }
+}
+pub(super) fn dispatch_name_cmd(target: u64, name: *const std::ffi::c_char) -> Command {
+    Command {
+        op: Op::Dispatch,
+        destination: 0,
+        object: target,
+        value: 0,
+        name,
+    }
+}
+pub(crate) fn continue_cmd(token: u64) -> Command {
+    Command {
+        op: Op::Continue,
+        destination: 0,
+        object: 0,
+        value: token,
+        name: std::ptr::null(),
+    }
+}
 impl Command {
     fn new(op: Op, object: u64, value: u64) -> Self {
         Self {
@@ -63,6 +111,31 @@ impl Command {
     }
 }
 impl Signals {
+    pub(crate) fn store_commands(&mut self, cmds: Vec<Command>) -> Output {
+        self.commands = cmds;
+        Output::slice(Kind::Commands, &self.commands)
+    }
+    pub(super) fn queue_related_commands(&mut self, owner: u64, cmds: Vec<Command>) {
+        self.pending_commands.insert(owner, cmds);
+    }
+    pub(super) fn has_pending_commands(&self, owner: u64) -> bool {
+        self.pending_commands.contains_key(&owner)
+    }
+    pub(super) fn dispatch_command(
+        &mut self,
+        object: u64,
+        name: *const std::ffi::c_char,
+    ) -> Output {
+        self.commands.clear();
+        self.commands.push(Command {
+            op: Op::Dispatch,
+            destination: 0,
+            object,
+            value: 0,
+            name,
+        });
+        Output::slice(Kind::Commands, &self.commands)
+    }
     // A dependent with a live abort listener must survive collection while a
     // source can notify it. Unobserved dependents remain weak in that direction.
     pub(super) fn changed(&mut self, target: &pyv8c_web::Object, id: u64) -> bool {
@@ -225,7 +298,22 @@ fn init(s: &mut Session, id: u64, inputs: &[u64]) -> Option<()> {
 #[unsafe(no_mangle)]
 extern "C" fn bindings_related(s: &mut Session, owner: u64, out: *mut Output) -> bool {
     crate::reply(out, || {
+        if s.is_canvas_context(owner) {
+            let (removed, added) = s.canvas_gradient_diff(owner);
+            let signals = &mut s.effects.signals;
+            signals.commands.clear();
+            for id in removed {
+                signals.commands.push(Command::new(Op::Unlink, owner, id));
+            }
+            for id in added {
+                signals.commands.push(Command::new(Op::Link, owner, id));
+            }
+            return Some(signals.output(0));
+        }
         let signals = &mut s.effects.signals;
+        if let Some(cmds) = signals.pending_commands.remove(&owner) {
+            return Some(signals.store_commands(cmds));
+        }
         if signals.records.contains_key(&owner) {
             signals.commands.clear();
             signals.subscription(owner);

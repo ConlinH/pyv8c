@@ -56,6 +56,7 @@ class Arguments {
   Local<Context> ctx_;
   Local<Array> roots_;
   std::vector<std::vector<std::uint16_t>> strings_;
+  std::vector<std::vector<std::uint8_t>> blobs_;
 
   std::span<const P> Children(const P& p) const {
     return {state_.view.parameters + p.reserved_field, p.flags >> 16};
@@ -82,8 +83,20 @@ class Arguments {
   bool Record(const P&, Local<Object>);
   bool Choice(const P&, Local<Value>);
   bool Convert(const P&, Local<Value>);
+  bool ReadParams(std::span<const P>, const Info&);
   bool Buffer(Local<Value>, DataArg&);
 };
+
+bool MatchesTypedView(Local<Value> value, Id kind) {
+  switch (kind) {
+    case absent: return value->IsArrayBufferView();
+    case 1: return value->IsUint8Array();
+    case 2: return value->IsUint8ClampedArray();
+    case 3: return value->IsFloat32Array();
+    case 4: return value->IsFloat64Array();
+    default: return false;
+  }
+}
 
 bool Arguments::Sequence(const P& p, Local<Value> value, Local<Value> method) {
   auto index = args.size();
@@ -125,11 +138,21 @@ bool Arguments::Record(const P& p, Local<Object> object) {
 
 bool Arguments::Choice(const P& p, Local<Value> value) {
   const P* fallback = nullptr;
+  const P* dict_arm = nullptr;
   for (auto& arm : Children(p)) {
     if (arm.kind == P::Text || arm.kind == P::ByteString) fallback = &arm;
+    if (arm.kind == P::Dictionary && (arm.flags & P::Optional)) dict_arm = &arm;
+    if (arm.kind == P::Number && value->IsNumber()) return Convert(arm, value);
     if (!value->IsObject()) continue;
     auto object = value.As<Object>();
     switch (arm.kind) {
+      case P::Dictionary: {
+        auto start = args.size();
+        Push(DataArg::Group);
+        if (!Convert(arm, value)) return false;
+        args[start].payload = args.size() - start - 1;
+        return true;
+      }
       case P::Native: {
         auto id = state_.Unwrap(object);
         if (id && bindings_is_native(state_.session, id, arm.reserved_field)) {
@@ -149,6 +172,13 @@ bool Arguments::Choice(const P& p, Local<Value> value) {
       case P::View: if (value->IsArrayBufferView()) return Convert(arm, value); break;
       default: break;
     }
+  }
+  if (value->IsNullOrUndefined() && dict_arm) {
+    auto start = args.size();
+    Push(DataArg::Group);
+    if (!Convert(*dict_arm, value)) return false;
+    args[start].payload = args.size() - start - 1;
+    return true;
   }
   if (fallback) return Convert(*fallback, value);
   if (value->IsUndefined() && (p.flags & P::Optional)) {
@@ -225,20 +255,47 @@ bool Arguments::Convert(const P& p, Local<Value> value) {
       return true;
     case P::ArrayBuffer:
     case P::View: {
-      if (p.kind == P::View ? !value->IsArrayBufferView() : !value->IsArrayBuffer())
+      if (p.flags & P::MutableView) {
+        if (!value->IsArrayBufferView()) return Invalid(vm_, "Expected an ArrayBufferView");
+        auto view = value.As<ArrayBufferView>();
+        auto buffer = view->Buffer();
+        if (buffer->IsSharedArrayBuffer() || buffer->WasDetached())
+          return Invalid(vm_, "Unsupported buffer source");
+        const bool is_int = value->IsInt8Array() || value->IsUint8Array() || value->IsUint8ClampedArray() ||
+                            value->IsInt16Array() || value->IsUint16Array() || value->IsInt32Array() ||
+                            value->IsUint32Array() || value->IsBigInt64Array() || value->IsBigUint64Array();
+        out_.view = view;
+        Push(DataArg::Boolean, is_int ? 1 : 0);
+        Push(DataArg::Number, std::bit_cast<std::uint64_t>(static_cast<double>(view->ByteLength())));
+        return true;
+      }
+      if (p.kind == P::View ? !MatchesTypedView(value, p.reserved_field) : !value->IsArrayBuffer())
         return Invalid(vm_, "Expected a buffer source");
       auto buffer = p.kind == P::View ? value.As<ArrayBufferView>()->Buffer() : value.As<ArrayBuffer>();
       if (buffer->IsSharedArrayBuffer() || (!(p.flags & P::Resizable) && buffer->IsResizableByUserJavaScript()))
         return Invalid(vm_, "Unsupported buffer source");
+      if (p.kind == P::View && (p.flags & P::CaptureView)) out_.view = value.As<ArrayBufferView>();
       Push(DataArg::Bytes, roots_->Length());
       return Root(value);
     }
     case P::Native: {
-      auto id = value->IsObject() ? state_.Unwrap(value.As<Object>()) : 0;
+      auto obj = value->IsObject() ? value.As<Object>() : Local<Object>();
+      auto id = !obj.IsEmpty() ? state_.Unwrap(obj) : 0;
       if (!id || !bindings_is_native(state_.session, id, p.reserved_field))
         return Invalid(vm_, "Expected a native object");
       Push(DataArg::Handle, id);
-      return Root(value);
+      if (!Root(value)) return false;
+      if (p.flags & P::ReadInternalView) {
+        if (obj->InternalFieldCount() < 2) return Invalid(vm_, "Missing attached view");
+        Local<Value> iv = obj->GetInternalField(1).As<Value>();
+        if (!iv->IsArrayBufferView()) return Invalid(vm_, "Expected an attached view");
+        auto buffer = iv.As<ArrayBufferView>()->Buffer();
+        if (buffer->IsSharedArrayBuffer() || buffer->WasDetached())
+          return Invalid(vm_, "Unsupported buffer source");
+        Push(DataArg::Bytes, roots_->Length());
+        return Root(iv);
+      }
+      return true;
     }
     case P::WriteBack: {
       if (!value->IsUint8Array()) return Invalid(vm_, "Expected a Uint8Array");
@@ -248,6 +305,13 @@ bool Arguments::Convert(const P& p, Local<Value> value) {
       out_.destination = target;
       out_.fields = Children(p).data();
       Push(DataArg::Number, std::bit_cast<std::uint64_t>(static_cast<double>(target->Length())));
+      return true;
+    }
+    case P::AnyNull: {
+      auto encoded = CloneEncode(state_, ctx_, value);
+      if (!encoded) return false;
+      auto& slot = blobs_.emplace_back(std::move(*encoded));
+      args.push_back({DataArg::Serialized, static_cast<Id>(slot.size()), 0, slot.empty() ? nullptr : slot.data()});
       return true;
     }
     case P::Callable: return value->IsFunction() || Invalid(vm_, "Expected a function");
@@ -278,12 +342,12 @@ void Arguments::Graph(Id slot, Id realm, std::span<const P> params, const Info& 
     auto alt = Children(params.front());
     bool positional = false;
     Local<Value> sequence_method;
-    if (alt.front().kind == P::Text) {
+    if (!alt.empty() && alt.front().kind == P::Text) {
       // Web IDL dictionary overloads select dictionary for objects; strings
       // and primitives select the target-origin overload.
       positional = static_cast<Id>(info.Length()) > 1 &&
                    !info[1]->IsObject() && !info[1]->IsNull();
-    } else if (alt.front().kind == P::Sequence && info[1]->IsObject()) {
+    } else if (!alt.empty() && alt.front().kind == P::Sequence && info[1]->IsObject()) {
       // Read Symbol.iterator exactly once: overload selection and conversion
       // must observe one getter result.
       Local<Value> method;
@@ -305,7 +369,7 @@ void Arguments::Graph(Id slot, Id realm, std::span<const P> params, const Info& 
           } else if (!Convert(alt[i], info[i+1])) return;
         } else if (!Convert(alt[i], info[i+1])) return;
       }
-    } else if (!Convert(params[1], info[1])) return;
+    } else if (params.size() > 1 && !Convert(params[1], info[1])) return;
   }
   LocalVector<Value> transfer(vm_);
   transfer.reserve(roots_->Length());
@@ -317,15 +381,98 @@ void Arguments::Graph(Id slot, Id realm, std::span<const P> params, const Info& 
   Serialize(state_, slot, realm, info, args, transfer);
 }
 
-bool Arguments::Read(std::span<const P> params, const Info& info) {
+bool Arguments::ReadParams(std::span<const P> params, const Info& info) {
   for (Id i = 0; i < params.size(); ++i) {
     auto& p = params[i];
     // The root array must live outside the nested HandleScopes of JS iterators.
-    if (roots_.IsEmpty() && (p.flags >> 16 || p.kind == P::Native || p.kind == P::View || p.kind == P::ArrayBuffer))
+    if (roots_.IsEmpty() &&
+        (p.flags >> 16 || p.kind == P::Native || p.kind == P::View || p.kind == P::ArrayBuffer))
       roots_ = Array::New(vm_);
+    if (p.flags & P::Variadic) {
+      auto start = args.size();
+      Push(DataArg::Group);
+      auto item = Children(p).front();
+      for (Id j = i; j < static_cast<Id>(info.Length()); ++j) {
+        if (!Convert(item, info[j])) return false;
+      }
+      args[start].payload = args.size() - start - 1;
+      break;
+    }
     if (i >= static_cast<Id>(info.Length()) && (p.flags & P::ShortOverload)) {
       Push(DataArg::Missing);
+    } else if ((p.flags & P::ShortOverload) && (p.flags & P::Missing) && info[i]->IsUndefined()) {
+      // Distinguish explicit undefined from an omitted argument for overloaded trailing optionals.
+      Push(DataArg::Missing, 1);
     } else if (!Convert(p, info[i])) return false;
+  }
+  return true;
+}
+
+bool Arguments::Read(std::span<const P> params, const Info& info) {
+  if (params.size() == 1 && params[0].kind == P::Overloads) {
+    if (roots_.IsEmpty()) roots_ = Array::New(vm_);
+    const auto arms = Children(params[0]);
+    const auto argc = static_cast<Id>(info.Length());
+    Id max_len = 0;
+    for (const auto& arm : arms) {
+      const auto len = static_cast<Id>(Children(arm).size());
+      if (len > max_len) max_len = len;
+    }
+    std::vector<Id> candidates;
+    for (Id k = 0; k < arms.size(); ++k) {
+      const auto len = static_cast<Id>(Children(arms[k]).size());
+      const auto req = arms[k].flags & 0xffffu;
+      if (req <= argc && (argc <= len || (argc > max_len && len == max_len))) {
+        candidates.push_back(k);
+      }
+    }
+    if (candidates.empty() && argc > max_len) {
+      Id best = 0;
+      for (const auto& arm : arms) {
+        const auto len = static_cast<Id>(Children(arm).size());
+        const auto req = arm.flags & 0xffffu;
+        if (req <= argc && len > best) best = len;
+      }
+      for (Id k = 0; k < arms.size(); ++k) {
+        const auto len = static_cast<Id>(Children(arms[k]).size());
+        const auto req = arms[k].flags & 0xffffu;
+        if (req <= argc && len == best) candidates.push_back(k);
+      }
+    }
+    if (candidates.empty()) return Invalid(vm_, "No matching overload");
+    Id selected = candidates[0];
+    if (candidates.size() > 1) {
+      bool matched = false;
+      if (argc >= 1) {
+        for (const auto k : candidates) {
+          const auto arm_params = Children(arms[k]);
+          if (arm_params.empty()) continue;
+          const auto& first = arm_params[0];
+          if ((first.kind == P::View && MatchesTypedView(info[0], first.reserved_field)) ||
+              (first.kind == P::Native && info[0]->IsObject() &&
+               bindings_is_native(state_.session, state_.Unwrap(info[0].As<Object>()),
+                                  first.reserved_field))) {
+            selected = k;
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        for (const auto k : candidates) {
+          const auto arm_params = Children(arms[k]);
+          if (arm_params.empty() ||
+              (arm_params[0].kind != P::View && arm_params[0].kind != P::Native)) {
+            selected = k;
+            break;
+          }
+        }
+      }
+    }
+    Push(DataArg::Enum, selected);
+    if (!ReadParams(Children(arms[selected]), info)) return false;
+  } else if (!ReadParams(params, info)) {
+    return false;
   }
   for (auto& arg : args) {
     if (arg.tag != DataArg::Bytes) continue;

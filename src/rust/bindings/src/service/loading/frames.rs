@@ -63,7 +63,7 @@ impl Session {
             id
         } else {
             let anchor = *self.services.graph.pins.get(&doc.node)?;
-            let id = self.insert(pyv8c_web::Object::location(realm));
+            let id = self.insert(pyv8c_web::Object::location(realm, doc.node));
             self.services.loading.documents.get_mut(&realm)?.location = Some(id);
             self.services
                 .graph

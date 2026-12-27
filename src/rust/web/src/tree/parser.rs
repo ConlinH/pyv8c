@@ -45,19 +45,37 @@ impl Tree {
                 parser.mounted.push(None);
                 continue;
             };
+            let namespace = if n.kind == 1 && n.namespace.is_empty() {
+                HTML.into()
+            } else {
+                n.namespace
+            };
+            let ce_state = if n.kind == 1
+                && namespace == HTML
+                && super::create::is_valid_custom_element_name(&n.name)
+            {
+                super::arena::CustomElementState::Undefined
+            } else {
+                super::arena::CustomElementState::Uncustomized
+            };
             let id = self.arena.allocate(LiveNode {
                 document,
                 kind: n.kind,
                 name: n.name,
                 text: n.text,
                 attrs: n.attrs,
-                namespace: if n.kind == 1 && n.namespace.is_empty() {
-                    HTML.into()
-                } else {
-                    n.namespace
-                },
+                ns_attrs: Vec::new(),
+                namespace,
                 prefix: None,
                 parent: Some(parent),
+                owner_element: None,
+                shadow_root: None,
+                shadow_host: None,
+                shadow: None,
+                manual_slot_nodes: Vec::new(),
+                ce_state,
+                ce_def: None,
+                failed_unknown: false,
                 position: self[parent].children.len(),
                 children: Vec::with_capacity(n.children.len()),
                 form: None,
@@ -67,6 +85,9 @@ impl Tree {
             });
             parser.mounted.push(Some(id));
             self[parent].children.push(id);
+            if self.ce_collecting && ce_state == super::arena::CustomElementState::Undefined {
+                self.ce_events.push(super::CeReaction::Upgrade(id));
+            }
             self.structure = self.structure.wrapping_add(1);
             if self.collecting {
                 let previous = self[id]

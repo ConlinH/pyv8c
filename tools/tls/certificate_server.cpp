@@ -1,7 +1,19 @@
 // One loopback connection per process. Link only the test executable to BoringSSL.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
+using SocketFd = SOCKET;
+static inline void CloseSocket(SocketFd fd) { closesocket(fd); }
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SocketFd = int;
+static constexpr SocketFd INVALID_SOCKET = -1;
+static inline void CloseSocket(SocketFd fd) { close(fd); }
+#endif
 #include <openssl/bytestring.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -43,8 +55,10 @@ void Observe(int writing, int, int type, const void* data, size_t size, SSL*, vo
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 1;
+#endif
     bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));
     if (!ctx || !SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION) ||
         !SSL_CTX_set_max_proto_version(ctx.get(), TLS1_3_VERSION) ||
@@ -60,17 +74,21 @@ int main(int argc, char** argv) {
             !SSL_CTX_add_cert_compression_alg(ctx.get(), kBrotli, Compress, nullptr)) return 3;
     }
     SSL_CTX_set_msg_callback(ctx.get(), Observe);
-    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    SocketFd listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in local{};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
     int len = sizeof(local);
+#else
+    socklen_t len = sizeof(local);
+#endif
     auto* addr = reinterpret_cast<sockaddr*>(&local);
     if (bind(listener, addr, len) || listen(listener, 1) || getsockname(listener, addr, &len)) return 4;
     std::printf("%u\n", static_cast<unsigned>(ntohs(local.sin_port)));
     std::fflush(stdout);
-    SOCKET peer = accept(listener, nullptr, nullptr);
-    closesocket(listener);
+    SocketFd peer = accept(listener, nullptr, nullptr);
+    CloseSocket(listener);
     bssl::UniquePtr<SSL> ssl(SSL_new(ctx.get()));
     if (peer == INVALID_SOCKET || !ssl || !SSL_set_fd(ssl.get(), static_cast<int>(peer))) return 5;
     bool accepted = SSL_accept(ssl.get()) == 1;
@@ -81,7 +99,7 @@ int main(int argc, char** argv) {
             SSL_write(ssl.get(), reply, sizeof(reply) - 1) != sizeof(reply) - 1) return 6;
         SSL_shutdown(ssl.get());
     }
-    closesocket(peer);
+    CloseSocket(peer);
     if (!message) {
         ERR_print_errors_fp(stderr);
         return 7;

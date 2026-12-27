@@ -45,7 +45,8 @@ struct Member {
 };
 enum class ShapeIn : std::uint16_t {
   Empty, TextOptions, CallbackOptions, Wrapped, Function, Timer, TimerId, RealmFunction,
-  NodeOptions, Flag, Handler, Value, NativeSequence, Scalar
+  NodeOptions, Flag, Handler, Value, NativeSequence, Scalar, Positional,
+  RegisterClass, SuperConstruct, RegistryText, RegistryLookup, RegistryNode
 };
 struct Slot {
   Id owner, member;
@@ -63,10 +64,11 @@ struct Parameter {
   enum Kind : Id {
     Text, Boolean, Node, NodeOrText, Index, NullToEmpty,
     Number, Sequence, Record, Dictionary, Union, Enumeration, ArrayBuffer, View, Native,
-    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString, ArrayIndexOrText
+    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString, ArrayIndexOrText, Overloads, Overload
   } kind;
   enum Flag : Id { Optional = 1, Nullable = 2, Variadic = 4, SkipNull = 8, Resizable = 16, Missing = 32, ShortOverload = 64, External = 128,
-                   FiniteFloat = 256, FiniteDouble = 512, Permissive = 1024 };
+                   FiniteFloat = 256, FiniteDouble = 512, Permissive = 1024, MutableView = 2048,
+                   CaptureView = 4096, ReadInternalView = 8192 };
   Id flags;
   Id name, reserved_field;
 };
@@ -115,7 +117,7 @@ struct ObjectLink {
   enum : Id { Member, Retain, Release, SameObject, Create, Notify, Enqueue } kind;
 };
 struct ServiceReply {
-  enum : Id { Undefined, Null, Boolean, Number, String, Object, Singleton, Strings, Throw, Bind, Window, Document } kind;
+  enum : Id { Undefined, Null, Boolean, Number, String, Object, Singleton, Strings, Throw, Bind, Window, Document, Construct } kind;
   Id brand;
   std::uint64_t handle;
   double number;
@@ -125,6 +127,7 @@ struct ServiceReply {
   std::size_t link_count;
   bool pending;
   bool external_changed;
+  bool reactions;
 };
 static_assert(sizeof(ObjectLink) == 32 && sizeof(ServiceReply) == 64 && sizeof(ServiceInput) == 24 && offsetof(ServiceInput, data) == 16);
 // One owner-local instruction. Pointers are borrowed until reentry, never
@@ -173,6 +176,13 @@ bool bindings_set_named(Session*, std::uint64_t, const std::uint16_t*, std::size
                         const ServiceInput*, ServiceReply*) noexcept;
 bool bindings_keys(Session*, std::uint64_t, bool, ServiceReply*) noexcept;
 bool bindings_mount(Session*, Id realm, std::uint64_t global, const char*, size_t, ServiceReply*) noexcept;
+bool bindings_document_meta(const Session*, Id realm,
+                            void (*sink)(void*, const char*, std::size_t),
+                            void* data) noexcept;
+std::int32_t bindings_selector_matches(const Session*, Id realm, const char* selector,
+                                       std::size_t len,
+                                       void (*sink)(void*, const char*, std::size_t),
+                                       void* data) noexcept;
 bool bindings_environment(Session*, const char*, size_t, const void*) noexcept;
 bool bindings_service(Session*, Id, std::uint64_t, Id, Id caller, const ServiceInput*, size_t, ServiceReply*) noexcept;
 using Wake = void (*)(void*);

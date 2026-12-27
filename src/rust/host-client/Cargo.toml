@@ -10,6 +10,7 @@ serde_json = "1"
 tracing = "0.1.44"
 pyv8c-logging = { path = "../logging" }
 pyv8c-core = { path = "../core", optional = true }
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",

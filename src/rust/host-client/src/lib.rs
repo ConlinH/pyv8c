@@ -14,7 +14,9 @@ mod resource_abi;
 
 pub use operation::Operation;
 pub use overrides::{Override, in_callback};
-pub use owner::{Error, Owner};
+pub use owner::{Error, InputSpec, LoadState, MouseButton, Owner};
+#[cfg(feature = "navigation")]
+pub use owner::{PageFetchBody, PageFetchSpec};
 pub use platform::{initialize, shutdown};
 #[cfg(feature = "navigation")]
 pub use pyv8c_core::Session as Network;

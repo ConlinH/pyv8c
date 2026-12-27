@@ -915,6 +915,7 @@ def check_navigation():
                 page = profile.new_page()
                 assert json.loads(
                     page.evaluate("""JSON.stringify((() => {
+                    const initial = document.createElement('script');
                     const attribute = document.createElement('script');
                     attribute.setAttribute('async', '');
                     attribute.removeAttribute('async');
@@ -922,9 +923,9 @@ def check_navigation():
                     property.async = false;
                     property.setAttribute('async', '');
                     property.removeAttribute('async');
-                    return [attribute.async, property.async];
+                    return [initial.async, attribute.async, property.async];
                 })())""")
-                ) == [True, False]
+                ) == [True, False, False]
                 assert (
                     page.evaluate("""(() => {
                   const node = document.createElement('p'), live = document.body.children;
@@ -1029,14 +1030,17 @@ def check_logging():
         assert records[0]["fields"] == {"ok": True}
 
         crash_path = root / "crash" / "published.log"
-        script = """import ctypes, json, os
+        script = """import ctypes, json, os, sys
 from pathlib import Path
 from pyv8c import Browser, LogConfig
 path = Path(os.environ['PYV8C_LOG_CRASH_PATH'])
 browser = Browser(log=LogConfig(output=path, console=True, level='INFO'))
 receipt = browser.logs.write('app.before_crash', fields={'value': 7})
 print(json.dumps({'writer': browser.logs.stats().writer_pid, 'sequence': receipt.publish_sequence}), flush=True)
-ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)
+if sys.platform == 'win32':
+    ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)
+else:
+    os._exit(0)
 """
         import os
         import subprocess

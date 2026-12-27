@@ -29,7 +29,18 @@ struct State {
   bool tracks_external = false;
   void AccountExternal(std::size_t bytes);
   static void AfterGc(v8::Isolate*, v8::GCType, v8::GCCallbackFlags, void*);
-  static constexpr int kState = 1, kBrands = 2, kSingletonCount = 4;
+  static constexpr int kState = 1, kBrands = 2, kSingletonCount = 5;
+  struct ConstructFrame {
+    v8::Local<v8::Object> target;
+    v8::Local<v8::Object> proto;
+    v8::Local<v8::Object> ctor;
+    bool constructed = false;
+    ConstructFrame* prev = nullptr;
+  };
+  ConstructFrame* construct_stack = nullptr;
+  void DrainReactions(v8::Local<v8::Context> ctx);
+  v8::Local<v8::Object> ConstructRegistered(v8::Local<v8::Context> ctx, std::uint64_t registry,
+                                            std::uint64_t entry_id);
   // Only live V8 Contexts are pinned here. Rust owns their relationships,
   // lifetimes, access tokens and the instructions delivered to each Realm.
   std::unordered_map<Id, v8::Global<v8::Context>> contexts;

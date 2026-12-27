@@ -379,13 +379,13 @@ int main(int argc, char** argv) {
     Check(a,"rect.left===9");
     TestNodeRealms(bindings, a, b, engine.isolate());
     TestAdoptionAndGc(a, b, engine.isolate());
-    Check(a,"p.matrixTransform() === undefined && p.y === 5");
+    Check(a,"Number.isNaN(p.matrixTransform().y) && p.matrixTransform().z === Infinity && p.y === 5 && document.createRange() === undefined");
     Check(a,R"JS((() => {
       try { Document.prototype.createRange.call({}); }
       catch (e) { return e instanceof TypeError; }
       return false;
     })())JS");
-    if(bindings.Diagnostics(true) != R"({"DOMPointReadOnly.matrixTransform.method":1})" || bindings.Diagnostics(false)!="{}")
+    if(bindings.Diagnostics(true) != R"({"Document.createRange.method":1})" || bindings.Diagnostics(false)!="{}")
       throw std::runtime_error("unexpected placeholder diagnostics");
     Check(a, R"JS((() => {
       const audio = new AudioContext();
@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
       audio.onerror = () => {};
       return audio instanceof AudioContext && audio instanceof EventTarget && called &&
         audio.onerror === undefined && audio.baseLatency === undefined &&
-        CSS.supports('display', 'grid') === undefined;
+        CSS.supports('display', 'grid') === true && CSS.supports('display', 'bogus') === false;
     })())JS");
     TestTimers(agent, bindings, a);
     TestEffects(bindings, a);

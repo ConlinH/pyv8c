@@ -15,6 +15,39 @@ impl NodeId {
     };
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowMode {
+    #[default]
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlotAssignment {
+    #[default]
+    Named,
+    Manual,
+}
+
+#[derive(Clone)]
+pub struct ShadowMeta {
+    pub mode: ShadowMode,
+    pub delegates_focus: bool,
+    pub slot_assignment: SlotAssignment,
+    pub clonable: bool,
+    pub serializable: bool,
+    pub adopted_sheets: Vec<super::style::Sheet>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CustomElementState {
+    #[default]
+    Uncustomized,
+    Undefined,
+    Custom,
+    Failed,
+}
+
 #[derive(Clone, Default)]
 pub struct FormState {
     pub checked: Option<bool>,
@@ -23,6 +56,25 @@ pub struct FormState {
     pub selected: Option<bool>,
     pub indeterminate: bool,
     pub value: Option<String>,
+    pub custom_validity: String,
+    pub file_list_gen: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct NsAttr {
+    pub namespace: String,
+    pub prefix: Option<String>,
+    pub local: String,
+    pub value: String,
+}
+
+impl NsAttr {
+    pub fn qualified(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}:{}", self.local),
+            None => self.local.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -34,7 +86,16 @@ pub struct LiveNode {
     pub prefix: Option<String>,
     pub text: String,
     pub attrs: Vec<(String, String)>,
+    pub ns_attrs: Vec<NsAttr>,
     pub parent: Option<NodeId>,
+    pub owner_element: Option<NodeId>,
+    pub shadow_root: Option<NodeId>,
+    pub shadow_host: Option<NodeId>,
+    pub shadow: Option<Box<ShadowMeta>>,
+    pub manual_slot_nodes: Vec<NodeId>,
+    pub ce_state: CustomElementState,
+    pub ce_def: Option<u64>,
+    pub failed_unknown: bool,
     pub position: usize,
     pub children: Vec<NodeId>,
     pub form: Option<Box<FormState>>,
@@ -45,6 +106,11 @@ pub struct LiveNode {
 
 impl LiveNode {
     pub fn new(document: NodeId, kind: u16, name: &str, text: &str) -> Self {
+        let ce_state = if kind == 1 && super::create::is_valid_custom_element_name(name) {
+            CustomElementState::Undefined
+        } else {
+            CustomElementState::Uncustomized
+        };
         Self {
             document,
             kind,
@@ -56,9 +122,18 @@ impl LiveNode {
                 String::new()
             },
             parent: None,
+            owner_element: None,
+            shadow_root: None,
+            shadow_host: None,
+            shadow: None,
+            manual_slot_nodes: vec![],
+            ce_state,
+            ce_def: None,
+            failed_unknown: false,
             position: 0,
             children: vec![],
             attrs: vec![],
+            ns_attrs: vec![],
             prefix: None,
             form: None,
             inline: Default::default(),
@@ -83,12 +158,17 @@ impl LiveNode {
 #[derive(Default)]
 pub(super) struct Document {
     pub style: super::style::State,
+    pub adopted_sheets: Vec<super::style::Sheet>,
     pub base_uri: std::cell::RefCell<Option<(u64, String)>>,
     pub base_version: u64,
     pub current_script: Option<NodeId>,
     pub fallback_base: Option<String>,
     pub ready: usize,
     pub url: String,
+    pub inherited_domain: String,
+    pub focused_node: Option<NodeId>,
+    pub hover_nodes: Vec<NodeId>,
+    pub active_nodes: Vec<NodeId>,
 }
 
 struct Slot {
@@ -155,8 +235,60 @@ impl Tree {
             .get(id.slot as usize)
             .is_some_and(|s| s.generation == id.generation && s.node.is_some())
     }
+    pub fn node_token(&self, id: NodeId) -> u64 {
+        (u64::from(id.generation) << 32) | u64::from(id.slot)
+    }
+    pub fn node_from_token(&self, doc: NodeId, token: u64) -> Option<NodeId> {
+        let id = NodeId {
+            slot: token as u32,
+            generation: (token >> 32) as u32,
+        };
+        if !self.contains_id(id) || self[id].document != doc || !self.connected(id) {
+            return None;
+        }
+        Some(id)
+    }
+    pub fn is_shadow_including_inclusive_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
+        let mut cur = Some(node);
+        while let Some(c) = cur {
+            if c == ancestor {
+                return true;
+            }
+            cur = self[c].parent.or(self[c].shadow_host);
+        }
+        false
+    }
+    pub fn shadow_including_ancestors(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if self[c].kind == 1 {
+                out.push(c);
+            }
+            cur = self[c].parent.or(self[c].shadow_host);
+        }
+        out
+    }
+    pub(super) fn compare_disconnected(&self, a: NodeId, b: NodeId) -> bool {
+        a.slot < b.slot || (a.slot == b.slot && a.generation < b.generation)
+    }
     pub fn document_url(&self, id: NodeId) -> Option<&str> {
         Some(&self.documents.get(&id)?.url)
+    }
+    pub fn set_document_url(&mut self, id: NodeId, url: String) -> Option<()> {
+        self.documents.get_mut(&id)?.url = url;
+        self.invalidate_base_uri(id);
+        self.invalidate_style(id);
+        Some(())
+    }
+    pub fn document_inherited_domain(&self, id: NodeId) -> &str {
+        self.documents
+            .get(&id)
+            .map_or("", |d| d.inherited_domain.as_str())
+    }
+    pub fn set_document_inherited_domain(&mut self, id: NodeId, domain: String) -> Option<()> {
+        self.documents.get_mut(&id)?.inherited_domain = domain;
+        Some(())
     }
     pub fn ready(&mut self, document: NodeId, value: usize) -> Option<()> {
         let state = self.documents.get_mut(&document)?;
@@ -187,6 +319,14 @@ impl Tree {
                 ..Default::default()
             });
         }
+        let ce_state = if n.kind == 1
+            && n.namespace == HTML
+            && super::create::is_valid_custom_element_name(&n.name)
+        {
+            CustomElementState::Undefined
+        } else {
+            CustomElementState::Uncustomized
+        };
         self.allocate(LiveNode {
             kind: n.kind,
             document,
@@ -194,6 +334,7 @@ impl Tree {
             namespace: n.namespace.clone(),
             prefix: n.prefix.clone(),
             attrs: n.attrs.clone(),
+            ns_attrs: n.ns_attrs.clone(),
             text: n.text.clone(),
             form: n.form.clone(),
             inline: n.inline.clone(),
@@ -201,6 +342,14 @@ impl Tree {
             force_async: n.attr("async").is_none(),
             started: n.started,
             parent: None,
+            owner_element: None,
+            shadow_root: None,
+            shadow_host: None,
+            shadow: None,
+            manual_slot_nodes: Vec::new(),
+            ce_state,
+            ce_def: None,
+            failed_unknown: false,
             position: 0,
             children: Vec::new(),
         })
@@ -217,6 +366,22 @@ impl Tree {
         }
         id
     }
+    pub fn shadow_including_root(&self, mut id: NodeId) -> NodeId {
+        while let Some(next) = self[id].parent.or(self[id].shadow_host) {
+            id = next;
+        }
+        id
+    }
+    pub fn component_root(&self, mut id: NodeId) -> NodeId {
+        while let Some(next) = self[id]
+            .parent
+            .or(self[id].owner_element)
+            .or(self[id].shadow_host)
+        {
+            id = next;
+        }
+        id
+    }
     pub fn subtree(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let mut pending = vec![root];
         std::iter::from_fn(move || {
@@ -225,8 +390,22 @@ impl Tree {
             Some(id)
         })
     }
+    pub fn shadow_including_subtree(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut pending = vec![root];
+        std::iter::from_fn(move || {
+            let id = pending.pop()?;
+            pending.extend(self[id].children.iter().rev());
+            if let Some(sr) = self[id].shadow_root {
+                pending.push(sr);
+            }
+            Some(id)
+        })
+    }
     pub fn is_root(&self, id: NodeId) -> bool {
-        self.contains_id(id) && self[id].parent.is_none()
+        self.contains_id(id)
+            && self[id].parent.is_none()
+            && self[id].owner_element.is_none()
+            && self[id].shadow_host.is_none()
     }
     pub fn release_root(&mut self, id: NodeId) {
         if !self.is_root(id) {
@@ -235,7 +414,18 @@ impl Tree {
         let mut pending = vec![id];
         while let Some(id) = pending.pop() {
             pending.append(&mut self[id].children);
+            if let Some(sr) = self[id].shadow_root.take() {
+                pending.push(sr);
+            }
+            if let Some(attrs) = self.attr_nodes.remove(&id) {
+                for attr in attrs {
+                    if self.contains_id(attr) && self[attr].owner_element == Some(id) {
+                        self.arena.free(attr);
+                    }
+                }
+            }
             self.documents.remove(&id);
+            self.scroll_offsets.remove(&id);
             if let Some(surface) = self.canvases.remove(&id) {
                 self.canvas_bytes -= surface.capacity();
             }
@@ -268,11 +458,58 @@ impl Tree {
         self.detach_sheets(parent, removed);
         if !removed.is_empty() {
             self.form_removed(parent);
+            let doc_id = self[parent].document;
+            let (clear_focus, hover_keep, active_keep) =
+                if let Some(doc) = self.documents.get(&doc_id) {
+                    let is_removed = |n: NodeId| {
+                        removed
+                            .iter()
+                            .any(|&r| self.is_shadow_including_inclusive_ancestor(r, n))
+                    };
+                    let cf = doc.focused_node.is_some_and(is_removed);
+                    let hk: Vec<_> = doc
+                        .hover_nodes
+                        .iter()
+                        .copied()
+                        .filter(|&h| !is_removed(h))
+                        .collect();
+                    let ak: Vec<_> = doc
+                        .active_nodes
+                        .iter()
+                        .copied()
+                        .filter(|&a| !is_removed(a))
+                        .collect();
+                    (cf, Some(hk), Some(ak))
+                } else {
+                    (false, None, None)
+                };
+            let mut blurred_node = None;
+            if let Some(doc) = self.documents.get_mut(&doc_id) {
+                if clear_focus {
+                    blurred_node = doc.focused_node.take();
+                }
+                if let Some(hk) = hover_keep {
+                    doc.hover_nodes = hk;
+                }
+                if let Some(ak) = active_keep {
+                    doc.active_nodes = ak;
+                }
+            }
+            if let Some(node) = blurred_node {
+                self.blurred.push((doc_id, node));
+            }
         }
         self.moved.extend_from_slice(removed);
         self.moved.extend_from_slice(added);
         self.form_inserted(added);
         self.resource_children_changed(parent, removed, added);
+        self.shadow_children_changed(parent, removed, added);
+        if !removed.is_empty() && self.was_connected_parent(parent) {
+            self.record_ce_disconnected(removed);
+        }
+        if !added.is_empty() && self.connected(parent) {
+            self.record_ce_connected(added);
+        }
         if self.collecting {
             self.record(
                 parent,
@@ -285,10 +522,11 @@ impl Tree {
             );
         }
     }
-    pub(super) fn adopted(&mut self, id: NodeId) {
+    pub(super) fn adopted(&mut self, id: NodeId, old_doc: NodeId, new_doc: NodeId) {
         self.invalidate_style(id);
         self.moved.push(id);
         self.structure = self.structure.wrapping_add(1);
+        self.record_ce_adopted(id, old_doc, new_doc);
     }
 }
 

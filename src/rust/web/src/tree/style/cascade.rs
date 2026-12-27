@@ -23,6 +23,7 @@ fn defaults(node: &LiveNode, parent: &Properties) -> Properties {
         match tag {
             "script" | "style" | "base" | "head" | "template" | "meta" | "link" | "noscript"
             | "title" | "datalist" => "none",
+            "slot" => "contents",
             "html" | "body" | "div" | "section" | "main" | "article" | "p" | "ul" | "ol"
             | "header" | "footer" | "address" | "aside" | "blockquote" | "fieldset" | "figure"
             | "figcaption" | "form" | "menu" | "nav" | "pre" | "hr" | "dl" | "dt" | "dd"
@@ -100,6 +101,7 @@ fn inherits(name: &str) -> bool {
                 | "line-height"
                 | "white-space"
                 | "visibility"
+                | "pointer-events"
                 | "text-align"
                 | "letter-spacing"
                 | "word-spacing"
@@ -341,42 +343,170 @@ pub(super) fn compute(
     document: NodeId,
     viewport: Viewport,
 ) -> HashMap<NodeId, Properties> {
-    let rules: Vec<_> = tree
-        .style_nodes(document)
-        .filter(|&id| tree.media_matches(id, viewport))
-        .flat_map(|id| tree.style_rules(id))
-        .collect();
-    let rules: Vec<_> = rules.iter().map(|r| r.read()).collect();
+    // Collect rule lists per tree scope (document or ShadowRoot).
+    let mut scope_rules = HashMap::<NodeId, Vec<super::sheet::Rule>>::new();
+    let collect_scope = |scope: NodeId, out: &mut HashMap<NodeId, Vec<super::sheet::Rule>>| {
+        let mut rules: Vec<_> = tree
+            .style_nodes(scope)
+            .filter(|&id| tree.media_matches(id, viewport))
+            .flat_map(|id| tree.style_rules(id))
+            .collect();
+        for sheet in tree.adopted_sheets(scope) {
+            rules.extend(sheet.rules_snapshot());
+        }
+        out.insert(scope, rules);
+    };
+    collect_scope(document, &mut scope_rules);
+    for id in tree.shadow_including_subtree(document) {
+        if tree.is_shadow_root(id) {
+            collect_scope(id, &mut scope_rules);
+        }
+    }
+
+    let mut scope_guards = HashMap::<NodeId, Vec<std::cell::Ref<'_, super::cssom::Rule>>>::new();
+    for (&scope, rules) in &scope_rules {
+        scope_guards.insert(scope, rules.iter().map(|rule| rule.read()).collect());
+    }
+
     let mut matcher = Matcher::default();
     let mut result = HashMap::<NodeId, Properties>::new();
     let mut root = None;
-    for id in tree.subtree(document).filter(|&id| tree[id].kind == 1) {
+
+    fn apply_block<'a>(
+        winners: &mut HashMap<&'a str, ((bool, u8, u32), &'a Entry)>,
+        scope_rank: u8,
+        score: u32,
+        block: &'a cssom::Declaration,
+    ) {
+        for entry in &block.0 {
+            // For normal rules: inner (1) < outer (2) < inline (3).
+            // For !important rules: outer document (1) < inline (2) < inner shadow (3).
+            let eff_rank = if entry.important {
+                match scope_rank {
+                    2 => 1,
+                    3 => 2,
+                    _ => 3,
+                }
+            } else {
+                scope_rank
+            };
+            let key = (entry.important, eff_rank, score);
+            let winner = winners.entry(entry.name.as_str()).or_insert((key, entry));
+            if key >= winner.0 {
+                *winner = (key, entry);
+            }
+        }
+    }
+
+    let mut resolve_one = |id: NodeId, inherit_parent: Option<NodeId>| {
+        if result.contains_key(&id) {
+            return;
+        }
         let node = &tree[id];
-        let parent = node.parent.and_then(|n| result.get(&n)).unwrap_or(&INITIAL);
+        let parent = inherit_parent
+            .and_then(|n| result.get(&n))
+            .unwrap_or(&INITIAL);
         let inline = node.inline_style();
-        let matched = rules.iter().filter_map(|rule| {
-            Some((
-                rule.selector.specificity(tree, id, &mut matcher)?,
-                &rule.declaration,
-            ))
-        });
-        let mut winners = HashMap::new();
-        for (score, block) in matched.chain(inline.map(|decl| (u32::MAX, decl))) {
-            for entry in &block.0 {
-                let winner = winners.entry(entry.name.as_str()).or_insert((score, entry));
-                if (entry.important, score) >= (winner.1.important, winner.0) {
-                    *winner = (score, entry);
+        let own_scope = tree.root(id);
+        let own_host = tree.shadow_host(own_scope);
+        let mut winners = HashMap::<&str, ((bool, u8, u32), &Entry)>::new();
+        // 1. Rules from the node's own tree scope (rank 1: inner shadow or document).
+        if let Some(rules) = scope_guards.get(&own_scope) {
+            for r in rules {
+                if let Some(score) =
+                    r.selector
+                        .specificity_scoped(tree, id, &mut matcher, own_host, false, false)
+                {
+                    let rank = if own_host.is_some() { 1 } else { 2 };
+                    apply_block(&mut winners, rank, score, &r.declaration);
                 }
             }
         }
+        // 2. If this element is a shadow host, match :host / :host(...) rules from its shadow root.
+        if let Some(sr) = tree.shadow_root(id)
+            && let Some(rules) = scope_guards.get(&sr)
+        {
+            for r in rules {
+                if let Some(score) =
+                    r.selector
+                        .specificity_scoped(tree, id, &mut matcher, Some(id), true, false)
+                {
+                    apply_block(&mut winners, 1, score, &r.declaration);
+                }
+            }
+        }
+        // 3. If this element is assigned to a slot in a shadow root, match ::slotted(...) rules.
+        if let Some(slot) = tree.assigned_slot_internal(id) {
+            let sr = tree.root(slot);
+            if let Some(host) = tree.shadow_host(sr)
+                && let Some(rules) = scope_guards.get(&sr)
+            {
+                for r in rules {
+                    if let Some(score) = r.selector.specificity_scoped(
+                        tree,
+                        id,
+                        &mut matcher,
+                        Some(host),
+                        false,
+                        true,
+                    ) {
+                        apply_block(&mut winners, 1, score, &r.declaration);
+                    }
+                }
+            }
+        }
+        // 4. Inline style attribute.
+        if let Some(decl) = inline {
+            apply_block(&mut winners, 3, u32::MAX, decl);
+        }
+        let simple_winners: HashMap<&str, (u32, &Entry)> = winners
+            .into_iter()
+            .map(|(k, ((_, _, score), entry))| (k, (score, entry)))
+            .collect();
         let mut style = defaults(node, parent);
-        if !winners.is_empty() {
-            specified(&mut style, parent, winners);
+        if !simple_winners.is_empty() {
+            specified(&mut style, parent, simple_winners);
         }
         let font = resolve(&mut style, parent, viewport, root);
         root.get_or_insert(font);
         result.insert(id, style);
+    };
+
+    // Pass 1: flat-tree pre-order so inheritance follows shadow host -> shadow child -> slot -> slotted.
+    let mut stack: Vec<(NodeId, Option<NodeId>)> = tree[document]
+        .children
+        .iter()
+        .rev()
+        .map(|&id| (id, None))
+        .collect();
+    while let Some((id, inherit_parent)) = stack.pop() {
+        if tree[id].kind != 1 {
+            continue;
+        }
+        resolve_one(id, inherit_parent);
+        if let Some(sr) = tree.shadow_root(id) {
+            stack.extend(tree[sr].children.iter().rev().map(|&c| (c, Some(id))));
+        } else if tree.is_slot(id) && tree.is_shadow_root(tree.root(id)) {
+            let assigned = tree.slot_assigned_nodes(id, false);
+            if assigned.is_empty() {
+                stack.extend(tree[id].children.iter().rev().map(|&c| (c, Some(id))));
+            } else {
+                stack.extend(assigned.into_iter().rev().map(|c| (c, Some(id))));
+            }
+        } else {
+            stack.extend(tree[id].children.iter().rev().map(|&c| (c, Some(id))));
+        }
     }
+
+    // Pass 2: ensure any connected shadow-including elements (e.g. unassigned light DOM children)
+    // still have computed styles available for getComputedStyle().
+    for id in tree.shadow_including_subtree(document) {
+        if tree[id].kind == 1 {
+            let dom_parent = tree[id].parent.or(tree[id].shadow_host);
+            resolve_one(id, dom_parent);
+        }
+    }
+
     // A unitless line-height inherits as a multiplier, not as the parent's used height.
     for style in result.values_mut() {
         if let Ok(factor) = style["line-height"].parse::<f32>()

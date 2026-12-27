@@ -12,12 +12,29 @@ use std::{collections::HashMap, ffi::c_void, sync::Arc};
 
 type Sink = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 type ReadCookies = unsafe extern "C" fn(*const c_void, *const u8, usize, Sink, *mut c_void) -> bool;
+type WriteCookies = unsafe extern "C" fn(*const c_void, *const u8, usize, *const u8, usize) -> bool;
+type FetchResource = unsafe extern "C" fn(
+    *const c_void,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut u16,
+    Sink,
+    *mut c_void,
+    Sink,
+    *mut c_void,
+) -> bool;
 
 #[derive(Clone, Default)]
 pub(crate) struct Profile {
     local: Arc<Namespace>,
+    pub(crate) broadcast: Arc<crate::messaging::BroadcastHub>,
     read: Option<ReadCookies>,
+    write: Option<WriteCookies>,
     jar: *const c_void,
+    fetch: Option<FetchResource>,
+    host: *const c_void,
 }
 
 impl Profile {
@@ -54,6 +71,59 @@ impl Profile {
         };
         (ok && result.1).then_some(())
     }
+
+    pub(crate) fn set_cookie(&self, url: &str, value: &str) -> Option<()> {
+        let Some(write) = self.write else {
+            return Some(());
+        };
+        let ok = unsafe {
+            write(
+                self.jar,
+                url.as_ptr(),
+                url.len(),
+                value.as_ptr(),
+                value.len(),
+            )
+        };
+        ok.then_some(())
+    }
+
+    pub(crate) fn fetch_sync(&self, url: &str, referrer: &str) -> Option<(u16, String, Vec<u8>)> {
+        unsafe extern "C" fn copy_bytes(data: *mut c_void, bytes: *const u8, len: usize) {
+            if len == 0 || bytes.is_null() || len > isize::MAX as usize {
+                return;
+            }
+            let buf = unsafe { &mut *data.cast::<Vec<u8>>() };
+            let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+            buf.extend_from_slice(slice);
+        }
+        let fetch = self.fetch?;
+        if self.host.is_null() {
+            return None;
+        }
+        let mut status: u16 = 0;
+        let mut ct_bytes: Vec<u8> = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
+        let ok = unsafe {
+            fetch(
+                self.host,
+                url.as_ptr(),
+                url.len(),
+                referrer.as_ptr(),
+                referrer.len(),
+                &mut status,
+                copy_bytes,
+                std::ptr::from_mut(&mut ct_bytes).cast(),
+                copy_bytes,
+                std::ptr::from_mut(&mut body).cast(),
+            )
+        };
+        if !ok {
+            return None;
+        }
+        let content_type = String::from_utf8_lossy(&ct_bytes).into_owned();
+        Some((status, content_type, body))
+    }
 }
 
 #[derive(Default)]
@@ -61,9 +131,18 @@ pub(crate) struct State {
     pub profile: Profile,
     page: Namespace,
     wrappers: HashMap<(u32, bool), u64>,
+    managers: HashMap<u32, u64>,
+    manager_realms: HashMap<u64, u32>,
 }
 
 impl State {
+    pub fn release(&mut self, id: u64) {
+        if let Some(realm) = self.manager_realms.remove(&id)
+            && self.managers.get(&realm) == Some(&id)
+        {
+            self.managers.remove(&realm);
+        }
+    }
     pub fn retire(&mut self, realm: u32, objects: &mut HashMap<u64, pyv8c_web::Object>) {
         for local in [true, false] {
             if let Some(id) = self.wrappers.remove(&(realm, local))
@@ -71,6 +150,9 @@ impl State {
             {
                 Storage::revoke(object);
             }
+        }
+        if let Some(id) = self.managers.remove(&realm) {
+            self.manager_realms.remove(&id);
         }
     }
 }
@@ -80,14 +162,20 @@ impl State {
 #[unsafe(no_mangle)]
 extern "C" fn nr_engine_profile_create(
     read: Option<ReadCookies>,
+    write: Option<WriteCookies>,
     jar: *const c_void,
+    fetch: Option<FetchResource>,
+    host: *const c_void,
 ) -> *mut Profile {
-    if read.is_none() || jar.is_null() {
+    if read.is_none() || write.is_none() || jar.is_null() {
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(Profile {
         read,
+        write,
         jar,
+        fetch,
+        host,
         ..Default::default()
     }))
 }
@@ -99,11 +187,60 @@ unsafe extern "C" fn nr_engine_profile_destroy(profile: *mut Profile) {
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn nr_engine_profile_storage_load(
+    profile: *mut Profile,
+    data: *const u8,
+    size: usize,
+) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(profile) = (unsafe { profile.as_ref() }) else {
+            return false;
+        };
+        if size > isize::MAX as usize || (size != 0 && data.is_null()) {
+            return false;
+        }
+        if size == 0 {
+            return true;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(data, size) };
+        let Ok(entries) = serde_json::from_slice::<Vec<(String, Vec<(Vec<u16>, Vec<u16>)>)>>(bytes)
+        else {
+            return false;
+        };
+        profile.local.load_snapshot(entries);
+        true
+    }))
+    .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn nr_engine_profile_storage_export(
+    profile: *const Profile,
+    sink: Option<Sink>,
+    data: *mut c_void,
+) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (Some(profile), Some(sink)) = (unsafe { profile.as_ref() }, sink) else {
+            return false;
+        };
+        let snapshot = profile.local.export_snapshot();
+        let Ok(bytes) = serde_json::to_vec(&snapshot) else {
+            return false;
+        };
+        unsafe { sink(data, bytes.as_ptr(), bytes.len()) };
+        true
+    }))
+    .unwrap_or(false)
+}
+
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
     use Action::*;
     use Input::*;
     Some(match (owner, key, action) {
         ("Window", "localStorage" | "sessionStorage", Get)
+        | ("Navigator" | "WorkerNavigator", "storage", Get)
+        | ("StorageManager", "estimate" | "persisted" | "persist", Method)
         | ("Storage", "length", Get)
         | ("Storage", "clear", Method) => &[],
         ("Storage", "key", Method) => &[Unsigned],
@@ -115,6 +252,7 @@ pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs
 
 pub(crate) const UNAVAILABLE: &str = "Storage is unavailable for this origin.";
 pub(crate) const QUOTA_ERROR: &str = "The storage quota has been exceeded.";
+const MANAGER_UNAVAILABLE: &str = "StorageManager is unavailable for this origin.";
 
 pub(crate) fn execute(
     s: &mut Session,
@@ -124,6 +262,47 @@ pub(crate) fn execute(
     receiver: u64,
     args: &[Arg<'_>],
 ) -> Option<Return> {
+    if matches!(owner, "Navigator" | "WorkerNavigator") && key == "storage" {
+        let nav_realm = s.services.navigator_realm(receiver)?;
+        if let Some(&id) = s.storage.managers.get(&nav_realm)
+            && s.objects.contains_key(&id)
+        {
+            return Some(Return::SameObject(id));
+        }
+        let id = s.insert(pyv8c_web::Object::host_object("StorageManager"));
+        s.storage.managers.insert(nav_realm, id);
+        s.storage.manager_realms.insert(id, nav_realm);
+        return Some(Return::SameObject(id));
+    }
+    if owner == "StorageManager" {
+        let Some(&mgr_realm) = s.storage.manager_realms.get(&receiver) else {
+            return Some(Return::TypeError(MANAGER_UNAVAILABLE));
+        };
+        if !s.timelines.contains_key(&mgr_realm) {
+            return Some(Return::TypeError(MANAGER_UNAVAILABLE));
+        }
+        let origin = s
+            .services
+            .loading
+            .serialized_origin(mgr_realm)
+            .or_else(|| s.messages.worker().map(|w| w.origin.as_str()));
+        let Some(origin) = origin.filter(|&o| o != "null") else {
+            return Some(Return::TypeError(MANAGER_UNAVAILABLE));
+        };
+        use crate::data::result::Read;
+        return Some(match key {
+            "estimate" => {
+                let usage = s.storage.profile.local.usage(origin);
+                Return::Deferred(Read::Json(format!(
+                    r#"{{"quota":{},"usage":{}}}"#,
+                    pyv8c_web::storage::QUOTA,
+                    usage
+                )))
+            }
+            "persisted" | "persist" => Return::Deferred(Read::Boolean(false)),
+            _ => return None,
+        });
+    }
     if owner == "Window" {
         let local = key == "localStorage";
         let pair = (realm, local);

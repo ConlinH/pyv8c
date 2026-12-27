@@ -1,14 +1,14 @@
 //! SVG value factories and snapshots use ordinary object handles. The
 //! detached values neither retain the source node nor share its attributes.
 use super::{Action, Arg, Input, Inputs, Return, Session};
-use pyv8c_web::tree::svg::{Point, Rect, Transform, scalar};
+use pyv8c_web::tree::svg::{Point, Rect, Transform, scalar_with_tree};
 
 pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
     use Action::*;
     use Input::*;
     Some(match (owner, key, action) {
         ("SVGSVGElement", "createSVGPoint" | "createSVGMatrix" | "createSVGRect", Method)
-        | ("SVGGraphicsElement", "getBBox", Method)
+        | ("SVGGraphicsElement", "getBBox" | "getCTM" | "getScreenCTM", Method)
         | ("SVGMatrix", "inverse" | "flipX" | "flipY", Method)
         | ("SVGMatrix", "a" | "b" | "c" | "d" | "e" | "f", Get)
         | ("SVGPoint" | "SVGRect", "x" | "y", Get)
@@ -37,18 +37,23 @@ pub(super) fn execute(
 ) -> Option<Return> {
     use Arg::{Handle, Number};
     if action == Action::Get {
-        return Some(Return::Number(scalar(
-            session.objects.get_mut(&receiver)?,
-            key,
-            None,
-        )?));
+        let obj = session.objects.get_mut(&receiver)?;
+        return match scalar_with_tree(Some(&mut session.services.tree), obj, key, None) {
+            Ok(Some(v)) => Some(Return::Number(v)),
+            Ok(None) => None,
+            Err((name, msg)) => Some(Return::Exception(name, msg)),
+        };
     }
     // The linked float/double plan has already converted each argument
     // and rejected non-finite values before reading subsequent arguments.
     if action == Action::Set {
         let [Number(n)] = args else { return None };
-        scalar(session.objects.get_mut(&receiver)?, key, Some(*n))?;
-        return Some(Return::Undefined);
+        let obj = session.objects.get_mut(&receiver)?;
+        return match scalar_with_tree(Some(&mut session.services.tree), obj, key, Some(*n)) {
+            Ok(Some(_)) => Some(Return::Undefined),
+            Ok(None) => None,
+            Err((name, msg)) => Some(Return::Exception(name, msg)),
+        };
     }
     let matrix = |id| Transform::read(session.objects.get(&id)?);
     let value = match (owner, key, args) {
@@ -56,6 +61,10 @@ pub(super) fn execute(
         ("SVGSVGElement", "createSVGMatrix", []) => Transform::default().object(),
         ("SVGSVGElement", "createSVGRect", []) => Rect::default().object(),
         ("SVGGraphicsElement", "getBBox", []) => session.services.svg_bbox(receiver)?.object(),
+        ("SVGGraphicsElement", "getCTM", []) => session.services.svg_ctm(receiver, false)?.object(),
+        ("SVGGraphicsElement", "getScreenCTM", []) => {
+            session.services.svg_ctm(receiver, true)?.object()
+        }
         ("SVGPoint", "matrixTransform", [Handle(id)]) => matrix(*id)?
             .apply(Point::read(session.objects.get(&receiver)?)?)
             .object(),

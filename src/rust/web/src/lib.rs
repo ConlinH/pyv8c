@@ -2,14 +2,17 @@
 use std::{any::Any, borrow::Cow};
 
 pub mod binary;
+pub mod crypto;
 pub mod document;
 pub mod encoding;
 pub mod environment;
 pub mod events;
 pub mod exception;
 pub mod http;
+pub mod matrix;
 pub mod observers;
-mod point;
+pub mod point;
+pub mod quad;
 mod rect;
 pub mod service;
 pub mod storage;
@@ -73,12 +76,29 @@ impl Object {
         Self::new("DOMImplementation", None, ())
     }
 
-    pub fn location(realm: u32) -> Self {
-        Self::new("Location", None, realm)
+    pub fn location(realm: u32, doc: tree::NodeId) -> Self {
+        Self::new("Location", None, (realm, doc))
     }
 
-    pub fn location_realm(&self) -> Option<u32> {
-        (self.interface() == "Location").then(|| self.data.downcast_ref::<u32>().copied())?
+    pub fn location_target(&self) -> Option<(u32, tree::NodeId)> {
+        (self.interface() == "Location")
+            .then(|| self.data.downcast_ref::<(u32, tree::NodeId)>().copied())?
+    }
+
+    pub fn host_object(interface: &'static str) -> Self {
+        Self::new(interface, None, ())
+    }
+
+    pub fn host_object_with_base<T: Any + Send>(
+        interface: &'static str,
+        base: &'static str,
+        data: T,
+    ) -> Self {
+        Self::new(interface, Some(base), data)
+    }
+
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.data.downcast_ref()
     }
 
     /// A legal IDL constructor without a domain implementation. Its brand
@@ -107,6 +127,8 @@ impl Object {
             "DOMException" => copy::<exception::DomException>(self),
             "DOMPoint" | "DOMPointReadOnly" => copy::<point::Point>(self),
             "DOMRect" | "DOMRectReadOnly" => copy::<rect::Rect>(self),
+            "DOMMatrix" | "DOMMatrixReadOnly" => copy::<matrix::Matrix>(self),
+            "DOMQuad" => copy::<quad::Quad>(self),
             _ => None,
         }
     }

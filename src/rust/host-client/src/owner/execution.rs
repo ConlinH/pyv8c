@@ -1,8 +1,10 @@
 //! Only the owner runs engine code. Claim and disarm the interrupt under the
 //! submission lock, including on unwind. Notify subscribers after unlocking.
-use super::{Error, Job, Message, OperationId, Session, Settings, Shared, State, Work, resources};
+use super::{
+    Condition, Error, Job, Message, OperationId, Session, Settings, Shared, State, Work, resources,
+};
 #[cfg(feature = "navigation")]
-use super::{Load, blank_snapshot};
+use super::{Load, LoadState, blank_snapshot};
 use crate::{
     engine::{TaskError, TaskWait},
     platform::Clock,
@@ -13,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn execute<'a, T>(
+pub(super) fn execute<'a, T>(
     shared: &'a Shared,
     mut state: MutexGuard<'a, State>,
     session: &Session,
@@ -48,6 +50,7 @@ pub(super) fn run(
             State::abort(shared, job.id, Error::Timeout);
             continue;
         }
+        let ran_script = matches!(job.work, Work::Script(..) | Work::ScriptJson(..));
         // A trace command does not run JS. Claim its recipient before close can
         // intervene, without registering an interrupt for this operation.
         let (outcome, waiting) = if let Work::Trace(command) = job.work {
@@ -64,31 +67,42 @@ pub(super) fn run(
                 Work::Script(source, filename) => session
                     .evaluate(&source, filename.as_deref().unwrap_or_default())
                     .map_err(Error::Failed),
+                Work::ScriptJson(source, filename) => session
+                    .evaluate_json(&source, filename.as_deref().unwrap_or_default())
+                    .map_err(Error::Failed),
                 Work::Trace(_) => unreachable!(),
                 Work::Diagnostics(reset) => session.diagnostics(reset).map_err(Error::Failed),
                 #[cfg(feature = "navigation")]
-                Work::Commit(document, cancel, started) => {
-                    let load = Load::commit(
+                Work::Commit(document, cancel, started, wait_until) => {
+                    let (meta, load) = Load::commit(
                         session,
                         job.id,
                         *document,
                         &cancel,
                         started,
                         job.deadline.unwrap(),
+                        wait_until,
                     )?;
-                    State::committed(shared, Some(load));
-                    Ok(String::new())
+                    let url = load.url.clone();
+                    let pending = (wait_until != LoadState::Commit).then_some(load);
+                    let (_, keep) =
+                        State::committed(shared, meta, LoadState::Commit, pending, Some(job.id));
+                    if !keep {
+                        session.cancel_load();
+                    }
+                    Ok(url)
                 }
                 #[cfg(feature = "navigation")]
                 Work::Replace => {
-                    session
-                        .commit(blank_snapshot(), Duration::ZERO)
+                    let meta = session
+                        .commit_meta(blank_snapshot(), Duration::ZERO)
                         .map_err(Error::Failed)?;
                     let old = shared.lock().unwrap().cancel_navigation();
                     if let Some(old) = old {
                         old.complete(Err(Error::Closed));
                     }
-                    let generation = State::committed(shared, None);
+                    let (generation, _) =
+                        State::committed(shared, meta, LoadState::Load, None, None);
                     Ok(generation.to_string())
                 }
             });
@@ -130,7 +144,99 @@ pub(super) fn run(
                 result
             });
         }
+        if ran_script && shared.lock().unwrap().has_waiters() && !check_waiters(session, shared) {
+            break;
+        }
     }
+}
+
+fn check_waiters(session: &Session, shared: &Shared) -> bool {
+    if !super::input::advance(session, shared) {
+        return false;
+    }
+    if !check_conditions(session, shared) {
+        return false;
+    }
+    #[cfg(feature = "navigation")]
+    if !super::fetch::check(session, shared) {
+        return false;
+    }
+    true
+}
+
+fn check_conditions(session: &Session, shared: &Shared) -> bool {
+    let entries: Vec<(OperationId, Instant, Condition)> = {
+        let state = shared.lock().unwrap();
+        if state.pending.is_none() || state.conditions.is_empty() {
+            return state.pending.is_some();
+        }
+        let mut items: Vec<_> = state
+            .conditions
+            .iter()
+            .map(|(&id, waiter)| (id, waiter.deadline, waiter.condition.clone()))
+            .collect();
+        items.sort_by_key(|(id, _, _)| id.0);
+        items
+    };
+    for (id, deadline, condition) in entries {
+        let mut state = shared.lock().unwrap();
+        if state.pending.is_none() {
+            return false;
+        }
+        if !state.conditions.contains_key(&id) {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            let waiter = state.conditions.remove(&id);
+            drop(state);
+            if let Some(waiter) = waiter {
+                waiter.slot.complete(Err(Error::Timeout));
+            }
+            continue;
+        }
+        let (outcome, mut state) = execute(shared, state, session, id, || match &condition {
+            Condition::Expression(expr) => session.evaluate_bool(expr),
+            Condition::Selector(selector) => session
+                .selector_matches(selector)
+                .map_err(TaskError::Failed),
+        });
+        let closed = state.pending.is_none();
+        let settled = match outcome {
+            Ok(Ok(true)) => Some(Ok(())),
+            Ok(Ok(false)) => None,
+            Ok(Err(TaskError::Terminated)) if closed => Some(Err(Error::Closed)),
+            Ok(Err(TaskError::Terminated)) if Instant::now() >= deadline => {
+                Some(Err(Error::Timeout))
+            }
+            Ok(Err(TaskError::Terminated)) => Some(Err(Error::Failed(
+                "JavaScript execution was terminated".into(),
+            ))),
+            Ok(Err(TaskError::Failed(message))) => Some(Err(Error::Failed(message))),
+            Err(_) => {
+                drop(state);
+                State::stop(shared);
+                return false;
+            }
+        };
+        let waiter = if let Some(result) = settled {
+            state.conditions.remove(&id).map(|w| (w, result))
+        } else if Instant::now() >= deadline {
+            state
+                .conditions
+                .remove(&id)
+                .map(|w| (w, Err(Error::Timeout)))
+        } else {
+            None
+        };
+        drop(state);
+        if let Some((waiter, result)) = waiter {
+            waiter.slot.complete(result);
+        }
+        if closed {
+            return false;
+        }
+    }
+    true
 }
 
 // Engine tasks are local to this thread. New host work and shutdown wake the
@@ -153,6 +259,35 @@ pub(super) fn next_job(
                 continue;
             }
             Message::Job(job) => return Some(job),
+            Message::CheckConditions => {
+                if !check_conditions(session, shared) {
+                    return None;
+                }
+                continue;
+            }
+            Message::StartInput => {
+                if !super::input::advance(session, shared) {
+                    State::stop(shared);
+                    return None;
+                }
+                continue;
+            }
+            #[cfg(feature = "navigation")]
+            Message::StartPageFetch(id, spec) => {
+                if !super::fetch::start(session, shared, id, *spec) {
+                    State::stop(shared);
+                    return None;
+                }
+                continue;
+            }
+            #[cfg(feature = "navigation")]
+            Message::CancelPageFetch(id) => {
+                if !super::fetch::cancel(session, shared, &settings.clock, id) {
+                    State::stop(shared);
+                    return None;
+                }
+                continue;
+            }
             #[cfg(feature = "navigation")]
             Message::CancelLoad(id) => {
                 let mut state = shared.lock().unwrap();
@@ -181,12 +316,51 @@ fn next_message(
 ) -> Option<Message> {
     let mut ran_task = false;
     loop {
+        let input_wait = shared.lock().unwrap().input.next_wait();
         let delay = match session.task_wait() {
             TaskWait::Exit => return None,
-            TaskWait::Idle => return receive.recv().ok(),
+            TaskWait::Idle => {
+                if input_wait == Some(Duration::ZERO) {
+                    if !check_waiters(session, shared) {
+                        State::stop(shared);
+                        return None;
+                    }
+                    continue;
+                }
+                if shared.lock().unwrap().has_waiters() || input_wait.is_some() {
+                    let wait = input_wait
+                        .unwrap_or(Duration::from_millis(10))
+                        .min(Duration::from_millis(10));
+                    match receive.recv_timeout(wait) {
+                        Ok(job) => return Some(job),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if !check_waiters(session, shared) {
+                                State::stop(shared);
+                                return None;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                return receive.recv().ok();
+            }
+            #[cfg(feature = "navigation")]
+            TaskWait::DomContentLoaded => {
+                State::advance_load_state(shared, LoadState::DomContentLoaded);
+                if shared.lock().unwrap().has_waiters() && !check_waiters(session, shared) {
+                    State::stop(shared);
+                    return None;
+                }
+                continue;
+            }
             #[cfg(feature = "navigation")]
             TaskWait::Loaded => {
-                State::loaded(shared);
+                State::advance_load_state(shared, LoadState::Load);
+                if shared.lock().unwrap().has_waiters() && !check_waiters(session, shared) {
+                    State::stop(shared);
+                    return None;
+                }
                 continue;
             }
             TaskWait::Resources => {
@@ -198,11 +372,33 @@ fn next_message(
             }
             TaskWait::Deadline(delay) => delay,
         };
-        if !delay.is_zero() {
-            match receive.recv_timeout(delay) {
+        if input_wait == Some(Duration::ZERO) {
+            if !check_waiters(session, shared) {
+                State::stop(shared);
+                return None;
+            }
+            continue;
+        }
+        let has_waiters = shared.lock().unwrap().has_waiters();
+        let mut wait = if has_waiters {
+            delay.min(Duration::from_millis(10))
+        } else {
+            delay
+        };
+        if let Some(iw) = input_wait {
+            wait = wait.min(iw);
+        }
+        if !wait.is_zero() {
+            match receive.recv_timeout(wait) {
                 Ok(job) => return Some(job),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue, // Recheck the engine clock.
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if has_waiters && !check_waiters(session, shared) {
+                        State::stop(shared);
+                        return None;
+                    }
+                    continue; // Recheck the engine clock.
+                }
             }
         }
         // After each host command a ready task gets first turn, then offer
@@ -221,6 +417,10 @@ fn next_message(
             settings.logs.is_some(),
             None,
         ) {
+            State::stop(shared);
+            return None;
+        }
+        if shared.lock().unwrap().has_waiters() && !check_waiters(session, shared) {
             State::stop(shared);
             return None;
         }

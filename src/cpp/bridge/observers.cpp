@@ -1,4 +1,5 @@
 #include "bridge/observers.h"
+#include "bridge/effects.h"
 #include <stdexcept>
 
 namespace pyv8c::bridge {
@@ -110,6 +111,19 @@ void Notify(const Info& info) try {
       return;
     }
   }
+  while (!vm->IsExecutionTerminating()) {
+    HandleScope handles(vm);
+    std::uint64_t target = 0;
+    const char* name = nullptr;
+    bool bubbles = false;
+    ServiceReply links{};
+    if (!bindings_microtask_event(state.session, state.RealmId(ctx), &target, &name, &bubbles, &links))
+      break;
+    auto doc_val = ctx->GetEmbedderData(State::kBrands + state.view.count);
+    auto doc = doc_val->IsObject() ? doc_val.As<Object>() : ctx->Global();
+    if (links.link_count && !state.LinkObjects(ctx, doc, links)) break;
+    DispatchTrustedBubbles(state, target, name, bubbles, true);
+  }
 } catch (...) {
   auto* vm = info.GetIsolate();
   if (vm->IsExecutionTerminating()) return;
@@ -159,7 +173,7 @@ bool QueueObservation(State& state, Local<Object> observer, const ObjectLink& li
   Local<Context> ctx;
   if (document.IsEmpty() || !document->GetCreationContext().ToLocal(&ctx)) return false;
   Context::Scope scope(ctx);
-  if (link.anchor) {
+  if (!observer.IsEmpty() && link.anchor) {
     auto record = state.Lookup(link.anchor);
     if (record.IsEmpty() || Pins(observer)->Add(ctx, record).IsEmpty()) return false;
   }
@@ -168,14 +182,21 @@ bool QueueObservation(State& state, Local<Object> observer, const ObjectLink& li
   if (link.kind == ObjectLink::Enqueue) {
     auto* queue = ctx->GetMicrotaskQueue();
     if (!queue) return false;
-    auto pending = Set::New(vm);
-    Local<Function> task;
-    if (!Function::New(ctx, Notify, pending, 0, ConstructorBehavior::kThrow).ToLocal(&task)) return false;
-    ctx->SetEmbedderData(key, pending);
-    queue->EnqueueMicrotask(vm, task);
+    auto existing = ctx->GetEmbedderData(key);
+    Local<Set> pending;
+    if (existing->IsSet()) {
+      pending = existing.As<Set>();
+    } else {
+      pending = Set::New(vm);
+      Local<Function> task;
+      if (!Function::New(ctx, Notify, pending, 0, ConstructorBehavior::kThrow).ToLocal(&task)) return false;
+      ctx->SetEmbedderData(key, pending);
+      queue->EnqueueMicrotask(vm, task);
+    }
+    return observer.IsEmpty() || !pending->Add(ctx, observer).IsEmpty();
   }
   auto pending = ctx->GetEmbedderData(key);
-  return pending->IsSet() && !pending.As<Set>()->Add(ctx, observer).IsEmpty();
+  return pending->IsSet() && (observer.IsEmpty() || !pending.As<Set>()->Add(ctx, observer).IsEmpty());
 }
 
 void ResetObservers(State& state, Local<Context> ctx, bool retiring) noexcept {

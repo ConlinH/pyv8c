@@ -44,13 +44,16 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
     let binding = s.messages.take_endpoint(target, realm)?;
     let mut packet = broker().receive(binding.endpoint)?;
     crate::diagnostics::runtime_log!(crate::diagnostics::Reporter::for_session(s), 0, "message.delivery", {"realm":realm,"target":target,"bytes":packet.bytes.len(),"ports":packet.ports.len()});
-    let failed = packet.finish == Some(true);
+    let has_error_info = packet.error_info.is_some();
+    let failed = packet.finish == Some(true) || has_error_info;
     let event_name = if failed { "error" } else { "message" };
-    let brand = match s
-        .plan
-        .classes
-        .get(if failed { "Event" } else { "MessageEvent" })
-    {
+    let brand = match s.plan.classes.get(if has_error_info {
+        "ErrorEvent"
+    } else if failed {
+        "Event"
+    } else {
+        "MessageEvent"
+    }) {
         Some(brand) => *brand,
         None => {
             broker().discard(std::mem::take(&mut packet.ports));
@@ -69,7 +72,14 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
         objects.push(object);
     }
     let event_kind = event_name.encode_utf16().collect::<Vec<_>>();
-    let event = if failed {
+    let event = if let Some(info) = packet.error_info.take() {
+        let time_stamp = s
+            .timelines
+            .get(&realm)
+            .and_then(|t| t.clock.read("now"))
+            .unwrap_or(0.0);
+        events::error_event(&event_kind, false, true, false, time_stamp, info)
+    } else if failed {
         events::event(&event_kind, false, false, false, false)
     } else {
         events::message_event(&event_kind)
@@ -95,7 +105,7 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
     let event_handle = s.insert(event);
     let origin = packet.origin.encode_utf16().collect::<Vec<_>>();
     let source = match s.messages.handles.get(&target).map(|binding| binding.kind) {
-        Some(Kind::Port) => 0,
+        Some(Kind::Port) | Some(Kind::Broadcast) => 0,
         // DedicatedWorker is not a MessageEventSource. A message delivered
         // from its owner to a Window therefore has a null source in Chrome.
         Some(Kind::Worker) => 0,
@@ -108,9 +118,14 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
             .unwrap_or(0),
     };
     if !failed {
-        s.messages
-            .event_meta
-            .insert(event_handle, EventMeta { origin, source });
+        s.messages.event_meta.insert(
+            event_handle,
+            EventMeta {
+                origin,
+                last_event_id: Vec::new(),
+                source,
+            },
+        );
     }
     s.messages.leases.insert(
         event_handle,
@@ -154,4 +169,29 @@ unsafe extern "C" fn bindings_finish_message(s: *mut Session, event: u64) {
     {
         s.messages.drain_finished(lease.target);
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bindings_finish_error_event(s: *mut Session, _realm: u32, event: u64) -> bool {
+    let Some(s) = (unsafe { s.as_mut() }) else {
+        return false;
+    };
+    let Some((endpoint, _)) = s.messages.worker else {
+        return true;
+    };
+    let Some(state) = s.objects.get(&event).and_then(events::state) else {
+        return false;
+    };
+    if !state.default_prevented
+        && let Some(info) = state.error.clone()
+    {
+        broker().send(
+            endpoint ^ 1,
+            Packet {
+                error_info: Some(info),
+                ..Default::default()
+            },
+        );
+    }
+    true
 }

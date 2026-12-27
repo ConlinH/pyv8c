@@ -103,6 +103,23 @@ impl Session {
             io: Mutex::default(),
         })))
     }
+    pub fn with_reconfigured(
+        &self,
+        environment: Environment,
+        config: TransportConfig,
+        interceptor: Option<Hook>,
+        loader: Option<Hook>,
+    ) -> Result<Self> {
+        Ok(Self(Arc::new(Profile {
+            dispatch: tracing::dispatcher::get_default(Clone::clone),
+            hooks: Hooks::new(interceptor, loader)?,
+            environment,
+            config,
+            closed: Cancel::default(),
+            jar: self.0.jar.clone(),
+            io: Mutex::default(),
+        })))
+    }
     /// Scope construction so hooks and async work inherit the Browser subscriber.
     pub fn with_log_dispatch<T>(dispatch: &tracing::Dispatch, create: impl FnOnce() -> T) -> T {
         tracing::dispatcher::with_default(dispatch, create)

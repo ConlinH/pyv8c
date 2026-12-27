@@ -107,6 +107,9 @@ impl Session {
         let kind = tree[node]
             .attr("type")
             .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
         if !matches!(
@@ -116,6 +119,17 @@ impl Session {
                 | "application/ecmascript"
                 | "text/ecmascript"
                 | "application/x-javascript"
+                | "application/x-ecmascript"
+                | "text/javascript1.0"
+                | "text/javascript1.1"
+                | "text/javascript1.2"
+                | "text/javascript1.3"
+                | "text/javascript1.4"
+                | "text/javascript1.5"
+                | "text/jscript"
+                | "text/livescript"
+                | "text/x-ecmascript"
+                | "text/x-javascript"
         ) {
             return;
         }
@@ -160,11 +174,22 @@ impl Session {
         }
         scripts.pending.insert(id, (node, true));
         run.push(Operation::Retain(realm, node, id));
+        if src.trim().is_empty() {
+            scripts.complete(id, None);
+            return;
+        }
         let Ok(url) = resolve(&src, Some(&tree.base_uri(node))) else {
             scripts.complete(id, None);
             return;
         };
         match url.scheme() {
+            "data" => {
+                let source = pyv8c_web::http::decode_data_url(url.as_str()).map(|bytes| {
+                    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+                    (url.into(), String::from_utf8_lossy(body).into_owned())
+                });
+                scripts.complete(id, source);
+            }
             "blob" => {
                 let content = self
                     .timelines

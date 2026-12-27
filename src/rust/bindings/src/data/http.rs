@@ -6,7 +6,7 @@ use super::{Action, Arg, Input, Inputs, Return, Session, result::Read};
 use Input::*;
 use pyv8c_web::{
     binary::Blob,
-    http::{self, Guard, Headers, Request, Response},
+    http::{self, Guard, Headers, Request, Response, form_data::FormData},
     values::{Mode, Params},
 };
 
@@ -14,6 +14,7 @@ pub(super) const BODY: Input = AsAny(&Nullable(&Union(&[
     Buffer,
     View,
     Native("Blob"),
+    Native("FormData"),
     Native("URLSearchParams"),
     Text,
 ])));
@@ -66,7 +67,7 @@ pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs
         ("Request" | "Response", "headers" | "bodyUsed", Get) => &[],
         (
             "Request" | "Response",
-            "clone" | "arrayBuffer" | "bytes" | "text" | "json" | "blob",
+            "clone" | "arrayBuffer" | "bytes" | "text" | "json" | "blob" | "formData",
             Method,
         ) => &[],
         _ => return None,
@@ -115,6 +116,9 @@ pub(super) fn body(session: &mut Session, arg: &Arg<'_>) -> Result<Option<Blob>,
                     params.serialize().into_bytes(),
                     "application/x-www-form-urlencoded;charset=UTF-8",
                 ))
+            } else if let Some(fd) = FormData::from_object(item) {
+                let (ct, bytes) = fd.serialize_multipart();
+                Some(Blob::from_bytes(bytes, &ct))
             } else {
                 Some(
                     Blob::get(item)
@@ -284,6 +288,18 @@ fn consume(session: &mut Session, key: &str, id: u64) -> Option<Return> {
             let blob = body.into_body(mime);
             Return::Object(session.insert(blob.into_object()))
         }
+        "formData" => {
+            let ct = if let Some(h) = headers_id {
+                list(session, h)?
+            } else {
+                headers
+            }
+            .get("content-type");
+            match FormData::parse_body(body.bytes(), ct) {
+                Ok(fd) => Return::Object(session.insert(fd.object())),
+                Err(msg) => Return::TypeError(msg),
+            }
+        }
         _ => return None,
     })
 }
@@ -306,7 +322,7 @@ pub(super) fn execute(
     if !matches!(action, Action::Construct | Action::Static)
         && matches!(
             key,
-            "bodyUsed" | "text" | "json" | "bytes" | "arrayBuffer" | "blob"
+            "bodyUsed" | "text" | "json" | "bytes" | "arrayBuffer" | "blob" | "formData"
         )
     {
         return consume(session, key, receiver);

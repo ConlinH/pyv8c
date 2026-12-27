@@ -2,10 +2,17 @@
 //! same lock as submission/close. Never hold that lock across V8 or I/O.
 mod execution;
 #[cfg(feature = "navigation")]
+mod fetch;
+mod input;
+#[cfg(feature = "navigation")]
 mod navigation;
 mod resources;
 #[cfg(feature = "navigation")]
 mod worker;
+
+#[cfg(feature = "navigation")]
+pub use fetch::{PageFetchBody, PageFetchSpec};
+pub use input::{InputSpec, MouseButton};
 
 use crate::{
     Override,
@@ -22,12 +29,50 @@ use pyv8c_core::{Cancel, Document, Request, Response, Session as Network};
 #[cfg(not(feature = "navigation"))]
 type Network = std::convert::Infallible;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     ffi::CString,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+thread_local! {
+    static OWNER_STOPPED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn is_owner_stopped() -> bool {
+    OWNER_STOPPED.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    })
+}
+
+pub(crate) struct OwnerStoppedGuard(Option<Arc<AtomicBool>>);
+impl OwnerStoppedGuard {
+    pub(crate) fn install(flag: Arc<AtomicBool>) -> Self {
+        let prev = OWNER_STOPPED.with(|slot| slot.borrow_mut().replace(flag));
+        Self(prev)
+    }
+}
+impl Drop for OwnerStoppedGuard {
+    fn drop(&mut self) {
+        OWNER_STOPPED.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoadState {
+    #[default]
+    Commit,
+    DomContentLoaded,
+    Load,
+}
 
 #[derive(Debug, Clone)]
 pub enum Error {
@@ -87,18 +132,25 @@ struct Settings {
     environment: Option<CString>,
     #[cfg(feature = "navigation")]
     network: Option<Network>,
+    profile_state: Option<Arc<crate::ProfileState>>,
     pub(crate) logs: Option<Arc<LogContext>>,
 }
 
 enum Message {
     Wake(Arc<Notice>),
     Job(Job),
+    CheckConditions,
+    StartInput,
     #[cfg(feature = "navigation")]
     // Keep the command channel compact: response metadata must not enlarge
     // every script job's slot. The payload is already detached and movable.
     Resource(Box<resources::Delivery>),
     #[cfg(feature = "navigation")]
     CancelLoad(OperationId),
+    #[cfg(feature = "navigation")]
+    StartPageFetch(OperationId, Box<fetch::PageFetchSpec>),
+    #[cfg(feature = "navigation")]
+    CancelPageFetch(OperationId),
 }
 struct Job {
     id: OperationId,
@@ -107,12 +159,30 @@ struct Job {
 }
 enum Work {
     Script(String, Option<String>),
+    ScriptJson(String, Option<String>),
     Diagnostics(bool),
     Trace(String),
     #[cfg(feature = "navigation")]
-    Commit(Box<Document>, Cancel, Instant),
+    Commit(Box<Document>, Cancel, Instant, LoadState),
     #[cfg(feature = "navigation")]
     Replace,
+}
+#[derive(Clone)]
+enum Condition {
+    Expression(String),
+    Selector(String),
+}
+struct ConditionWaiter {
+    condition: Condition,
+    deadline: Instant,
+    slot: Arc<Slot<()>>,
+    _watch: Option<Watch>,
+}
+#[cfg(feature = "navigation")]
+struct LoadWaiter {
+    target: LoadState,
+    slot: Arc<Slot<()>>,
+    _watch: Option<Watch>,
 }
 struct Waiting {
     reply: ReplyTarget,
@@ -166,12 +236,20 @@ pub(super) struct WorkerOwner {
     pub owner: Shared,
     pub thread: JoinHandle<()>,
 }
-#[derive(Default)]
 pub(crate) struct State {
     pending: Option<Arc<mpsc::Sender<Message>>>,
+    stopped: Arc<AtomicBool>,
     active: Option<(OperationId, Interrupt)>,
     next: u64,
     jobs: HashMap<OperationId, Waiting>,
+    conditions: HashMap<OperationId, ConditionWaiter>,
+    input: input::InputState,
+    url: String,
+    origin: String,
+    #[cfg(feature = "navigation")]
+    load_state: LoadState,
+    #[cfg(feature = "navigation")]
+    load_waiters: HashMap<OperationId, LoadWaiter>,
     #[cfg(feature = "navigation")]
     navigation: Option<(OperationId, Cancel)>,
     #[cfg(feature = "navigation")]
@@ -179,13 +257,58 @@ pub(crate) struct State {
     #[cfg(feature = "navigation")]
     requests: HashMap<OperationId, RequestTicket>,
     #[cfg(feature = "navigation")]
+    page_fetches: HashMap<OperationId, fetch::PageFetchWaiter>,
+    #[cfg(feature = "navigation")]
     generation: u64,
     #[cfg(feature = "navigation")]
     resources: HashMap<u64, resources::Ticket>,
     #[cfg(feature = "navigation")]
     workers: HashMap<u64, WorkerOwner>,
 }
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            stopped: Arc::new(AtomicBool::new(false)),
+            active: None,
+            next: 0,
+            jobs: HashMap::new(),
+            conditions: HashMap::new(),
+            input: input::InputState::default(),
+            url: String::new(),
+            origin: String::new(),
+            #[cfg(feature = "navigation")]
+            load_state: LoadState::default(),
+            #[cfg(feature = "navigation")]
+            load_waiters: HashMap::new(),
+            #[cfg(feature = "navigation")]
+            navigation: None,
+            #[cfg(feature = "navigation")]
+            loading: None,
+            #[cfg(feature = "navigation")]
+            requests: HashMap::new(),
+            #[cfg(feature = "navigation")]
+            page_fetches: HashMap::new(),
+            #[cfg(feature = "navigation")]
+            generation: 0,
+            #[cfg(feature = "navigation")]
+            resources: HashMap::new(),
+            #[cfg(feature = "navigation")]
+            workers: HashMap::new(),
+        }
+    }
+}
 impl State {
+    fn has_waiters(&self) -> bool {
+        #[cfg(feature = "navigation")]
+        {
+            !self.conditions.is_empty() || !self.page_fetches.is_empty() || self.input.has_pending()
+        }
+        #[cfg(not(feature = "navigation"))]
+        {
+            !self.conditions.is_empty() || self.input.has_pending()
+        }
+    }
     fn send_job(&self, job: Job) -> bool {
         self.pending
             .as_ref()
@@ -197,6 +320,10 @@ impl State {
         let wake = Wake(Arc::downgrade(&pending), Arc::default());
         let state = Arc::new(Mutex::new(Self {
             pending: Some(pending),
+            url: "about:blank".into(),
+            origin: "null".into(),
+            #[cfg(feature = "navigation")]
+            load_state: LoadState::Load,
             #[cfg(feature = "navigation")]
             generation: 1,
             ..Self::default()
@@ -204,24 +331,44 @@ impl State {
         (state, receive, wake)
     }
     #[cfg(feature = "navigation")]
-    fn committed(shared: &Shared, load: Option<Load>) -> u64 {
+    fn committed(
+        shared: &Shared,
+        meta: crate::engine::DocumentMeta,
+        load_state: LoadState,
+        load: Option<Load>,
+        navigation_id: Option<OperationId>,
+    ) -> (u64, bool) {
         // Only a successful engine commit retires the previous document.
         // A request either wins the race to deliver, or is removed here.
         let mut state = shared.lock().unwrap();
-        state.loading = load;
-        if let Some(load) = &state.loading
-            && !state.current(load.id)
-        {
-            // Cancellation can win while the engine installs the new Context.
-            state.wake_cancel(load.id);
-        }
+        state.url = meta.url;
+        state.origin = meta.origin;
+        state.load_state = load_state;
+        let keep = navigation_id.is_none_or(|id| state.current(id));
+        state.loading = if keep { load } else { None };
         state.generation += 1;
         let generation = state.generation;
         state.retire_resources();
         let stale = std::mem::take(&mut state.requests);
+        let stale_fetches = std::mem::take(&mut state.page_fetches);
+        let stale_waiters = std::mem::take(&mut state.load_waiters);
+        let stale_conditions = std::mem::take(&mut state.conditions);
+        let stale_inputs = state.input.retire_all();
         drop(state);
         RequestTicket::retire(stale, Error::StaleDocument);
-        generation
+        for waiter in stale_fetches.into_values() {
+            waiter.slot.complete(Err(Error::StaleDocument));
+        }
+        for waiter in stale_waiters.into_values() {
+            waiter.slot.complete(Err(Error::StaleDocument));
+        }
+        for waiter in stale_conditions.into_values() {
+            waiter.slot.complete(Err(Error::StaleDocument));
+        }
+        for gesture in stale_inputs {
+            gesture.slot.complete(Err(Error::StaleDocument));
+        }
+        (generation, keep)
     }
     fn ticket(&mut self) -> Result<OperationId, Error> {
         if in_callback() {
@@ -278,28 +425,47 @@ impl State {
         self.jobs.remove(&ticket)
     }
     #[cfg(feature = "navigation")]
-    fn loaded(shared: &Shared) {
+    fn advance_load_state(shared: &Shared, reached: LoadState) {
         let mut state = shared.lock().unwrap();
-        let Some(load) = state.loading.take() else {
-            return;
-        };
-        if !state.current(load.id) {
-            return;
+        if reached > state.load_state {
+            state.load_state = reached;
         }
-        state.navigation = None;
-        let waiting = state.jobs.remove(&load.id);
-        drop(state);
-        tracing::debug!(
-            operation_id = load.id.0,
-            timed_out = Instant::now() >= load.deadline,
-            "navigation.finished"
-        );
-        if let Some(waiting) = waiting {
-            waiting.complete(if Instant::now() >= load.deadline {
-                Err(Error::Timeout)
+        let current_state = state.load_state;
+        let ready_waiters: Vec<_> = state
+            .load_waiters
+            .extract_if(|_, waiter| waiter.target <= current_state)
+            .map(|(_, waiter)| waiter)
+            .collect();
+        let finished = if state
+            .loading
+            .as_ref()
+            .is_some_and(|load| load.wait_until <= current_state)
+        {
+            let load = state.loading.take().unwrap();
+            if state.current(load.id) {
+                state.navigation = None;
+                let waiting = state.jobs.remove(&load.id);
+                Some((load, waiting))
             } else {
-                Ok(load.url)
-            });
+                None
+            }
+        } else {
+            None
+        };
+        drop(state);
+        for waiter in ready_waiters {
+            waiter.slot.complete(Ok(()));
+        }
+        if let Some((load, waiting)) = finished {
+            let timed_out = Instant::now() >= load.deadline;
+            tracing::debug!(operation_id = load.id.0, timed_out, "navigation.finished");
+            if let Some(waiting) = waiting {
+                waiting.complete(if timed_out {
+                    Err(Error::Timeout)
+                } else {
+                    Ok(load.url)
+                });
+            }
         }
     }
     #[cfg(feature = "navigation")]
@@ -310,6 +476,30 @@ impl State {
     }
     pub(crate) fn abort(shared: &Shared, id: OperationId, error: Error) {
         let mut state = shared.lock().unwrap();
+        if let Some(waiter) = state.conditions.remove(&id) {
+            state.interrupt(id);
+            drop(state);
+            return waiter.slot.complete(Err(error));
+        }
+        if let Some(gesture) = state.input.remove(id) {
+            state.interrupt(id);
+            drop(state);
+            return gesture.slot.complete(Err(error));
+        }
+        #[cfg(feature = "navigation")]
+        if let Some(waiter) = state.page_fetches.remove(&id) {
+            state.interrupt(id);
+            if let Some(sender) = &state.pending {
+                let _ = sender.send(Message::CancelPageFetch(id));
+            }
+            drop(state);
+            return waiter.slot.complete(Err(error));
+        }
+        #[cfg(feature = "navigation")]
+        if let Some(waiter) = state.load_waiters.remove(&id) {
+            drop(state);
+            return waiter.slot.complete(Err(error));
+        }
         #[cfg(feature = "navigation")]
         if let Some(ticket) = state.requests.remove(&id) {
             drop(state);
@@ -336,6 +526,7 @@ impl State {
         if state.pending.take().is_none() {
             return;
         }
+        state.stopped.store(true, Ordering::Release);
         #[cfg(feature = "navigation")]
         if let Some((_, cancel)) = state.navigation.take() {
             cancel.cancel();
@@ -344,17 +535,35 @@ impl State {
             engine.terminate();
         }
         let jobs = std::mem::take(&mut state.jobs);
+        let conditions = std::mem::take(&mut state.conditions);
+        let inputs = state.input.retire_all();
         #[cfg(feature = "navigation")]
-        let (requests, resources) = {
+        let (requests, page_fetches, resources, load_waiters) = {
             let requests = std::mem::take(&mut state.requests);
+            let page_fetches = std::mem::take(&mut state.page_fetches);
             let resources = std::mem::take(&mut state.resources)
                 .into_values()
                 .collect::<Vec<_>>();
-            (requests, resources)
+            let load_waiters = std::mem::take(&mut state.load_waiters);
+            (requests, page_fetches, resources, load_waiters)
         };
         drop(state);
         #[cfg(feature = "navigation")]
         RequestTicket::retire(requests, Error::Closed);
+        #[cfg(feature = "navigation")]
+        for waiter in page_fetches.into_values() {
+            waiter.slot.complete(Err(Error::Closed));
+        }
+        #[cfg(feature = "navigation")]
+        for waiter in load_waiters.into_values() {
+            waiter.slot.complete(Err(Error::Closed));
+        }
+        for waiter in conditions.into_values() {
+            waiter.slot.complete(Err(Error::Closed));
+        }
+        for gesture in inputs {
+            gesture.slot.complete(Err(Error::Closed));
+        }
         #[cfg(feature = "navigation")]
         for resource in resources {
             resource.cancel();
@@ -408,6 +617,7 @@ impl Owner {
             environment,
             #[cfg(feature = "navigation")]
             network: owner_network,
+            profile_state: profile_state.clone(),
             logs,
         };
         let owner_logs = settings.logs.clone();
@@ -448,9 +658,17 @@ impl Owner {
                     return;
                 }
                 #[cfg(feature = "navigation")]
-                if let Err(error) = session.commit(blank_snapshot(), Duration::ZERO) {
-                    let _ = ready.send(Err(error));
-                    return;
+                match session.commit_meta(blank_snapshot(), Duration::ZERO) {
+                    Ok(meta) => {
+                        let mut state = shared.lock().unwrap();
+                        state.url = meta.url;
+                        state.origin = meta.origin;
+                        state.load_state = LoadState::Load;
+                    }
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
                 }
                 if ready.send(Ok(())).is_err() {
                     return;
@@ -474,6 +692,128 @@ impl Owner {
         };
         result.recv().map_err(|e| e.to_string())??;
         Ok(owner)
+    }
+    pub fn url(&self) -> String {
+        self.state.lock().unwrap().url.clone()
+    }
+    pub fn origin(&self) -> String {
+        self.state.lock().unwrap().origin.clone()
+    }
+    #[cfg(feature = "navigation")]
+    pub fn wait_for_load_state(&self, target: LoadState, deadline: Instant) -> Result<(), Error> {
+        self.submit_load_state(target, deadline)?
+            .result_ref(None)
+            .copied()
+    }
+    #[cfg(feature = "navigation")]
+    pub fn submit_load_state(
+        &self,
+        target: LoadState,
+        deadline: Instant,
+    ) -> Result<Operation<()>, Error> {
+        let mut state = self.state.lock().unwrap();
+        let id = state.ticket()?;
+        let slot = Slot::new();
+        if state.load_state >= target {
+            drop(state);
+            slot.complete(Ok(()));
+            return Ok(Operation {
+                id,
+                state: Arc::downgrade(&self.state),
+                slot,
+            });
+        }
+        let watch = State::watch(&self.state, &self.clock, id, deadline, |shared, id| {
+            State::abort(shared, id, Error::Timeout)
+        })?;
+        state.load_waiters.insert(
+            id,
+            LoadWaiter {
+                target,
+                slot: slot.clone(),
+                _watch: Some(watch),
+            },
+        );
+        Ok(Operation {
+            id,
+            state: Arc::downgrade(&self.state),
+            slot,
+        })
+    }
+    pub fn evaluate_json(
+        &self,
+        source: String,
+        deadline: Option<Instant>,
+        filename: Option<String>,
+    ) -> Reply {
+        self.call(Work::ScriptJson(source, filename), deadline)
+    }
+    pub fn submit_json(
+        &self,
+        source: String,
+        deadline: Option<Instant>,
+        filename: Option<String>,
+    ) -> Result<Operation, Error> {
+        self.enqueue(Work::ScriptJson(source, filename), deadline, true)
+    }
+    pub fn wait_for(&self, expression: String, deadline: Instant) -> Result<(), Error> {
+        self.submit_wait_for(expression, deadline)?
+            .result_ref(None)
+            .copied()
+    }
+    pub fn submit_wait_for(
+        &self,
+        expression: String,
+        deadline: Instant,
+    ) -> Result<Operation<()>, Error> {
+        self.submit_condition(Condition::Expression(expression), deadline)
+    }
+    pub fn wait_for_selector(&self, selector: String, deadline: Instant) -> Result<(), Error> {
+        self.submit_wait_for_selector(selector, deadline)?
+            .result_ref(None)
+            .copied()
+    }
+    pub fn submit_wait_for_selector(
+        &self,
+        selector: String,
+        deadline: Instant,
+    ) -> Result<Operation<()>, Error> {
+        self.submit_condition(Condition::Selector(selector), deadline)
+    }
+    fn submit_condition(
+        &self,
+        condition: Condition,
+        deadline: Instant,
+    ) -> Result<Operation<()>, Error> {
+        let mut state = self.state.lock().unwrap();
+        let id = state.ticket()?;
+        let watch = State::watch(&self.state, &self.clock, id, deadline, |shared, id| {
+            State::abort(shared, id, Error::Timeout)
+        })?;
+        let slot = Slot::new();
+        state.conditions.insert(
+            id,
+            ConditionWaiter {
+                condition,
+                deadline,
+                slot: slot.clone(),
+                _watch: Some(watch),
+            },
+        );
+        let sent = state
+            .pending
+            .as_ref()
+            .is_some_and(|send| send.send(Message::CheckConditions).is_ok());
+        drop(state);
+        if !sent {
+            State::abort(&self.state, id, Error::Closed);
+            return Err(Error::Closed);
+        }
+        Ok(Operation {
+            id,
+            state: Arc::downgrade(&self.state),
+            slot,
+        })
     }
     pub fn evaluate(
         &self,

@@ -53,15 +53,97 @@ fn get(
             len: state.output.len(),
             ..Default::default()
         }
-    } else if let Some(list) = state.graph.collections.get_mut(&handle) {
-        let value = match key {
-            Property::Index(i) => list.item(&state.tree, i).map(Value::Node),
-            Property::Name(name) => list.named(&state.tree, &String::from_utf16_lossy(name)),
-        }?;
+    } else if let Some(&elem) = state.graph.named_maps.get(&handle) {
+        let attr_id = match key {
+            Property::Index(i) => state.tree.materialize_attr(elem, i)?,
+            Property::Name(name) => state
+                .tree
+                .get_attr_node(elem, &String::from_utf16_lossy(name))?,
+        };
         if !read {
             return Some(());
         }
-        s.output(value)?
+        s.output(Value::Node(attr_id))?
+    } else if let Some(files) = state.graph.file_lists.get(&handle) {
+        let Property::Index(i) = key else {
+            return None;
+        };
+        let blob = files.get(i as usize)?.clone();
+        if !read {
+            return Some(());
+        }
+        let brand = s.class_id("File")?;
+        let obj_id = s.insert(blob.into_object());
+        Output {
+            kind: Kind::Object,
+            brand,
+            handle: obj_id,
+            ..Default::default()
+        }
+    } else if let Some(&node) = state.graph.class_lists.get(&handle) {
+        let Property::Index(i) = key else {
+            return None;
+        };
+        let token = state.tree.class_tokens(node).into_iter().nth(i as usize)?;
+        if !read {
+            return Some(());
+        }
+        state.output.clear();
+        state.output.extend(token.encode_utf16());
+        Output {
+            kind: Kind::String,
+            ptr: state.output.as_ptr(),
+            len: state.output.len(),
+            ..Default::default()
+        }
+    } else if let Some(&node) = state.graph.datasets.get(&handle) {
+        let name = match key {
+            Property::Index(i) => i.to_string(),
+            Property::Name(units) => String::from_utf16_lossy(units),
+        };
+        let value = state.tree.dataset_get(node, &name)?;
+        if !read {
+            return Some(());
+        }
+        state.output.clear();
+        state.output.extend(value.encode_utf16());
+        Output {
+            kind: Kind::String,
+            ptr: state.output.as_ptr(),
+            len: state.output.len(),
+            ..Default::default()
+        }
+    } else if let Some(list) = state.graph.collections.get_mut(&handle) {
+        let val = match key {
+            Property::Index(i) => Value::Node(list.item(&state.tree, i)?),
+            Property::Name(name) => {
+                list.named_value(&state.tree, &String::from_utf16_lossy(name))?
+            }
+        };
+        if !read {
+            return Some(());
+        }
+        s.output(val)?
+    } else if let Some(&node) = state.graph.nodes.get(&handle) {
+        let val = if state.tree.is_html_tag(node, "form") {
+            match key {
+                Property::Index(i) => Value::Node(state.tree.form_control_at(node, i)?),
+                Property::Name(name) => state
+                    .tree
+                    .form_named_item(node, &String::from_utf16_lossy(name))?,
+            }
+        } else if state.tree.is_html_tag(node, "select") {
+            let Property::Index(i) = key else {
+                return None;
+            };
+            Value::Node(state.tree.select_option_at(node, i)?)
+        } else {
+            return None;
+        };
+        if !read {
+            return Some(());
+        }
+        s.output(val)?
     } else if !read {
         return match key {
             Property::Index(i) => {
@@ -161,6 +243,30 @@ unsafe extern "C" fn bindings_set_named(
                 };
                 return Some(());
             }
+            if let Some(&node) = s.services.graph.datasets.get(&handle) {
+                let key = String::from_utf16_lossy(name);
+                s.services.graph.links.clear();
+                let res = match input.tag {
+                    tag::MISSING => {
+                        s.services.tree.dataset_delete(node, &key);
+                        Ok(())
+                    }
+                    tag::NULL => s.services.tree.dataset_set(node, &key, "null"),
+                    tag::TEXT => {
+                        let val = String::from_utf16_lossy(unsafe {
+                            units(input.ptr, input.len as usize)
+                        }?);
+                        s.services.tree.dataset_set(node, &key, &val)
+                    }
+                    _ => return None,
+                };
+                *out = match res {
+                    Ok(()) => Output::default(),
+                    Err(err) => s.output(Value::Throw(err))?,
+                };
+                s.finish_links(out)?;
+                return Some(());
+            }
             let name = String::from_utf16_lossy(name);
             let value = match input.tag {
                 tag::NULL => String::new(), // LegacyNullToEmptyString
@@ -195,6 +301,84 @@ extern "C" fn bindings_keys(s: &mut Session, handle: u64, names: bool, out: &mut
                     }
                 };
                 return Some(());
+            }
+            if let Some(&elem) = state.graph.named_maps.get(&handle) {
+                *out = if names {
+                    let keys = state.tree.attribute_names(elem);
+                    super::string_list(&mut state.output, keys.iter().map(|s| s.encode_utf16()))?
+                } else {
+                    Output {
+                        kind: Kind::Number,
+                        number: state.tree.attr_count(elem) as f64,
+                        ..Default::default()
+                    }
+                };
+                return Some(());
+            }
+            if let Some(files) = state.graph.file_lists.get(&handle) {
+                if names {
+                    return None;
+                }
+                *out = Output {
+                    kind: Kind::Number,
+                    number: files.len() as f64,
+                    ..Default::default()
+                };
+                return Some(());
+            }
+            if let Some(&node) = state.graph.class_lists.get(&handle) {
+                if names {
+                    return None;
+                }
+                *out = Output {
+                    kind: Kind::Number,
+                    number: state.tree.class_tokens(node).len() as f64,
+                    ..Default::default()
+                };
+                return Some(());
+            }
+            if let Some(&node) = state.graph.datasets.get(&handle) {
+                *out = if names {
+                    let keys = state.tree.dataset_keys(node);
+                    super::string_list(&mut state.output, keys.iter().map(|s| s.encode_utf16()))?
+                } else {
+                    Output {
+                        kind: Kind::Number,
+                        number: 0.,
+                        ..Default::default()
+                    }
+                };
+                return Some(());
+            }
+            if let Some(&node) = state.graph.nodes.get(&handle) {
+                if state.tree.is_html_tag(node, "form") {
+                    *out = if names {
+                        let keys = state.tree.form_control_names(node);
+                        super::string_list(
+                            &mut state.output,
+                            keys.iter().map(|s| s.encode_utf16()),
+                        )?
+                    } else {
+                        Output {
+                            kind: Kind::Number,
+                            number: state.tree.form_controls_len(node) as f64,
+                            ..Default::default()
+                        }
+                    };
+                    return Some(());
+                }
+                if state.tree.is_html_tag(node, "select") {
+                    if names {
+                        return None;
+                    }
+                    *out = Output {
+                        kind: Kind::Number,
+                        number: state.tree.select_options_len(node) as f64,
+                        ..Default::default()
+                    };
+                    return Some(());
+                }
+                return None;
             }
             let Some(list) = state.graph.collections.get_mut(&handle) else {
                 *out = s.style_keys(handle, names)?;

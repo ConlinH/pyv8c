@@ -20,6 +20,28 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+ENGINE_LIB = (
+    "pyv8c_engine.dll"
+    if sys.platform == "win32"
+    else "libpyv8c_engine.dylib"
+    if sys.platform == "darwin"
+    else "libpyv8c_engine.so"
+)
+
+
+def _find_extension(package_files):
+    if sys.platform == "win32":
+        if "_pyv8c.pyd" not in package_files:
+            raise ValueError("Missing _pyv8c.pyd in wheel")
+        return "_pyv8c.pyd"
+    matches = sorted(
+        name for name in package_files if name.startswith("_pyv8c") and name.endswith(".so")
+    )
+    if len(matches) != 1:
+        raise ValueError(f"Expected one _pyv8c*.so extension in wheel, got {matches}")
+    return matches[0]
+
+
 def wheel_inputs(path):
     with zipfile.ZipFile(path) as wheel:
         names = [n for n in wheel.namelist() if not n.endswith("/")]
@@ -28,14 +50,17 @@ def wheel_inputs(path):
             for n in names
         ):
             raise ValueError("Unexpected package layout")
-        binaries = {n for n in names if n.lower().endswith((".pyd", ".dll"))}
-        if binaries != {"pyv8c/_pyv8c.pyd", "pyv8c/pyv8c_engine.dll"}:
-            raise ValueError(f"Unexpected wheel binaries: {binaries}")
-        return {
+        binaries = {n for n in names if n.lower().endswith((".pyd", ".dll", ".dylib", ".so"))}
+        inputs = {
             n.removeprefix("pyv8c/"): hashlib.sha256(wheel.read(n)).hexdigest()
             for n in names
             if n.startswith("pyv8c/")
         }
+        extension = _find_extension(inputs)
+        expected = {f"pyv8c/{extension}", f"pyv8c/{ENGINE_LIB}"}
+        if binaries != expected:
+            raise ValueError(f"Unexpected wheel binaries: {binaries}")
+        return inputs
 
 
 def installed_tests(wheel, sha256, dependencies, report):
@@ -56,9 +81,10 @@ def installed_tests(wheel, sha256, dependencies, report):
     from pyv8c import _pyv8c
 
     extension = Path(_pyv8c.__file__).resolve()
+    extension_name = _find_extension(inputs)
     if (
         Path(pyv8c.__file__).resolve() != package / "__init__.py"
-        or extension != package / "_pyv8c.pyd"
+        or extension != package / extension_name
         or before == free
         or sys._is_gil_enabled() != before
     ):
@@ -84,7 +110,7 @@ def installed_tests(wheel, sha256, dependencies, report):
         gil_before=before,
         gil_after=sys._is_gil_enabled(),
         extension=str(extension),
-        extension_sha256=inputs["_pyv8c.pyd"],
+        extension_sha256=inputs[extension_name],
         abi=_pyv8c.__name__,
         inputs=inputs,
         sha256=sha256,
@@ -97,12 +123,24 @@ def installed_tests(wheel, sha256, dependencies, report):
 
 
 def run(interpreter, wheel, sha256, folder, env, entry):
-    dependencies = interpreter.parents[1] / "Lib/site-packages"
+    dependencies = Path(
+        subprocess.check_output(
+            [
+                str(interpreter),
+                "-I",
+                "-c",
+                'import sysconfig; print(sysconfig.get_path("purelib"))',
+            ],
+            env=env,
+            text=True,
+            timeout=15,
+        ).strip()
+    ).resolve()
     if not (dependencies / "pytest/__init__.py").is_file():
         raise FileNotFoundError(f"Missing offline pytest: {dependencies}")
     command = [str(interpreter), "-I", "-m", "venv", "--without-pip", str(folder)]
     subprocess.run(command, env=env, check=True, timeout=30)
-    installed = folder / "Scripts/python.exe"
+    installed = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     subprocess.run(
         [
             "uv",
@@ -150,15 +188,20 @@ def run(interpreter, wheel, sha256, folder, env, entry):
         output, _ = process.communicate(timeout=120)
     except subprocess.TimeoutExpired:
         entry["timeout"] = True
-        cleanup = subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=10,
-        )
-        entry["cleanup_status"] = cleanup.returncode
-        entry["cleanup_output"] = cleanup.stdout + cleanup.stderr
+        if sys.platform == "win32":
+            cleanup = subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=10,
+            )
+            entry["cleanup_status"] = cleanup.returncode
+            entry["cleanup_output"] = cleanup.stdout + cleanup.stderr
+        else:
+            process.kill()
+            entry["cleanup_status"] = 0
+            entry["cleanup_output"] = ""
         entry["output"] = process.communicate(timeout=10)[0]
         raise
     entry.update(returncode=process.returncode, elapsed=time.monotonic() - start, output=output)
@@ -208,10 +251,11 @@ def main():
         for args_ in (["check", "--no-cache"], ["format", "--check", "--no-cache"]):
             subprocess.run(["ruff", *args_, *paths], cwd=ROOT, env=env, check=True, timeout=30)
         for interpreter in args.python:
-            entry = {"interpreter": str(interpreter.resolve())}
+            interpreter_path = Path(os.path.abspath(interpreter))
+            entry = {"interpreter": str(interpreter_path)}
             record["runs"].append(entry)
             with tempfile.TemporaryDirectory(dir=out.parent, prefix="pytest-") as work:
-                run(interpreter.resolve(), wheel, record["sha256"], Path(work), env, entry)
+                run(interpreter_path, wheel, record["sha256"], Path(work), env, entry)
         a, b = record["runs"]
         if {a["free_threaded"], b["free_threaded"]} != {True, False}:
             raise AssertionError("Expected standard and free-threaded interpreters")

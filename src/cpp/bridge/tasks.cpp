@@ -108,6 +108,11 @@ bool Settle(State& state, Local<Context> ctx, std::uint64_t ticket, const DataRe
     if (!String::NewFromUtf8(vm, static_cast<const char*>(out.data), NewStringType::kNormal,
                              static_cast<int>(out.size)).ToLocal(&message)) return false;
     return resolver->Reject(ctx, Exception::TypeError(message)).FromMaybe(false);
+  } else if (out.kind == DataReply::Boolean) {
+    value = Boolean::New(vm, out.handle != 0);
+  } else if (out.kind == DataReply::Json) {
+    auto text = DataValue(vm, out);
+    if (text.IsEmpty() || !JSON::Parse(ctx, text.As<String>()).ToLocal(&value)) return false;
   } else {
     value = DataValue(vm, out);
   }
@@ -215,7 +220,11 @@ Result Bindings::RunTask(Realm& realm) {
       v8::String::Utf8Value text(vm, message->Get());
       if (*text) error.assign(*text, text.length());
     }
-    caught.Reset();
+    if (caught.HasCaught()) {
+      bridge::ReportUncaughtError(*state_, ctx, caught, {}, true);
+    } else {
+      caught.Reset();
+    }
   }
   // Keep the Rust firing scope through the checkpoint. A Promise can clear
   // the current interval or register another nested timer.

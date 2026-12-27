@@ -154,14 +154,14 @@ def test_trace_toggle_survives_navigation_and_keeps_generation():
 def test_trace_writer_drains_published_records_after_host_process_exit(tmp_path):
     path = tmp_path / "trace.jsonl"
     code = (
+        "import ctypes, os, sys; "
         "from pyv8c import Browser,LogConfig; "
         f"b=Browser(trace=True,log=LogConfig(output={str(path)!r},format='jsonl')); "
         "p=b.new_page(); p.evaluate('navigator.language',filename='crash.js'); "
-        "ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0)"
+        "ctypes.windll.kernel32.TerminateProcess(ctypes.windll.kernel32.GetCurrentProcess(), 0) "
+        "if sys.platform == 'win32' else os._exit(0)"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", "import ctypes; " + code], capture_output=True, timeout=30
-    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and (

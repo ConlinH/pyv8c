@@ -1,13 +1,15 @@
-//! Shared memory layout and Windows handle ownership for both processes.
+//! Shared memory layout and OS handle ownership for both processes.
 use super::super::{Error, Event};
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::{
-    ffi::c_void,
     io,
     mem::size_of,
     ptr,
     sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
@@ -129,7 +131,9 @@ impl Shared {
     }
 }
 
+#[cfg(windows)]
 pub(super) struct Handle(pub(super) HANDLE);
+#[cfg(windows)]
 impl Handle {
     pub(super) fn created(handle: HANDLE) -> io::Result<Self> {
         let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -153,6 +157,7 @@ impl Handle {
         }
     }
 }
+#[cfg(windows)]
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -162,6 +167,7 @@ impl Drop for Handle {
 }
 
 pub(super) struct Mapping {
+    #[cfg(windows)]
     pub(super) _handle: Handle,
     pub(super) base: *mut u8,
 }
@@ -204,6 +210,7 @@ impl Mapping {
         Ok(event)
     }
 }
+#[cfg(windows)]
 impl Drop for Mapping {
     fn drop(&mut self) {
         if !self.base.is_null() {
@@ -215,13 +222,26 @@ impl Drop for Mapping {
         }
     }
 }
+#[cfg(unix)]
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        if !self.base.is_null() {
+            unsafe {
+                libc::munmap(self.base.cast(), mapping_size());
+            }
+        }
+    }
+}
 
 pub(super) fn mapping_size() -> usize {
     size_of::<Shared>() + RING_BYTES
 }
+
+#[cfg(windows)]
 pub(super) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
+#[cfg(windows)]
 pub(super) fn unique_name(label: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let counter = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -233,6 +253,7 @@ pub(super) fn unique_name(label: &str) -> String {
         windows_sys::Win32::System::Threading::GetCurrentProcessId()
     })
 }
+#[cfg(windows)]
 pub(super) fn make_event(name: &str) -> io::Result<Handle> {
     let name = wide(name);
     unsafe {
@@ -240,6 +261,7 @@ pub(super) fn make_event(name: &str) -> io::Result<Handle> {
     }
     Handle::created(unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) })
 }
+#[cfg(windows)]
 pub(super) fn map_create(name: &str, host_pid: u32) -> io::Result<Mapping> {
     let name = wide(name);
     let bytes = mapping_size();
@@ -272,6 +294,7 @@ pub(super) fn map_create(name: &str, host_pid: u32) -> io::Result<Mapping> {
         base,
     })
 }
+#[cfg(windows)]
 pub(super) fn map_open(name: &str) -> io::Result<Mapping> {
     let name = wide(name);
     let map_handle =
@@ -297,6 +320,7 @@ pub(super) fn map_open(name: &str) -> io::Result<Mapping> {
     }
     Ok(mapping)
 }
+#[cfg(windows)]
 pub(super) fn open_event(name: &str) -> io::Result<Handle> {
     let name = wide(name);
     Handle::new(unsafe {
@@ -307,6 +331,7 @@ pub(super) fn open_event(name: &str) -> io::Result<Handle> {
         )
     })
 }
+#[cfg(windows)]
 pub(super) fn signal(handle: HANDLE) -> io::Result<()> {
     if unsafe { SetEvent(handle) } == 0 {
         Err(io::Error::from_raw_os_error(
@@ -316,6 +341,7 @@ pub(super) fn signal(handle: HANDLE) -> io::Result<()> {
         Ok(())
     }
 }
+#[cfg(windows)]
 pub(super) fn wait(handle: HANDLE, millis: u32) -> io::Result<bool> {
     match unsafe { WaitForSingleObject(handle, millis) } {
         WAIT_OBJECT_0 => Ok(true),
@@ -324,5 +350,233 @@ pub(super) fn wait(handle: HANDLE, millis: u32) -> io::Result<bool> {
             unsafe { GetLastError() } as i32
         )),
         _ => Err(io::Error::other("unexpected writer wait result")),
+    }
+}
+
+#[cfg(unix)]
+pub(super) use unix::*;
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::ffi::CString;
+    use std::os::fd::RawFd;
+
+    pub struct Fd(pub RawFd);
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                unsafe { libc::close(self.0) };
+            }
+        }
+    }
+
+    pub fn unique_name(_label: &str) -> String {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let counter = NEXT.fetch_add(1, Ordering::Relaxed) as u32;
+        let tick = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u32;
+        let mixed = tick ^ counter.wrapping_mul(2_654_435_761);
+        // Stay well within macOS PSHMNAMLEN (31 bytes including leading '/').
+        format!("/pvc-{:x}-{:x}", std::process::id(), mixed)
+    }
+
+    pub fn shm_unlink_quiet(name: &str) {
+        if let Ok(c_name) = CString::new(name) {
+            unsafe {
+                libc::shm_unlink(c_name.as_ptr());
+            }
+        }
+    }
+
+    pub fn map_create(name: &str, host_pid: u32) -> io::Result<Mapping> {
+        let c_name = CString::new(name)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid shm name"))?;
+        let raw = unsafe {
+            libc::shm_open(
+                c_name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600 as libc::c_uint,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = Fd(raw);
+        let bytes = mapping_size();
+        if unsafe { libc::ftruncate(fd.0, bytes as libc::off_t) } != 0 {
+            let err = io::Error::last_os_error();
+            unsafe { libc::shm_unlink(c_name.as_ptr()) };
+            return Err(err);
+        }
+        let view = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                bytes,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.0,
+                0,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            let err = io::Error::last_os_error();
+            unsafe { libc::shm_unlink(c_name.as_ptr()) };
+            return Err(err);
+        }
+        let base = view.cast::<u8>();
+        unsafe {
+            ptr::write(base.cast::<Shared>(), Shared::new(host_pid));
+        }
+        Ok(Mapping { base })
+    }
+
+    pub fn map_open(name: &str) -> io::Result<Mapping> {
+        let c_name = CString::new(name)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid shm name"))?;
+        let raw = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0 as libc::c_uint) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = Fd(raw);
+        // Unlink immediately so the shm name cannot leak even on SIGKILL.
+        unsafe { libc::shm_unlink(c_name.as_ptr()) };
+        let bytes = mapping_size();
+        let view = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                bytes,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.0,
+                0,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let mapping = Mapping {
+            base: view.cast::<u8>(),
+        };
+        let shared = mapping.shared();
+        if shared.magic != MAGIC
+            || shared.version != VERSION
+            || shared.capacity as usize != RING_BYTES
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "log writer protocol mismatch",
+            ));
+        }
+        Ok(mapping)
+    }
+
+    pub fn set_cloexec(fd: RawFd) -> io::Result<()> {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn clear_cloexec(fd: RawFd) -> io::Result<()> {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn set_nonblock(fd: RawFd) -> io::Result<()> {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn make_pipe() -> io::Result<(Fd, Fd)> {
+        let mut fds = [0 as RawFd; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = Fd(fds[0]);
+        let write = Fd(fds[1]);
+        set_cloexec(read.0)?;
+        set_cloexec(write.0)?;
+        set_nonblock(read.0)?;
+        set_nonblock(write.0)?;
+        Ok((read, write))
+    }
+
+    pub fn signal_fd(fd: RawFd, ignore_epipe: bool) -> io::Result<()> {
+        let byte = 1u8;
+        loop {
+            let written = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+            if written >= 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => return Ok(()),
+                _ if ignore_epipe && error.raw_os_error() == Some(libc::EPIPE) => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+    }
+
+    /// Drain all buffered wakeup bytes. Returns Ok(true) on EOF (peer closed).
+    pub fn drain_fd(fd: RawFd) -> io::Result<bool> {
+        let mut buf = [0u8; 64];
+        loop {
+            let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if read > 0 {
+                continue;
+            }
+            if read == 0 {
+                return Ok(true);
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => return Ok(false),
+                _ => return Err(error),
+            }
+        }
+    }
+
+    pub fn poll_fds(fds: &[RawFd], timeout_ms: i32) -> io::Result<Option<usize>> {
+        let mut pfds: Vec<libc::pollfd> = fds
+            .iter()
+            .map(|&fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let ready =
+            unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        if ready == 0 {
+            return Ok(None);
+        }
+        Ok(pfds.iter().position(|pfd| pfd.revents != 0))
     }
 }

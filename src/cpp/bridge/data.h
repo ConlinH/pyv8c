@@ -15,6 +15,7 @@ bool Settle(State&, v8::Local<v8::Context>, std::uint64_t ticket, const DataRepl
 struct DataResult final : DataReply {
   // Synchronous engine-local targets. No V8 values enter the Rust reply.
   v8::Local<v8::Uint8Array> destination;
+  v8::Local<v8::ArrayBufferView> view;
   const Parameter* fields = nullptr;
   DataResult() : DataReply{} {}
   DataResult(const DataResult&) = delete;

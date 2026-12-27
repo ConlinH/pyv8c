@@ -169,6 +169,28 @@ impl Blob {
         self
     }
 
+    /// Wrap this Blob's backing bytes as a File, preserving MIME and an existing
+    /// File's lastModified timestamp unless explicitly overridden.
+    pub fn as_file(&self, name: &str, last_modified: Option<i64>) -> Self {
+        let last_modified = last_modified
+            .or_else(|| self.file.as_ref().map(|f| f.last_modified))
+            .unwrap_or_else(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64
+            });
+        Self {
+            data: Arc::clone(&self.data),
+            range: self.range.clone(),
+            mime: Arc::clone(&self.mime),
+            file: Some(Arc::new(File {
+                name: name.to_owned(),
+                last_modified,
+            })),
+        }
+    }
+
     pub fn slice(&self, start: f64, end: f64, mime: &[u16]) -> Self {
         let len = self.range.len();
         let offset = |value: f64| {

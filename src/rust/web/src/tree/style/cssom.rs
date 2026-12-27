@@ -325,3 +325,249 @@ fn write(output: &mut String, name: &str, value: &str, important: bool) {
     }
     output.push(';');
 }
+
+/// CSSOM §2.1 CSS.escape(ident).
+pub fn escape(input: &str) -> String {
+    let mut chars = input.chars().peekable();
+    let Some(first) = chars.peek().copied() else {
+        return String::new();
+    };
+    let len = input.chars().count();
+    let mut out = String::with_capacity(input.len());
+    for (idx, ch) in input.chars().enumerate() {
+        let code = ch as u32;
+        if code == 0 {
+            out.push('\u{FFFD}');
+        } else if (0x0001..=0x001F).contains(&code)
+            || code == 0x007F
+            || (idx == 0 && ch.is_ascii_digit())
+            || (idx == 1 && first == '-' && ch.is_ascii_digit())
+        {
+            out.push('\\');
+            out.push_str(&format!("{code:x} "));
+        } else if idx == 0 && len == 1 && ch == '-' {
+            out.push_str("\\-");
+        } else if code >= 0x0080 || ch == '-' || ch == '_' || ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push('\\');
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn check_no_syntax_error(input: &mut Parser<'_>) -> bool {
+    while let Ok(tok) = input.next_including_whitespace_and_comments() {
+        match tok {
+            cssparser::Token::Function(_)
+            | cssparser::Token::ParenthesisBlock
+            | cssparser::Token::SquareBracketBlock
+            | cssparser::Token::CurlyBracketBlock => {
+                let ok = input
+                    .parse_nested_block(|nested| {
+                        if check_no_syntax_error(nested) {
+                            Ok(())
+                        } else {
+                            Err(ParseError::<()>::custom(()))
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    return false;
+                }
+            }
+            tok if tok.is_parse_error() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn supports_declaration(property: &str, value: &str, allow_important: bool) -> bool {
+    let trimmed = value.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c'));
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut p = Parser::new(trimmed);
+    if !allow_important {
+        let ok = p
+            .parse_until_before(Delimiter::Bang, |inner| {
+                if check_no_syntax_error(inner) {
+                    Ok(())
+                } else {
+                    Err(ParseError::<()>::custom(()))
+                }
+            })
+            .is_ok();
+        if !ok || !p.is_exhausted() {
+            return false;
+        }
+    } else {
+        let ok = p
+            .parse_until_before(Delimiter::Bang, |inner| {
+                if check_no_syntax_error(inner) {
+                    Ok(())
+                } else {
+                    Err(ParseError::<()>::custom(()))
+                }
+            })
+            .is_ok();
+        if !ok {
+            return false;
+        }
+        if !p.is_exhausted() && (p.try_parse(parse_important).is_err() || !p.is_exhausted()) {
+            return false;
+        }
+    }
+    let value_no_bang = if allow_important {
+        let mut p2 = Parser::new(trimmed);
+        let start = p2.position();
+        let _ = p2.parse_until_before(Delimiter::Bang, |inner| {
+            while inner.next().is_ok() {}
+            Ok::<_, ParseError<()>>(())
+        });
+        p2.slice_from(start).trim()
+    } else {
+        trimmed
+    };
+    if property.starts_with("--") && property.len() > 2 && !property.contains(char::is_whitespace) {
+        return !value_no_bang.is_empty();
+    }
+    let Some(key) = css_name(property) else {
+        return false;
+    };
+    expand(&key, value_no_bang, false).is_some()
+}
+
+pub fn supports_pair(property: &str, value: &str) -> bool {
+    supports_declaration(property, value, false)
+}
+
+fn parse_supports_in_parens(p: &mut Parser<'_>) -> Result<bool, ()> {
+    if !matches!(p.next(), Ok(cssparser::Token::ParenthesisBlock)) {
+        return Err(());
+    }
+    let mut result = false;
+    p.parse_nested_block(|inner| {
+        inner.skip_whitespace();
+        let state = inner.state();
+        if let Ok(cond) = inner.try_parse(|q| {
+            let v = parse_supports_cond(q).map_err(|_| ParseError::<()>::custom(()))?;
+            if q.is_exhausted() {
+                Ok(v)
+            } else {
+                Err(ParseError::<()>::custom(()))
+            }
+        }) {
+            result = cond;
+            return Ok(());
+        }
+        inner.reset(&state);
+        let prop = inner
+            .expect_ident()
+            .map_err(|_| ParseError::<()>::custom(()))?
+            .to_string();
+        inner
+            .expect_colon()
+            .map_err(|_| ParseError::<()>::custom(()))?;
+        let start = inner.position();
+        while inner.next_including_whitespace_and_comments().is_ok() {}
+        let val = inner.slice_from(start);
+        result = supports_declaration(&prop, val, true);
+        Ok(())
+    })
+    .map_err(|_: ParseError<()>| ())?;
+    Ok(result)
+}
+
+fn parse_supports_cond(p: &mut Parser<'_>) -> Result<bool, ()> {
+    p.skip_whitespace();
+    if p.try_parse(|q| q.expect_ident_matching("not")).is_ok() {
+        p.skip_whitespace();
+        let val = parse_supports_in_parens(p)?;
+        return Ok(!val);
+    }
+    let mut acc = parse_supports_in_parens(p)?;
+    let mut op: Option<bool> = None; // true = and, false = or
+    loop {
+        p.skip_whitespace();
+        if p.is_exhausted() {
+            break;
+        }
+        if p.try_parse(|q| q.expect_ident_matching("and")).is_ok() {
+            if op == Some(false) {
+                return Err(());
+            }
+            op = Some(true);
+            p.skip_whitespace();
+            let rhs = parse_supports_in_parens(p)?;
+            acc = acc && rhs;
+        } else if p.try_parse(|q| q.expect_ident_matching("or")).is_ok() {
+            if op == Some(true) {
+                return Err(());
+            }
+            op = Some(false);
+            p.skip_whitespace();
+            let rhs = parse_supports_in_parens(p)?;
+            acc = acc || rhs;
+        } else {
+            return Err(());
+        }
+    }
+    Ok(acc)
+}
+
+pub fn supports_condition(input: &str) -> bool {
+    let mut p = Parser::new(input);
+    if let Ok(v) = parse_supports_cond(&mut p)
+        && p.is_exhausted()
+    {
+        return v;
+    }
+    let mut p2 = Parser::new(input);
+    p2.skip_whitespace();
+    let Ok(prop) = p2.expect_ident() else {
+        return false;
+    };
+    let prop = prop.to_string();
+    if p2.expect_colon().is_err() {
+        return false;
+    }
+    let start = p2.position();
+    while p2.next_including_whitespace_and_comments().is_ok() {}
+    supports_declaration(&prop, p2.slice_from(start), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_escape_and_supports_rules() {
+        assert_eq!(escape(""), "");
+        assert_eq!(escape("1abc"), "\\31 abc");
+        assert_eq!(escape("-1abc"), "-\\31 abc");
+        assert_eq!(escape("-"), "\\-");
+        assert_eq!(escape("--a"), "--a");
+        assert_eq!(escape("a.b#c:d"), "a\\.b\\#c\\:d");
+        assert_eq!(escape("a\0b"), "a\u{FFFD}b");
+        assert_eq!(escape("\x01\x1f\x7f"), "\\1 \\1f \\7f ");
+
+        assert!(supports_pair("display", "flex"));
+        assert!(supports_pair("--foo", "bar"));
+        assert!(!supports_pair("--foo", ""));
+        assert!(!supports_pair("display", "bogus"));
+        assert!(!supports_pair("color", "red !important"));
+
+        assert!(supports_condition("(display: flex)"));
+        assert!(supports_condition("display: flex"));
+        assert!(supports_condition("not (display: bogus)"));
+        assert!(supports_condition("(display: flex) and (color: red)"));
+        assert!(supports_condition("(display: bogus) or (color: red)"));
+        assert!(!supports_condition("(display: bogus) and (color: red)"));
+        assert!(supports_condition("((display: flex))"));
+        assert!(supports_condition("(color: red !important)"));
+        assert!(!supports_condition("not (display: flex)"));
+    }
+}

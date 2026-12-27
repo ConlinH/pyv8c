@@ -38,6 +38,7 @@ pub(super) fn signature(owner: &str, key: &str) -> Option<(Domain, Inputs)> {
                 SubsetDictionary("PostMessageOptions", &[("transfer", TRANSFER)]),
             ],
         ),
+        ("BroadcastChannel", "postMessage") => (Domain::Publish, &[Publish(&[])]),
         ("Window", "postMessage") => (
             Domain::Publish,
             &[
@@ -212,16 +213,20 @@ unsafe extern "C" fn bindings_publish_graph(
             .iter()
             .map(|o| session.objects.remove(&o.handle))
             .collect::<Option<_>>()?;
-        result(messaging::post(
-            session,
-            packet.receiver,
-            packet.realm,
-            packet.caller,
-            target_origin.as_deref(),
-            bytes,
-            objects,
-            ports,
-        ))
-        .lower(session, packet.realm)
+        let outcome = if owner == "BroadcastChannel" {
+            messaging::post_broadcast(session, packet.receiver, packet.realm, bytes, objects)
+        } else {
+            messaging::post(
+                session,
+                packet.receiver,
+                packet.realm,
+                packet.caller,
+                target_origin.as_deref(),
+                bytes,
+                objects,
+                ports,
+            )
+        };
+        result(outcome).lower(session, packet.realm)
     })
 }

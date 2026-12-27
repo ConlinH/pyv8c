@@ -3,6 +3,7 @@
 #include "bridge/effects.h"
 #include <effects.h>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 
 namespace pyv8c::bridge {
@@ -101,16 +102,47 @@ Result State::RunLoad(Id origin, bool nested) {
       }
       case LoadStep::Links:
         ok = LinkObjects(ctx, doc, step.result);
+        if (ok && step.result.reactions && !vm->IsExecutionTerminating()) DrainReactions(ctx);
         break;
       case LoadStep::Retain:
       case LoadStep::Release:
         ok = Pin(*this, ctx, step);
         break;
       case LoadStep::Script: {
-        auto script = RunScript(ctx, {step.data, step.len}, {step.url, step.url_len}, false);
-        bindings_finish_script(session, step.realm);
-        if (script.status == Result::Terminated) return script;
-        if (script.status == Result::Exception) std::fprintf(stderr, "%s\n", script.text.c_str());
+        struct ScriptScope {
+          Session* session;
+          Id realm;
+          ~ScriptScope() { bindings_finish_script(session, realm); }
+        } script_scope{session, step.realm};
+        if (step.len > String::kMaxLength || step.url_len > String::kMaxLength) {
+          std::fprintf(stderr, "Script or URL exceeds V8 string limit\n");
+          break;
+        }
+        v8::TryCatch script_catch(vm);
+        Local<String> source_text, url_text;
+        if (!String::NewFromUtf8(vm, step.len ? step.data : "", NewStringType::kNormal,
+                                 static_cast<int>(step.len)).ToLocal(&source_text)) {
+          if (script_catch.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+          break;
+        }
+        std::optional<ScriptOrigin> origin;
+        if (step.url_len &&
+            String::NewFromUtf8(vm, step.url, NewStringType::kNormal,
+                                static_cast<int>(step.url_len)).ToLocal(&url_text)) {
+          origin.emplace(url_text);
+        }
+        Local<Script> compiled;
+        Local<Value> ignored;
+        const bool ran = Script::Compile(ctx, source_text, origin ? &*origin : nullptr).ToLocal(&compiled) &&
+                         compiled->Run(ctx).ToLocal(&ignored);
+        if (script_catch.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+        if (!ran && script_catch.HasCaught()) {
+          ReportUncaughtError(*this, ctx, script_catch,
+                              step.url_len ? std::string_view(step.url, step.url_len) : std::string_view{},
+                              !nested);
+        }
+        if (!vm->IsExecutionTerminating() && bindings_has_reactions(session, step.realm))
+          DrainReactions(ctx);
         break;
       }
       case LoadStep::Lifecycle:

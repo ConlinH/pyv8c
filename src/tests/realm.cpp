@@ -63,6 +63,29 @@ int main(int argc, char** argv) {
     Expect(first, "'x'.repeat(1048576)", std::string(1048576, 'x'));
     for (int i = 0; i < 80; ++i) Expect(first, std::to_string(i), std::to_string(i));
     Expect(first, "count", "10");
+    auto expect_mode = [&](std::string_view source, pyv8c::EvalMode mode,
+                           pyv8c::Result::Status status, std::string_view expected = {}) {
+      const auto result = first.Evaluate(source, {}, mode);
+      if (result.status != status || (!expected.empty() && result.text != expected))
+        throw std::runtime_error(std::string(source) + " -> " + result.text);
+    };
+    expect_mode("globalThis.Boolean = () => false; globalThis.JSON = null; true",
+                pyv8c::EvalMode::Boolean, pyv8c::Result::Ok, "1");
+    for (const auto* falsy : {"false", "0", "-0", "''", "null", "undefined", "NaN"})
+      expect_mode(falsy, pyv8c::EvalMode::Boolean, pyv8c::Result::Ok, "0");
+    for (const auto* truthy : {"'false'", "1", "({})", "({toString(){throw 1}})"})
+      expect_mode(truthy, pyv8c::EvalMode::Boolean, pyv8c::Result::Ok, "1");
+    expect_mode("null", pyv8c::EvalMode::Json, pyv8c::Result::Ok, "null");
+    expect_mode("false", pyv8c::EvalMode::Json, pyv8c::Result::Ok, "false");
+    expect_mode("'undefined'", pyv8c::EvalMode::Json, pyv8c::Result::Ok, "\"undefined\"");
+    expect_mode("globalThis.evalCount = 0; const v = (++evalCount, {n: 1, s: 'ok', u: undefined}); v",
+                pyv8c::EvalMode::Json, pyv8c::Result::Ok, R"({"n":1,"s":"ok"})");
+    Expect(first, "evalCount", "1");
+    for (const auto* bad : {"undefined", "() => 1", "Symbol('x')",
+                            "({toJSON(){return undefined}})",
+                            "({toJSON(){return () => 1}})",
+                            "(() => { const a = {}; a.self = a; return a; })()", "1n"})
+      expect_mode(bad, pyv8c::EvalMode::Json, pyv8c::Result::Exception);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

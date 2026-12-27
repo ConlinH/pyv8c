@@ -7,8 +7,9 @@ mod media;
 mod sheet;
 pub(super) mod values;
 mod view;
+pub use cssom::{escape, supports_condition, supports_pair};
 pub(super) use media::Device;
-use sheet::Sheet;
+pub use sheet::Sheet;
 pub use view::{Reply, View, signature};
 
 use super::{NodeId, Tree};
@@ -60,6 +61,7 @@ struct Snapshot {
     styles: HashMap<NodeId, Properties>,
     // None means a style-only read has run the cascade but not the solver.
     boxes: Option<HashMap<NodeId, Geometry>>,
+    hit_order: Vec<NodeId>,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -69,13 +71,13 @@ pub(super) struct State {
 impl Tree {
     pub(super) fn invalidate_style(&mut self, id: NodeId) {
         let doc = self[id].document;
-        // Only the connected tree participates in the document snapshot.
+        // Only the shadow-including connected tree participates in the document snapshot.
         // A removal/insertion already invalidates via its old/new parent.
         if self
             .documents
             .get(&doc)
             .is_some_and(|d| d.style.current.is_some())
-            && self.root(id) == doc
+            && self.connected(id)
         {
             self.clear_layout(doc);
         }
@@ -114,10 +116,14 @@ impl Tree {
             if !self.connected(id) {
                 return None;
             }
-            // A CSSOM wrapper and a new cascade read the very same parsed rules.
+            // A CSSOM wrapper and a new cascade read the very same parsed rules,
+            // including style elements inside connected shadow roots.
             let missing: Vec<_> = self
-                .style_nodes(doc)
-                .filter(|id| !self.documents[&doc].style.sheets.contains_key(id))
+                .shadow_including_subtree(doc)
+                .filter(|&n| {
+                    (self[n].name == "style" && self[n].kind == 1)
+                        && !self.documents[&doc].style.sheets.contains_key(&n)
+                })
                 .collect();
             for id in missing {
                 self.sheet(id);
@@ -126,6 +132,7 @@ impl Tree {
                 viewport,
                 styles: cascade::compute(self, doc, viewport),
                 boxes: None,
+                hit_order: Vec::new(),
             })
         } else if geometry && cached.as_ref()?.boxes.is_none() {
             self.documents.get_mut(&doc)?.style.current.take()?
@@ -133,7 +140,9 @@ impl Tree {
             return self.documents.get(&doc)?.style.current.as_deref();
         };
         if geometry {
-            snapshot.boxes = Some(layout::solve(self, doc, viewport, &mut snapshot.styles));
+            let (boxes, hit_order) = layout::solve(self, doc, viewport, &mut snapshot.styles);
+            snapshot.boxes = Some(boxes);
+            snapshot.hit_order = hit_order;
         }
         Some(self.documents.get_mut(&doc)?.style.current.insert(snapshot))
     }
@@ -143,5 +152,149 @@ impl Tree {
             .as_ref()?
             .get(&id)
             .copied()
+    }
+    pub fn computed_style_prop(
+        &mut self,
+        id: NodeId,
+        viewport: Option<Viewport>,
+        name: &str,
+    ) -> Option<String> {
+        self.flush(id, viewport, layout::needs_geometry(name))?
+            .styles
+            .get(&id)?
+            .get(name)
+            .cloned()
+    }
+    fn hit_eligible(styles: &HashMap<NodeId, Properties>, id: NodeId) -> bool {
+        let Some(s) = styles.get(&id) else {
+            return false;
+        };
+        let get = |k: &str| s.get(k).map_or("", String::as_str);
+        get("display") != "none"
+            && !matches!(get("visibility"), "hidden" | "collapse")
+            && get("pointer-events") != "none"
+    }
+    pub fn hit_test_deep(
+        &mut self,
+        doc: NodeId,
+        x: f64,
+        y: f64,
+        viewport: Option<Viewport>,
+    ) -> Option<NodeId> {
+        let vp = viewport?;
+        if !x.is_finite()
+            || !y.is_finite()
+            || x < 0.0
+            || y < 0.0
+            || x >= f64::from(vp.width)
+            || y >= f64::from(vp.height)
+        {
+            return None;
+        }
+        let html = self.element(doc);
+        let snap = self.flush(doc, viewport, true)?;
+        let boxes = snap.boxes.as_ref()?;
+        for &id in snap.hit_order.iter().rev() {
+            if !Self::hit_eligible(&snap.styles, id) {
+                continue;
+            }
+            let Some(g) = boxes.get(&id) else {
+                continue;
+            };
+            if g.width <= 0.0 || g.height <= 0.0 {
+                continue;
+            }
+            let bx = f64::from(g.x);
+            let by = f64::from(g.y);
+            if x >= bx && x < bx + f64::from(g.width) && y >= by && y < by + f64::from(g.height) {
+                return Some(id);
+            }
+        }
+        html.filter(|&id| Self::hit_eligible(&snap.styles, id))
+    }
+    pub fn elements_from_point(
+        &mut self,
+        scope: NodeId,
+        x: f64,
+        y: f64,
+        viewport: Option<Viewport>,
+    ) -> Vec<NodeId> {
+        let Some(vp) = viewport else {
+            return Vec::new();
+        };
+        if !x.is_finite()
+            || !y.is_finite()
+            || x < 0.0
+            || y < 0.0
+            || x >= f64::from(vp.width)
+            || y >= f64::from(vp.height)
+        {
+            return Vec::new();
+        }
+        let doc = self[scope].document;
+        let html = self.element(doc);
+        let Some(snap) = self.flush(doc, viewport, true) else {
+            return Vec::new();
+        };
+        let Some(boxes) = snap.boxes.as_ref() else {
+            return Vec::new();
+        };
+        let mut raw_hits = Vec::new();
+        for &id in snap.hit_order.iter().rev() {
+            if !Self::hit_eligible(&snap.styles, id) {
+                continue;
+            }
+            let Some(g) = boxes.get(&id) else {
+                continue;
+            };
+            if g.width <= 0.0 || g.height <= 0.0 {
+                continue;
+            }
+            let bx = f64::from(g.x);
+            let by = f64::from(g.y);
+            if x >= bx && x < bx + f64::from(g.width) && y >= by && y < by + f64::from(g.height) {
+                raw_hits.push(id);
+            }
+        }
+        if let Some(h) = html
+            && Self::hit_eligible(&snap.styles, h)
+        {
+            raw_hits.push(h);
+        }
+        let mut out = Vec::with_capacity(raw_hits.len());
+        for hit in raw_hits {
+            let retargeted = self.retarget_node(hit, scope);
+            if !out.contains(&retargeted) {
+                out.push(retargeted);
+            }
+        }
+        out
+    }
+    pub fn element_from_point(
+        &mut self,
+        scope: NodeId,
+        x: f64,
+        y: f64,
+        viewport: Option<Viewport>,
+    ) -> Option<NodeId> {
+        self.elements_from_point(scope, x, y, viewport)
+            .into_iter()
+            .next()
+    }
+    pub(super) fn is_scroll_container(
+        &mut self,
+        id: NodeId,
+        viewport: Option<Viewport>,
+        vertical: bool,
+    ) -> Option<bool> {
+        let key = if vertical { "overflow-y" } else { "overflow-x" };
+        let val = self
+            .flush(id, viewport, true)?
+            .styles
+            .get(&id)?
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or("visible");
+        Some(matches!(val, "auto" | "scroll" | "hidden" | "clip"))
     }
 }

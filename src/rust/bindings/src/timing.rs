@@ -52,9 +52,14 @@ extern "C" fn bindings_open_timeline(session: &mut Session, elapsed_ns: u64) -> 
 #[unsafe(no_mangle)]
 extern "C" fn bindings_close_timeline(session: &mut Session, realm: u32) {
     runtime_log!(Reporter::for_session(session), 1, "realm.retiring", {"realm":realm});
-    session.messages.retire(realm);
+    session
+        .messages
+        .retire_with_hub(realm, &session.storage.profile.broadcast);
     session.storage.retire(realm, &mut session.objects);
+    session.performance.retire(realm);
+    session.crypto.retire(realm);
     crate::events::retire(session, realm);
+    session.input.retire(realm);
     let load = &mut session.services.loading;
     if let Some(mut t) = session.timelines.remove(&realm)
         && load.root(realm) != realm
@@ -71,6 +76,9 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
     let load = &mut session.services.loading;
     if session.messages.closed() {
         return u64::MAX - 3;
+    }
+    if load.take_dom_content_loaded(root) {
+        return u64::MAX - 4;
     }
     if load.take_success(root) {
         return u64::MAX - 2;

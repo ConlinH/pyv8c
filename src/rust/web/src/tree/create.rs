@@ -1,8 +1,58 @@
-use super::{HTML, LiveNode, NodeId, Tree, arena::Document};
+use super::{
+    HTML, LiveNode, NodeId, Tree,
+    arena::{CustomElementState, Document},
+};
 use crate::{exception::DomException, service::Argument};
 
 pub(super) const SVG: &str = "http://www.w3.org/2000/svg";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+fn is_pcen_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '.'
+            | '0'..='9'
+            | '_'
+            | 'a'..='z'
+            | '\u{00b7}'
+            | '\u{00c0}'..='\u{00d6}'
+            | '\u{00d8}'..='\u{00f6}'
+            | '\u{00f8}'..='\u{037d}'
+            | '\u{037f}'..='\u{1fff}'
+            | '\u{200c}'..='\u{200d}'
+            | '\u{203f}'..='\u{2040}'
+            | '\u{2070}'..='\u{218f}'
+            | '\u{2c00}'..='\u{2fef}'
+            | '\u{3001}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{fdcf}'
+            | '\u{fdf0}'..='\u{fffd}'
+            | '\u{10000}'..='\u{effff}'
+    )
+}
+
+pub fn is_valid_custom_element_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    if !name.contains('-') || !chars.all(is_pcen_char) {
+        return false;
+    }
+    !matches!(
+        name,
+        "annotation-xml"
+            | "color-profile"
+            | "font-face"
+            | "font-face-src"
+            | "font-face-uri"
+            | "font-face-format"
+            | "font-face-name"
+            | "missing-glyph"
+    )
+}
 
 fn valid_name(name: &str) -> bool {
     let Some((&first, rest)) = name.as_bytes().split_first() else {
@@ -21,6 +71,21 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Tree {
+    pub fn create_element_raw(
+        &mut self,
+        document: NodeId,
+        local: &str,
+    ) -> Result<NodeId, DomException> {
+        let mut n = LiveNode::new(document, 1, local, "");
+        n.name.make_ascii_lowercase();
+        n.namespace = HTML.into();
+        n.ce_state = if is_valid_custom_element_name(&n.name) {
+            CustomElementState::Undefined
+        } else {
+            CustomElementState::Uncustomized
+        };
+        Ok(self.allocate(n))
+    }
     pub(super) fn create(
         &mut self,
         document: NodeId,
@@ -71,6 +136,11 @@ impl Tree {
                 }
                 n.namespace = ns.into();
                 n.prefix = prefix.map(str::to_owned);
+                n.ce_state = if n.namespace == HTML && is_valid_custom_element_name(&n.name) {
+                    CustomElementState::Undefined
+                } else {
+                    CustomElementState::Uncustomized
+                };
                 if let Some(Argument::Text(_)) = args.get(usize::from(namespaced) + 1) {
                     return Err(DomException::new(
                         "Customized built-in elements are not supported.".into(),
@@ -114,10 +184,13 @@ impl Tree {
         let node = &self[id];
         match node.kind {
             9 => "HTMLDocument",
+            2 => "Attr",
             3 => "Text",
             8 => "Comment",
             10 => "DocumentType",
+            11 if node.shadow_host.is_some() => "ShadowRoot",
             11 => "DocumentFragment",
+            1 if node.failed_unknown => "HTMLUnknownElement",
             _ if node.namespace == HTML => html_brand(&node.name),
             _ if node.namespace == SVG => match node.name.as_str() {
                 "svg" => "SVGSVGElement",

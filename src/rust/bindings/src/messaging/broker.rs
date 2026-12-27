@@ -53,6 +53,7 @@ pub(super) struct Packet {
     pub origin: String,
     pub source: u32,
     pub finish: Option<bool>,
+    pub error_info: Option<pyv8c_web::events::ErrorInfo>,
 }
 #[derive(Default)]
 struct Endpoint {
