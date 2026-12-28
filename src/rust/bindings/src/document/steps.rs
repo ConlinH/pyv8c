@@ -125,7 +125,7 @@ impl Session {
     }
 
     fn pump(&mut self, realm: Realm, run: &mut Run) -> Option<Step> {
-        if let Some((mod_id, kind, url, source)) = self.modules.next_compile(realm) {
+        if let Some((mod_id, kind, credentials, url, source)) = self.modules.next_compile(realm) {
             let step = Step {
                 data: source.as_ptr(),
                 len: source.len(),
@@ -134,6 +134,7 @@ impl Session {
                 target: mod_id,
                 result: Output {
                     brand: kind as u32,
+                    handle: credentials as u64,
                     ..Default::default()
                 },
                 ..Step::new(Action::CompileModule, realm)

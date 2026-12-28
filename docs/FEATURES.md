@@ -6,6 +6,8 @@
 
 HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async、ES 模块脚本（`<script type="module">`、`<script type="importmap">`、多 import map 合并、动态 `import()`、顶层 `await`、JSON 模块 `with { type: "json" }`、`import.meta.url` / `import.meta.resolve`、CORS/凭据/严格 MIME 与失败缓存）及动态插入脚本（含 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离、`async` 属性清除 `force_async`、`textContent`/`innerText`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`integrity`/`charset`/`event`/`htmlFor` 与静态 `HTMLScriptElement.supports("classic" | "module" | "importmap")`）。模块脚本支持时，经典 `<script nomodule>` 被抑制。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化、加载事件属性，以及经典与模块脚本未捕获语法/链接/运行时/顶层 `await` 拒绝异常派发 `window` `ErrorEvent`（含 5 参数 `window.onerror`、`document.currentScript` 保活与外链 `<script>` `load` 保留）。
 
+外链经典脚本及模块首次加载时按 `integrity` 校验解码前的响应字节。支持 SHA-256、SHA-384 和 SHA-512，多项摘要只比较最强的受支持算法，任一匹配即可。无法识别的非空摘要配置按失败处理。该范围不包含 Import Map 的 `integrity` 表和通用 Fetch 完整性校验。模块内的静态与动态导入继承该模块的凭据模式，模块图已编译时仍须等待顶层 `await`。`data:` 的片段不参与正文解码。
+
 iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口代理身份及同源访问检查。移除或替换会使旧文档的任务和请求失效。每棵页面树最多 1,000 个 iframe、嵌套 32 层。
 
 跨源父子窗口可以读取 `window`、`self`、`frames`、`top`、`parent`、`length`、`closed`、`opener`，按索引或 iframe 名称访问子窗口，并通过 `postMessage` 通信。跨源 `contentDocument` 和 `frameElement` 返回 `null`。访问目标窗口的 `document`、`name` 或读取 `location.href` 会抛出 `SecurityError`。属性查询、描述符和枚举遵循独立的跨源访问规则。

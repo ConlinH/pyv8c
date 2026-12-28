@@ -5140,7 +5140,9 @@ def test_h5_profile_persistence_async(tmp_path):
 def test_es_modules_and_dynamic_import():
     """Verify static/dynamic ES modules, import maps, JSON modules, CORS, Worker, and cancellation."""
     import http.server
+    from pathlib import Path
 
+    cases = (Path(__file__).parents[1] / "chrome/module_cases.js").read_text(encoding="utf8")
     counts = {"hit404": 0}
     lock = threading.Lock()
     cross_reqs: list[tuple[str, str | None, str | None]] = []
@@ -5161,7 +5163,7 @@ def test_es_modules_and_dynamic_import():
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            elif self.path == "/cors_star.js":
+            elif self.path in ("/cors_star.js", "/cors_dynamic.js"):
                 body = b"export const v = 2;"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/javascript")
@@ -5195,6 +5197,8 @@ window.errs = [];
 window.addEventListener('error', e => window.errs.push([e.error ? e.error.name : null, (e.filename || '').split('/').pop(), e.message]));
 document.addEventListener('DOMContentLoaded', () => window.log.push('DCL'));
 window.addEventListener('load', () => window.log.push('LOAD'));
+window.tlaDone = new Promise(r => window.finishTla = r);
+window.loaded = new Promise(r => window.addEventListener('load', () => r()));
 </script>
 <script nomodule>window.log.push('NOMODULE_RAN');</script>
 <script type="module" nomodule>window.log.push('MOD_NOMODULE');</script>
@@ -5256,6 +5260,8 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
                 body, ct = b"window.log.push('DEFER2');", "text/javascript"
             elif p == "/sub/pkg.js":
                 body, ct = b"export const val = 'top-pkg';", "text/javascript"
+            elif p in ("/sri-pass.js", "/sri-fail.js"):
+                body, ct = b"window.sriRuns++;", "text/javascript"
             elif p == "/sub/a.js":
                 body, ct = b"export const a = 7;", "text/javascript"
             elif p == "/sub/second.js":
@@ -5296,7 +5302,7 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
                 )
             elif p == "/mod_tla.js":
                 body, ct = (
-                    b"window.log.push('TLA_START'); await new Promise(r => setTimeout(r, 30)); window.log.push('TLA_END');",
+                    b"window.log.push('TLA_START'); await window.loaded; window.log.push('TLA_END'); window.finishTla();",
                     "text/javascript",
                 )
             elif p == "/mod_after_tla.js":
@@ -5429,11 +5435,12 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
   ];
   const ds = document.createElement('script');
   ds.type = 'module';
-  ds.textContent = 'window.__dynInlineRan = true;';
+  const inlineDone = new Promise(r => window.finishInline = r);
+  ds.textContent = 'window.__dynInlineRan = true; window.finishInline();';
   window.__dynInlineRan = false;
   document.body.appendChild(ds);
   dyn.inlineSync = window.__dynInlineRan;
-  await new Promise(r => setTimeout(r, 30));
+  await inlineDone;
   dyn.inlineAfterTick = window.__dynInlineRan;
 
   window.__dynModOrder = [];
@@ -5472,6 +5479,7 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
   const t1 = await import('/dyn_tla.js');
   const t2 = await import('/dyn_tla.js');
   dyn.dynTla = [t1.val, t1 === t2];
+  dyn.extra = await ({cases})('{cross_base}');
 
   const im2 = document.createElement('script');
   im2.type = 'importmap';
@@ -5543,6 +5551,13 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
                             f"{base}/redir_target.js",
                             7,
                         ],
+                        "extra": {
+                            "fragment": 31,
+                            "base64": 1,
+                            "tla": [42, 42],
+                            "integrity": ["error", "load", 1],
+                            "credential": "TypeError",
+                        },
                         "dynTla": ["tla_ok", True],
                         "secondImportMap": "second-ok",
                         "imSrc": "error",
@@ -5561,6 +5576,19 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
                         "workerMod": 7,
                     }, dyn
                     assert counts["hit404"] == 1
+
+                    # A module can retire its own Realm while V8 is evaluating it.
+                    page.evaluate("""window.retiredFrames = 0;
+                      for (let i=0; i<5; ++i) {
+                        const frame = document.createElement('iframe');
+                        document.body.appendChild(frame);
+                        const script = frame.contentDocument.createElement('script');
+                        script.type = 'module';
+                        script.textContent = "parent.retiredFrames++; window.frameElement.remove()";
+                        frame.contentDocument.body.appendChild(script);
+                      }""")
+                    page.wait_for("retiredFrames === 5 && frames.length === 0", timeout=5)
+                    assert page.evaluate("1+1") == "2"
 
                     # iframe.remove() cancels pending dynamic import cleanly
                     slow_import_started.clear()

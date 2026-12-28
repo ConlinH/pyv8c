@@ -109,7 +109,7 @@ void RetireRealm(v8::Local<v8::Context> ctx) noexcept {
 void State::ClearRealmHandles(v8::Local<v8::Context> ctx) noexcept {
   const auto id = RealmId(ctx);
   contexts.erase(id);
-  ClearRealmModules(*this, id);
+  realm_modules.erase(id);
   for (auto key : {LoadKey(), TimerKey(), ResolverKey()})
     ctx->SetEmbedderData(key, v8::Undefined(vm));
 }
@@ -122,7 +122,7 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
                           log, log_data,
                           &view, error, sizeof(error));
   if (!session) throw std::runtime_error(error);
-  if (view.version != 17 || view.size != sizeof(View) || view.global >= view.count) {
+  if (view.version != 18 || view.size != sizeof(View) || view.global >= view.count) {
     bindings_close(session);
     throw std::runtime_error("Invalid IDL plan ABI");
   }
@@ -131,7 +131,7 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
 State::~State() {
   if (tracks_external) vm->RemoveGCEpilogueCallback(AfterGc, this);
   if (reported_bytes) external.Decrease(vm, reported_bytes);
-  ClearAllRealmModules(*this);
+  realm_modules.clear();
   UnregisterModuleCallbacks(*this);
   contexts.clear();
   wrappers.clear();

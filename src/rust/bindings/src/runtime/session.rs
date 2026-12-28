@@ -109,7 +109,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::api::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 17,
+            version: 18,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,

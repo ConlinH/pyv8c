@@ -238,16 +238,15 @@ pub fn parse_mime_type(input: &str) -> Option<MimeType> {
 
 /// Parse a `data:[<mime>][;base64],<payload>` URL into `(mime_type, raw_bytes)`.
 pub fn parse_data_url(url: &str) -> Option<(String, Vec<u8>)> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let rest = url.strip_prefix("data:")?;
+    let rest = url.strip_prefix("data:")?.split('#').next()?;
     let (meta, payload) = rest.split_once(',')?;
-    let is_base64 = meta.len() >= 7 && meta[meta.len() - 7..].eq_ignore_ascii_case(";base64");
-    let mime_part = if is_base64 {
-        &meta[..meta.len() - 7]
-    } else {
-        meta
-    };
-    let mime_trimmed = trim_http_whitespace(mime_part);
+    let meta = trim_http_whitespace(meta);
+    let encoded = meta.rsplit_once(';').filter(|(_, suffix)| {
+        suffix
+            .trim_start_matches(' ')
+            .eq_ignore_ascii_case("base64")
+    });
+    let mime_trimmed = encoded.map_or(meta, |(mime, _)| trim_http_whitespace(mime));
     let mime = if mime_trimmed.is_empty() {
         "text/plain;charset=US-ASCII".to_owned()
     } else if mime_trimmed.starts_with(';') {
@@ -255,27 +254,11 @@ pub fn parse_data_url(url: &str) -> Option<(String, Vec<u8>)> {
     } else {
         mime_trimmed.to_owned()
     };
-    let data = if is_base64 {
-        let cleaned: Vec<u8> = payload
-            .bytes()
-            .filter(|b| !b.is_ascii_whitespace())
-            .collect();
-        STANDARD.decode(cleaned).ok()?
+    let bytes = percent_encoding::percent_decode_str(payload).collect();
+    let data = if encoded.is_some() {
+        crate::primitives::encoding::forgiving_base64(bytes)?
     } else {
-        let bytes = payload.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let digits = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-                out.push(u8::from_str_radix(digits, 16).ok()?);
-                i += 3;
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-        out
+        bytes
     };
     Some((mime, data))
 }
@@ -433,6 +416,18 @@ mod tests {
         assert_eq!(
             decode_data_url("data:text/javascript;BASE64,d2luZG93LmI9Mjs=").as_deref(),
             Some(&b"window.b=2;"[..])
+        );
+        assert_eq!(
+            decode_data_url("data:,a%23b%#ignore").as_deref(),
+            Some(&b"a#b%"[..])
+        );
+        assert_eq!(
+            decode_data_url("data:;base64,YQ%3D%3D#ignore").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            decode_data_url("data:;base64,YQ").as_deref(),
+            Some(&b"a"[..])
         );
         assert_eq!(decode_data_url("data:text/plain"), None);
         assert_eq!(decode_data_url("https://example.test/"), None);

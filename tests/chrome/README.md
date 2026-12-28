@@ -11,7 +11,7 @@ python -m tests.chrome.runner dom events storage
 python -m tests.chrome.runner dom events --isolated
 ```
 
-不指定场景时串行运行全部 15 个场景。`integration` 默认展开为 4 项检查，完整一轮共 18 项。`--python` 选择安装了目标 wheel 的解释器，默认使用启动命令的解释器。`prototypes` 和 `integration` 要求启动命令的解释器安装 Playwright，运行 wheel 的解释器无需安装它。
+不指定场景时串行运行全部 16 个场景。`integration` 默认展开为 4 项检查，完整一轮共 19 项。`--python` 选择安装了目标 wheel 的解释器，默认使用启动命令的解释器。`prototypes` 和 `integration` 要求启动命令的解释器安装 Playwright，运行 wheel 的解释器无需安装它。
 
 默认 IDL 来自 `idls/default.txt`。Windows 默认在 `build/verification/chrome<主版本>/chrome-win64/chrome.exe` 查找浏览器，macOS 默认使用已安装的 Google Chrome。可通过 `--chrome`、`--idl` 或环境变量 `PYV8C_CHROME`、`PYV8C_IDL` 明确指定路径。命令行优先，版本必须与运行包完全一致。`--environment` 可指定普通环境 JSON。
 
@@ -40,6 +40,7 @@ build/visit315/Scripts/python.exe -m tests.chrome.runner --chrome build/verifica
 | `prototypes` | 空白文档下的 Window 原型链、键顺序、描述符、函数长度和内建方法身份 |
 | `integration` | 整页导航、加载、DOM、事件、脚本、网络、布局、属性行为与 Trace |
 | `navigation`、`content` | 重定向、分阶段加载、空白页、注入文档、相对资源与异常恢复 |
+| `modules` | 静态和动态模块、顶层等待、Import Map、JSON 模块、凭据继承、脚本摘要校验与 data URL |
 | `network` | 跨源请求、响应、Cookie 及 fetch 包装器 |
 | `events`、`dom` | 命中测试、焦点、事件、Window、Document 与 iframe，使用前台窗口 |
 | `storage`、`storage_restore` | 以不恢复、恢复会话 Cookie 两种策略分别关闭和重开用户目录 |

@@ -149,6 +149,7 @@ impl Session {
             has_async_attr,
             has_nomodule,
             crossorigin,
+            integrity,
             base_uri,
             doc_url,
             allow_scripts,
@@ -213,6 +214,7 @@ impl Session {
                 tree[node].attr("async").is_some(),
                 tree[node].attr("nomodule").is_some(),
                 tree[node].attr("crossorigin").map(str::to_owned),
+                tree[node].attr("integrity").unwrap_or_default().to_owned(),
                 tree.base_uri(node),
                 tree.document_url(doc.node).unwrap_or_default().to_owned(),
                 doc.allow_scripts,
@@ -282,8 +284,9 @@ impl Session {
                 };
                 match url.scheme() {
                     "data" => {
-                        let source =
-                            pyv8c_web::network::http::decode_data_url(url.as_str()).map(|bytes| {
+                        let source = pyv8c_web::network::http::decode_data_url(url.as_str())
+                            .filter(|body| integrity::matches(&integrity, body))
+                            .map(|bytes| {
                                 let body =
                                     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
                                 (url.into(), String::from_utf8_lossy(body).into_owned())
@@ -297,12 +300,14 @@ impl Session {
                             .and_then(|t| t.object_urls.acquire(url.as_str()));
                         scripts.complete(
                             id,
-                            content.map(|blob| {
-                                (
-                                    url.into(),
-                                    String::from_utf8_lossy(blob.bytes()).into_owned(),
-                                )
-                            }),
+                            content
+                                .filter(|blob| integrity::matches(&integrity, blob.bytes()))
+                                .map(|blob| {
+                                    (
+                                        url.into(),
+                                        String::from_utf8_lossy(blob.bytes()).into_owned(),
+                                    )
+                                }),
                         );
                     }
                     "http" | "https" => {
@@ -315,7 +320,7 @@ impl Session {
                         service
                             .loading
                             .requests
-                            .insert(id, (realm, Destination::Script));
+                            .insert(id, (realm, Destination::Script(integrity)));
                         service.loading.outgoing.push(command);
                     }
                     _ => scripts.complete(id, None),
@@ -334,9 +339,9 @@ impl Session {
                     .as_deref()
                     .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials"))
                 {
-                    "include"
+                    modules::Credentials::Include
                 } else {
-                    "same-origin"
+                    modules::Credentials::SameOrigin
                 };
                 let external = src.is_some();
                 {
@@ -373,7 +378,7 @@ impl Session {
                     }
                     return;
                 };
-                self.start_external_module_script(realm, id, url, credentials);
+                self.start_external_module_script(realm, id, url, credentials, integrity);
             }
         }
     }

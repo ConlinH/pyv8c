@@ -45,7 +45,7 @@ struct State {
   // Only live V8 Contexts are pinned here. Rust owns their relationships,
   // lifetimes, access tokens and the instructions delivered to each Realm.
   std::unordered_map<Id, v8::Global<v8::Context>> contexts;
-  std::unordered_map<Id, RealmModules*> realm_modules;
+  std::unordered_map<Id, std::unique_ptr<RealmModules>> realm_modules;
   v8::Local<v8::Context> FindContext(Id) const;
   v8::Local<v8::Context> Install(v8::MicrotaskQueue*, Id realm, v8::Local<v8::Object> proxy = {});
   void Mount(v8::Local<v8::Context>, std::string_view);

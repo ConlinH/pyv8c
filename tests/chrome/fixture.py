@@ -81,14 +81,18 @@ def _close(proc: subprocess.Popen, timeout: int = 5) -> None:
             f"const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({proc.pid}); "
             "!app.isNil() && app.terminate;"
         )
-        result = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-e", script],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        if result.returncode != 0 or result.stdout.strip() != "true":
+        try:
+            result = subprocess.run(
+                ["osascript", "-l", "JavaScript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            requested = result.returncode == 0 and result.stdout.strip() == "true"
+        except (OSError, subprocess.TimeoutExpired) as _error:
+            requested = False
+        if not requested and proc.poll() is None:
             proc.terminate()
     else:
         proc.terminate()

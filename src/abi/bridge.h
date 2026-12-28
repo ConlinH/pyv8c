@@ -144,7 +144,7 @@ struct LoadStep {
     Retain,
     Release,
     RejectTypeError,
-    CompileModule,
+    CompileModule,  // result.brand = module type, result.handle = opaque credentials tag
     EvaluateModule,
     SettleImport
   } kind;
@@ -191,7 +191,8 @@ bool bindings_module_meta_url(const Session*, Id realm, std::uint64_t module_id,
 bool bindings_module_resolve(Session*, Id realm, const char* base, std::size_t base_len,
                              const char* specifier, std::size_t spec_len,
                              const char** out, std::size_t* out_len, bool* is_error) noexcept;
-bool bindings_dynamic_import(Session*, Id realm, const char* referrer, std::size_t referrer_len,
+bool bindings_dynamic_import(Session*, Id realm, Id credential_tag,
+                             const char* referrer, std::size_t referrer_len,
                              const char* specifier, std::size_t spec_len,
                              const ModuleAttr* attrs, std::size_t attrs_len,
                              std::uint64_t* ticket, const char** error,

@@ -5,21 +5,6 @@
 #include <vector>
 
 namespace pyv8c::bridge {
-struct RealmModules {
-  struct SavedError {
-    v8::Global<v8::Value> exception;
-    std::vector<std::uint16_t> message;
-    std::vector<std::uint16_t> filename;
-    Id lineno = 0;
-    Id colno = 0;
-  };
-  std::unordered_map<std::uint64_t, v8::Global<v8::Module>> modules;
-  std::unordered_multimap<int, std::uint64_t> hash_to_id;
-  std::unordered_map<std::uint64_t, SavedError> errors;
-  std::unordered_map<std::uint64_t, v8::Global<v8::Value>> json_values;
-  std::unordered_map<std::uint64_t, v8::Global<v8::Promise>> eval_promises;
-};
-
 namespace {
 using namespace v8;
 
@@ -27,19 +12,19 @@ State* StateFromContext(Local<Context> ctx) {
   if (ctx.IsEmpty()) return nullptr;
   auto data = ctx->GetEmbedderData(State::kState);
   if (data.IsEmpty() || !data->IsExternal()) return nullptr;
-  return static_cast<State*>(
-      data.As<External>()->Value(kExternalPointerTypeTagDefault));
+  auto* state = static_cast<State*>(data.As<External>()->Value(kExternalPointerTypeTagDefault));
+  return state && state->FindContext(state->RealmId(ctx)) == ctx ? state : nullptr;
 }
 
 RealmModules& EnsureRealmModules(State& state, Id realm) {
   auto& slot = state.realm_modules[realm];
-  if (!slot) slot = new RealmModules();
+  if (!slot) slot = std::make_unique<RealmModules>();
   return *slot;
 }
 
 RealmModules* FindRealmModules(State& state, Id realm) {
   auto it = state.realm_modules.find(realm);
-  return it == state.realm_modules.end() ? nullptr : it->second;
+  return it == state.realm_modules.end() ? nullptr : it->second.get();
 }
 
 std::uint64_t FindModuleId(const RealmModules& rm, Isolate* vm, Local<Module> module) {
@@ -125,6 +110,17 @@ MaybeLocal<Module> ResolveModuleByIndex(Local<Context> ctx, std::size_t index,
   return it->second.Get(vm);
 }
 
+// V8 also reports evaluating-async dependencies as kEvaluated. Evaluate()
+// retrieves the cycle root's actual promise, including for a later import.
+MaybeLocal<Promise> Evaluate(Local<Context> ctx, Local<Module> mod) {
+  if (mod->GetStatus() == Module::kUninstantiated &&
+      !mod->InstantiateModule(ctx, ResolveModuleByIndex).FromMaybe(false))
+    return {};
+  if (mod->GetStatus() == Module::kEvaluating || mod->GetStatus() == Module::kInstantiating)
+    return {};
+  return mod->Evaluate(ctx);
+}
+
 void ReportAsyncRejection(const Info& info) {
   auto* vm = info.GetIsolate();
   auto ctx = vm->GetCurrentContext();
@@ -139,6 +135,7 @@ void ReportAsyncRejection(const Info& info) {
 void OnImportFulfilled(const Info& info) {
   auto* vm = info.GetIsolate();
   auto ctx = vm->GetCurrentContext();
+  if (!StateFromContext(ctx)) return;
   auto pair = info.Data().As<Array>();
   Local<Value> resolver_val, ns_val;
   if (pair->Get(ctx, 0).ToLocal(&resolver_val) && pair->Get(ctx, 1).ToLocal(&ns_val)) {
@@ -149,6 +146,7 @@ void OnImportFulfilled(const Info& info) {
 void OnImportRejected(const Info& info) {
   auto* vm = info.GetIsolate();
   auto ctx = vm->GetCurrentContext();
+  if (!StateFromContext(ctx)) return;
   auto pair = info.Data().As<Array>();
   Local<Value> resolver_val;
   if (pair->Get(ctx, 0).ToLocal(&resolver_val)) {
@@ -162,7 +160,7 @@ void ImportMetaResolve(const Info& info) {
   auto* state = StateFromContext(ctx);
   if (!state) return;
   Local<String> spec_str;
-  if (!info[0]->ToString(ctx).ToLocal(&spec_str)) return;
+  if (!info[0]->ToString(ctx).ToLocal(&spec_str) || !StateFromContext(ctx)) return;
   const std::string base = info.Data()->IsString() ? ToUtf8(vm, info.Data().As<String>()) : std::string{};
   const std::string spec = ToUtf8(vm, spec_str);
   const char* out = nullptr;
@@ -220,12 +218,18 @@ MaybeLocal<Promise> HostImportModuleDynamically(Local<Context> ctx, Local<Data> 
     return resolver->GetPromise();
   }
   std::string referrer;
+  Id credential_tag = 0;
   if (!host_defined_options.IsEmpty() && host_defined_options->IsFixedArray()) {
     auto opts = host_defined_options.As<FixedArray>();
     if (opts->Length() >= 1) {
       auto first = opts->Get(0);
       if (!first.IsEmpty() && first->IsValue() && first.As<Value>()->IsString()) {
         referrer = ToUtf8(vm, first.As<String>());
+      }
+      if (opts->Length() >= 2) {
+        auto tag = opts->Get(1);
+        if (!tag.IsEmpty() && tag->IsValue() && tag.As<Value>()->IsUint32())
+          credential_tag = tag.As<Uint32>()->Value();
       }
     }
   }
@@ -250,7 +254,7 @@ MaybeLocal<Promise> HostImportModuleDynamically(Local<Context> ctx, Local<Data> 
   std::uint64_t ticket = 0;
   const char* err_ptr = nullptr;
   std::size_t err_len = 0;
-  if (!bindings_dynamic_import(state->session, state->RealmId(ctx),
+  if (!bindings_dynamic_import(state->session, state->RealmId(ctx), credential_tag,
                                referrer.data(), referrer.size(),
                                spec.data(), spec.size(),
                                attrs.empty() ? nullptr : attrs.data(), attrs.size(),
@@ -300,21 +304,6 @@ void UnregisterModuleCallbacks(State& state) noexcept {
   state.vm->SetHostInitializeImportMetaObjectCallback(nullptr);
 }
 
-void ClearRealmModules(State& state, Id realm) noexcept {
-  auto it = state.realm_modules.find(realm);
-  if (it != state.realm_modules.end()) {
-    delete it->second;
-    state.realm_modules.erase(it);
-  }
-}
-
-void ClearAllRealmModules(State& state) noexcept {
-  for (auto& [_, ptr] : state.realm_modules) {
-    delete ptr;
-  }
-  state.realm_modules.clear();
-}
-
 Result CompileModuleStep(State& state, Local<Context> ctx, const LoadStep& step) {
   auto* vm = state.vm;
   auto& rm = EnsureRealmModules(state, step.realm);
@@ -332,8 +321,9 @@ Result CompileModuleStep(State& state, Local<Context> ctx, const LoadStep& step)
     bindings_module_compiled(state.session, step.realm, step.target, false, nullptr, 0);
     return {Result::Ok, {}};
   }
-  auto host_opts = PrimitiveArray::New(vm, 1);
+  auto host_opts = PrimitiveArray::New(vm, 2);
   host_opts->Set(vm, 0, url_str);
+  host_opts->Set(vm, 1, Integer::NewFromUnsigned(vm, static_cast<Id>(step.result.handle)));
 
   if (step.result.brand == 1) {
     Local<Value> parsed;
@@ -434,33 +424,14 @@ Result EvaluateModuleStep(State& state, Local<Context> ctx, const LoadStep& step
   auto mod_it = rm->modules.find(step.target);
   if (mod_it == rm->modules.end()) return {Result::Ok, {}};
   auto mod = mod_it->second.Get(vm);
-  if (mod->GetStatus() == Module::kUninstantiated) {
-    if (!mod->InstantiateModule(ctx, ResolveModuleByIndex).FromMaybe(false)) {
-      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-      if (caught.HasCaught()) ReportUncaughtError(state, ctx, caught, fallback_url, !nested);
-      if (!vm->IsExecutionTerminating()) state.DrainReactions();
-      return {Result::Ok, {}};
-    }
-  }
   Local<Promise> eval_promise;
-  if (mod->GetStatus() == Module::kInstantiated) {
-    if (!mod->Evaluate(ctx).ToLocal(&eval_promise)) {
-      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-      if (caught.HasCaught()) ReportUncaughtError(state, ctx, caught, fallback_url, !nested);
-      if (!vm->IsExecutionTerminating()) state.DrainReactions();
-      return {Result::Ok, {}};
-    }
-    rm->eval_promises[step.target].Reset(vm, eval_promise);
-  } else if (auto pit = rm->eval_promises.find(step.target); pit != rm->eval_promises.end()) {
-    eval_promise = pit->second.Get(vm);
-  }
-  if (mod->GetStatus() == Module::kErrored) {
-    if (!eval_promise.IsEmpty() && eval_promise->State() == Promise::kRejected) {
-      eval_promise->MarkAsHandled();
-    }
-    auto ex = mod->GetException();
-    ReportUncaughtValue(state, ctx, ex, Exception::CreateMessage(vm, ex), fallback_url, !nested);
-  } else if (!eval_promise.IsEmpty()) {
+  // JS can retire this Realm synchronously. Only Local handles survive reentry.
+  const bool evaluated = Evaluate(ctx, mod).ToLocal(&eval_promise);
+  if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  if (state.FindContext(step.realm) != ctx) return {Result::Ok, {}};
+  if (!evaluated) {
+    if (caught.HasCaught()) ReportUncaughtError(state, ctx, caught, fallback_url, !nested);
+  } else {
     if (eval_promise->State() == Promise::kRejected) {
       eval_promise->MarkAsHandled();
       auto reason = eval_promise->Result();
@@ -508,43 +479,28 @@ Result SettleImportStep(State& state, Local<Context> ctx, const LoadStep& step) 
     return {Result::Ok, {}};
   }
   auto mod = mod_it->second.Get(vm);
-  if (mod->GetStatus() == Module::kUninstantiated) {
-    if (!mod->InstantiateModule(ctx, ResolveModuleByIndex).FromMaybe(false)) {
-      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-      auto ex = caught.HasCaught() ? caught.Exception()
-                                   : Exception::TypeError(String::NewFromUtf8Literal(vm, "Module instantiation failed."));
-      caught.Reset();
-      (void)resolver->Reject(ctx, ex);
-      return {Result::Ok, {}};
-    }
-  }
   Local<Promise> eval_promise;
-  if (mod->GetStatus() == Module::kInstantiated) {
-    if (!mod->Evaluate(ctx).ToLocal(&eval_promise)) {
-      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  const bool evaluated = Evaluate(ctx, mod).ToLocal(&eval_promise);
+  if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  if (state.FindContext(step.realm) != ctx) return {Result::Ok, {}};
+  if (!evaluated) {
+    auto ex = caught.HasCaught() ? caught.Exception()
+                                 : Exception::TypeError(String::NewFromUtf8Literal(vm, "Module evaluation failed."));
+    caught.Reset();
+    (void)resolver->Reject(ctx, ex);
+  } else if (eval_promise->State() == Promise::kPending) {
+    if (!AttachPendingHandlers(ctx, eval_promise, mod, resolver) &&
+        !caught.HasTerminated() && !vm->IsExecutionTerminating()) {
       auto ex = caught.HasCaught() ? caught.Exception()
-                                   : Exception::TypeError(String::NewFromUtf8Literal(vm, "Module evaluation failed."));
+                                   : Exception::TypeError(String::NewFromUtf8Literal(vm, "Module promise unavailable."));
       caught.Reset();
       (void)resolver->Reject(ctx, ex);
-      return {Result::Ok, {}};
     }
-    rm->eval_promises[step.target].Reset(vm, eval_promise);
-  } else if (auto pit = rm->eval_promises.find(step.target); pit != rm->eval_promises.end()) {
-    eval_promise = pit->second.Get(vm);
-  }
-  if (!eval_promise.IsEmpty()) {
-    if (eval_promise->State() == Promise::kPending) {
-      (void)AttachPendingHandlers(ctx, eval_promise, mod, resolver);
-    } else if (eval_promise->State() == Promise::kFulfilled) {
-      (void)resolver->Resolve(ctx, mod->GetModuleNamespace());
-    } else {
-      eval_promise->MarkAsHandled();
-      (void)resolver->Reject(ctx, eval_promise->Result());
-    }
-  } else if (mod->GetStatus() == Module::kErrored) {
-    (void)resolver->Reject(ctx, mod->GetException());
-  } else {
+  } else if (eval_promise->State() == Promise::kFulfilled) {
     (void)resolver->Resolve(ctx, mod->GetModuleNamespace());
+  } else {
+    eval_promise->MarkAsHandled();
+    (void)resolver->Reject(ctx, eval_promise->Result());
   }
   if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
   state.DrainReactions();

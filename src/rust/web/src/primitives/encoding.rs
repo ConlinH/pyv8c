@@ -17,18 +17,28 @@ pub fn btoa(text: &[u16]) -> Option<Vec<u16>> {
 }
 
 pub fn atob(text: &[u16]) -> Option<Vec<u16>> {
+    let bytes = text
+        .iter()
+        .copied()
+        .map(u8::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    Some(
+        forgiving_base64(bytes)?
+            .into_iter()
+            .map(u16::from)
+            .collect(),
+    )
+}
+
+pub(crate) fn forgiving_base64(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     // HTML forgiving-base64 accepts missing padding and unused low bits,
     // but not partial padding or whitespace beyond ASCII space/tab/LF/FF/CR.
     const FORGIVING: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,
         NO_PAD.with_decode_allow_trailing_bits(true),
     );
-    let mut bytes = Vec::with_capacity(text.len());
-    for &c in text {
-        if !matches!(c, 9 | 10 | 12 | 13 | 32) {
-            bytes.push(u8::try_from(c).ok()?);
-        }
-    }
+    bytes.retain(|c| !matches!(c, 9 | 10 | 12 | 13 | 32));
     if bytes.len().is_multiple_of(4) {
         for _ in 0..2 {
             if bytes.last() == Some(&b'=') {
@@ -36,14 +46,7 @@ pub fn atob(text: &[u16]) -> Option<Vec<u16>> {
             }
         }
     }
-    Some(
-        FORGIVING
-            .decode(bytes)
-            .ok()?
-            .into_iter()
-            .map(u16::from)
-            .collect(),
-    )
+    FORGIVING.decode(bytes).ok()
 }
 
 pub fn encoder() -> Object {

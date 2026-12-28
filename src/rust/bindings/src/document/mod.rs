@@ -9,7 +9,7 @@ use crate::bridge::service::{DomState, Kind, Output, Session, Snapshot, Value};
 use frames::{Child, Mount};
 use pyv8c_web::{
     dom::tree::{NodeId, Parser, ResourceChange},
-    network::http::resolve,
+    network::{http::resolve, integrity},
 };
 use scripts::Scripts;
 use std::collections::{HashMap, VecDeque};
@@ -31,7 +31,7 @@ pub(crate) struct Loading {
     pub(crate) last: Realm,
 }
 enum Destination {
-    Script,
+    Script(String),
     Style(NodeId),
     Frame(NodeId),
 }
@@ -432,9 +432,13 @@ impl Loading {
             return true;
         };
         match destination {
-            Destination::Script | Destination::Style(_) => {
+            Destination::Script(_) | Destination::Style(_) => {
                 let source = response
                     .filter(|(status, _)| (200..300).contains(status))
+                    .filter(|_| match &destination {
+                        Destination::Script(metadata) => integrity::matches(metadata, body),
+                        _ => true,
+                    })
                     .map(|(_, url)| {
                         (
                             url.to_owned(),
