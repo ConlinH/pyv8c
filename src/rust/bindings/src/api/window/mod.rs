@@ -1,4 +1,5 @@
 use crate::api::dom::Invocation;
+use crate::runtime::objects::Cleanup;
 pub(crate) mod environment;
 pub(crate) mod frames;
 pub(crate) mod location;
@@ -112,7 +113,10 @@ impl crate::runtime::session::Session {
             out.brand = self.class_id(brand)?;
             out.handle = if brand == "Performance" {
                 let clock = self.timelines.get(&window)?.clock;
-                let id = self.insert(pyv8c_web::runtime::events::target_for("Performance"));
+                let id = self.insert_owned(
+                    Cleanup::Performance,
+                    pyv8c_web::runtime::events::target_for("Performance"),
+                );
 
                 self.performance.register(id, window, clock);
                 id
@@ -123,6 +127,7 @@ impl crate::runtime::session::Session {
             } else {
                 let id = self.insert(pyv8c_web::runtime::environment::object(brand)?);
                 if matches!(brand, "Navigator" | "WorkerNavigator") {
+                    self.objects.track(id, Cleanup::Navigator);
                     self.navigator_realms.insert(id, window);
                 }
                 id

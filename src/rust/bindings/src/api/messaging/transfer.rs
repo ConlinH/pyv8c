@@ -214,7 +214,7 @@ unsafe extern "C" fn bindings_publish_graph(
         let bytes = unsafe { borrowed(packet.bytes, packet.byte_count) }?.to_vec();
         let objects = snapshots
             .iter()
-            .map(|o| session.objects.remove(&o.handle))
+            .map(|o| session.objects.take_value(&o.handle))
             .collect::<Option<_>>()?;
         let outcome = if owner == "BroadcastChannel" {
             super::publish::post_broadcast(session, packet.receiver, packet.realm, bytes, objects)

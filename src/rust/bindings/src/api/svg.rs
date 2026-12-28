@@ -2,6 +2,7 @@
 //! detached values neither retain the source node nor share its attributes.
 use crate::api::dom::Invocation;
 use crate::bridge::arguments::{Action, Arg, Input, Inputs, Return, Session};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::dom::tree::svg::{Point, Rect, Transform, scalar_with_tree};
 
 pub(crate) fn dom_signature(
@@ -119,7 +120,7 @@ pub(crate) fn execute(
         }
         _ => return None,
     };
-    Some(Return::Object(session.insert(value)))
+    Some(Return::Object(session.insert_owned(Cleanup::Graph, value)))
 }
 
 impl crate::runtime::session::Session {
@@ -149,7 +150,10 @@ impl crate::runtime::session::Session {
                     ..Default::default()
                 });
             }
-            let handle = self.insert(pyv8c_web::object::Object::host_object("SVGAnimatedRect"));
+            let handle = self.insert_owned(
+                Cleanup::Graph,
+                pyv8c_web::object::Object::host_object("SVGAnimatedRect"),
+            );
             let brand = self.class_id("SVGAnimatedRect")?;
             self.dom.graph.svg_view_boxes.insert(handle, node);
             self.dom.graph.svg_view_box_by_node.insert(node, handle);
@@ -180,7 +184,7 @@ impl crate::runtime::session::Session {
                 });
             }
             let rect = pyv8c_web::dom::tree::svg::Rect::view_box(node, readonly);
-            let handle = self.insert(rect.object());
+            let handle = self.insert_owned(Cleanup::Graph, rect.object());
             self.dom
                 .graph
                 .svg_rects

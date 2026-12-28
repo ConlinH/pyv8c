@@ -38,7 +38,9 @@ pub(crate) fn materialize_file(
         blob,
         filename,
         handle,
-    } = &FormData::from_object(session.objects.get(&fd_id)?)?
+    } = &session
+        .objects
+        .typed::<FormData>(fd_id)?
         .entries()
         .get(index)?
         .value
@@ -59,11 +61,12 @@ pub(crate) fn materialize_file(
         return Some(DataObject { handle, brand });
     }
     let handle = session.insert(blob.clone().into_object());
-    if let FormValue::File { handle: slot, .. } =
-        &mut FormData::object_mut(session.objects.get_mut(&fd_id)?)?
-            .entries_mut()
-            .get_mut(index)?
-            .value
+    if let FormValue::File { handle: slot, .. } = &mut session
+        .objects
+        .project_mut(fd_id, FormData::object_mut)?
+        .entries_mut()
+        .get_mut(index)?
+        .value
     {
         *slot = Some(handle);
     }
@@ -72,7 +75,9 @@ pub(crate) fn materialize_file(
 
 fn entry_item(session: &mut Session, fd_id: u64, index: usize) -> Option<ItemValue> {
     let is_file = matches!(
-        FormData::from_object(session.objects.get(&fd_id)?)?
+        session
+            .objects
+            .typed::<FormData>(fd_id)?
             .entries()
             .get(index)?
             .value,
@@ -81,7 +86,9 @@ fn entry_item(session: &mut Session, fd_id: u64, index: usize) -> Option<ItemVal
     if is_file {
         return Some(ItemValue::Object(materialize_file(session, fd_id, index)?));
     }
-    match &FormData::from_object(session.objects.get(&fd_id)?)?
+    match &session
+        .objects
+        .typed::<FormData>(fd_id)?
         .entries()
         .get(index)?
         .value
@@ -149,7 +156,9 @@ pub(crate) fn execute(
             match (value, filename) {
                 (Arg::Text(text), Arg::Missing) => {
                     let val = String::from_utf16_lossy(text);
-                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    let fd = session
+                        .objects
+                        .project_mut(receiver, FormData::object_mut)?;
                     if is_append {
                         fd.append_text(name, val);
                     } else {
@@ -161,7 +170,9 @@ pub(crate) fn execute(
                 }
                 (Arg::Handle(blob_id), Arg::Missing | Arg::ExplicitUndefined) => {
                     let blob = Blob::get(session.objects.get(blob_id)?)?.clone();
-                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    let fd = session
+                        .objects
+                        .project_mut(receiver, FormData::object_mut)?;
                     if is_append {
                         fd.append_file(name, &blob, None, Some(*blob_id));
                     } else {
@@ -171,7 +182,9 @@ pub(crate) fn execute(
                 (Arg::Handle(blob_id), Arg::Text(fname)) => {
                     let blob = Blob::get(session.objects.get(blob_id)?)?.clone();
                     let fname = String::from_utf16_lossy(fname);
-                    let fd = FormData::object_mut(session.objects.get_mut(&receiver)?)?;
+                    let fd = session
+                        .objects
+                        .project_mut(receiver, FormData::object_mut)?;
                     if is_append {
                         fd.append_file(name, &blob, Some(&fname), None);
                     } else {
@@ -184,16 +197,21 @@ pub(crate) fn execute(
         }
         ("delete", [Arg::Text(name)]) => {
             let name = String::from_utf16_lossy(name);
-            FormData::object_mut(session.objects.get_mut(&receiver)?)?.delete(&name);
+            session
+                .objects
+                .project_mut(receiver, FormData::object_mut)?
+                .delete(&name);
             Return::Undefined
         }
         ("has", [Arg::Text(name)]) => {
             let name = String::from_utf16_lossy(name);
-            Return::Boolean(FormData::from_object(session.objects.get(&receiver)?)?.has(&name))
+            Return::Boolean(session.objects.typed::<FormData>(receiver)?.has(&name))
         }
         ("get", [Arg::Text(name)]) => {
             let name = String::from_utf16_lossy(name);
-            let idx = FormData::from_object(session.objects.get(&receiver)?)?
+            let idx = session
+                .objects
+                .typed::<FormData>(receiver)?
                 .entries()
                 .iter()
                 .position(|e| e.name == name);
@@ -207,7 +225,9 @@ pub(crate) fn execute(
         }
         ("getAll", [Arg::Text(name)]) => {
             let name = String::from_utf16_lossy(name);
-            let indices: Vec<usize> = FormData::from_object(session.objects.get(&receiver)?)?
+            let indices: Vec<usize> = session
+                .objects
+                .typed::<FormData>(receiver)?
                 .entries()
                 .iter()
                 .enumerate()

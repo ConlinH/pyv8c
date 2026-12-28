@@ -53,7 +53,9 @@ unsafe extern "C" fn bindings_next(
             };
             // Materialize any File handle before borrowing string slices from session.objects.
             let is_file = matches!(
-                FormData::from_object(session.objects.get(&source)?)?
+                session
+                    .objects
+                    .typed::<FormData>(source)?
                     .entries()
                     .get(idx)?
                     .value,
@@ -64,7 +66,9 @@ unsafe extern "C" fn bindings_next(
             } else {
                 crate::bridge::arguments::DataObject::default()
             };
-            let entry = FormData::from_object(session.objects.get(&source)?)?
+            let entry = session
+                .objects
+                .typed::<FormData>(source)?
                 .entries()
                 .get(idx)?;
             return Some(match kind {

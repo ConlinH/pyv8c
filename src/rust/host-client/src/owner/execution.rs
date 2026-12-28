@@ -138,6 +138,7 @@ pub(super) fn run(
             break;
         };
         if let Some(waiting) = waiting {
+            shared.lock().unwrap().forget_ticket(job.id);
             waiting.complete(if job.deadline.is_some_and(|end| end <= Instant::now()) {
                 Err(Error::Timeout)
             } else {
@@ -228,6 +229,9 @@ fn check_conditions(session: &Session, shared: &Shared) -> bool {
         } else {
             None
         };
+        if waiter.is_some() {
+            state.forget_ticket(id);
+        }
         drop(state);
         if let Some((waiter, result)) = waiter {
             waiter.slot.complete(result);
@@ -462,6 +466,9 @@ pub(super) fn run_task(
     let closed = state.pending.is_none();
     drop(state);
     drop(watch);
+    if loading.is_none() {
+        shared.lock().unwrap().forget_ticket(id);
+    }
     let message = match result {
         Ok(Ok(())) => return !closed,
         Ok(Err(TaskError::Terminated)) if closed => return false,

@@ -10,20 +10,13 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 #[cfg(windows)]
 use windows_sys::Win32::System::Console::{
-    CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-    SetConsoleCtrlHandler, SetConsoleMode,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
 };
 
 // Bound pending records, independent of the journal's variable batch size.
 const MAX_PENDING: usize = 512;
 const MIRROR_GRACE: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[cfg(windows)]
-unsafe extern "system" fn on_control(event: u32) -> i32 {
-    // The host owns Ctrl+C. Its process handle wakes the writer for final sync.
-    i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
-}
 
 #[cfg(windows)]
 fn colors(stream: &io::Stderr) -> bool {
@@ -70,18 +63,11 @@ impl Console {
             if stream.as_raw_handle().is_null() {
                 return Err(io::Error::other("stderr unavailable"));
             }
-            if stream.is_terminal() {
-                unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
-            }
         }
         #[cfg(unix)]
         {
             if unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETFD) } == -1 {
                 return Err(io::Error::other("stderr unavailable"));
-            }
-            if stream.is_terminal() {
-                // The host owns SIGINT; its exit wakes the writer for final sync.
-                unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
             }
         }
         let color = colors(&stream);

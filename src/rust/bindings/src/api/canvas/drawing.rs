@@ -223,7 +223,7 @@ pub(crate) fn execute(
         let [Number(offset), Text(color)] = args else {
             return None;
         };
-        let grad = s.objects.get(&id)?.downcast_ref::<GradientRef>()?.0.clone();
+        let grad = s.objects.typed::<GradientRef>(id)?.0.clone();
         let color = String::from_utf16_lossy(color);
         return match grad.lock().unwrap().add_stop(*offset, &color) {
             Ok(()) => Some(Return::Undefined),
@@ -312,31 +312,21 @@ pub(crate) fn execute(
                 ))
             }
             ("width", Get, _) => Some(Return::Number(
-                s.objects
-                    .get(&id)?
-                    .downcast_ref::<ImageDataMeta>()?
-                    .width
-                    .into(),
+                s.objects.typed::<ImageDataMeta>(id)?.width.into(),
             )),
             ("height", Get, _) => Some(Return::Number(
-                s.objects
-                    .get(&id)?
-                    .downcast_ref::<ImageDataMeta>()?
-                    .height
-                    .into(),
+                s.objects.typed::<ImageDataMeta>(id)?.height.into(),
             )),
             ("colorSpace", Get, _) => Some(Return::Text(
                 s.objects
-                    .get(&id)?
-                    .downcast_ref::<ImageDataMeta>()?
+                    .typed::<ImageDataMeta>(id)?
                     .color_space
                     .encode_utf16()
                     .collect(),
             )),
             ("pixelFormat", Get, _) => Some(Return::Text(
                 s.objects
-                    .get(&id)?
-                    .downcast_ref::<ImageDataMeta>()?
+                    .typed::<ImageDataMeta>(id)?
                     .pixel_format
                     .encode_utf16()
                     .collect(),
@@ -652,7 +642,7 @@ pub(crate) fn execute(
             return Some(Return::ObjectView(handle, Some(vec![0u8; len])));
         }
         ("createImageData", Method, [Enum(2), Handle(src_id)]) => {
-            let meta = *s.objects.get(src_id)?.downcast_ref::<ImageDataMeta>()?;
+            let meta = *s.objects.typed::<ImageDataMeta>(*src_id)?;
             let Some(len) = (meta.width as usize)
                 .checked_mul(meta.height as usize)
                 .and_then(|n| n.checked_mul(4))
@@ -687,7 +677,7 @@ pub(crate) fn execute(
                 Number(dy),
             ],
         ) => {
-            let meta = *s.objects.get(img_id)?.downcast_ref::<ImageDataMeta>()?;
+            let meta = *s.objects.typed::<ImageDataMeta>(*img_id)?;
             let node = s.canvas_node(id)?;
             s.dom.tree.canvas_put_image_data(
                 node,
@@ -712,7 +702,7 @@ pub(crate) fn execute(
                 Number(rh),
             ],
         ) => {
-            let meta = *s.objects.get(img_id)?.downcast_ref::<ImageDataMeta>()?;
+            let meta = *s.objects.typed::<ImageDataMeta>(*img_id)?;
             let node = s.canvas_node(id)?;
             s.dom.tree.canvas_put_image_data(
                 node,

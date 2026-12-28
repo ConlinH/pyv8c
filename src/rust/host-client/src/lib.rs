@@ -11,6 +11,8 @@ mod owner;
 mod platform;
 #[path = "../../../abi/engine_resources.rs"]
 mod resource_abi;
+#[path = "../../../abi/task_wait.rs"]
+mod task_wait_abi;
 
 pub use operation::Operation;
 pub use overrides::{Override, in_callback};

@@ -11,82 +11,91 @@ pub(crate) fn document_location(owner: &str, key: &str) -> bool {
     key == "location" && matches!(owner, "Document" | "HTMLDocument" | "XMLDocument")
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Handler {
-    Window,
-    Worker,
-    Location,
-    Element,
-    Forms,
-    CustomElements,
-    Document,
-    Svg,
-    Canvas,
-    Frames,
-    Performance,
-    Observer,
-    Exception,
-    Node,
+// Derive the service lookup and the coverage path from the same declaration.
+// Canvas, generic nodes and exceptions get their signatures from web.
+macro_rules! handlers {
+    ($($variant:ident => $($path:ident)::+),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        pub(crate) enum Handler { $($variant,)+ Canvas, Exception, Node }
+        impl Handler {
+            pub(crate) fn module(self) -> &'static str {
+                match self {
+                    $(Self::$variant => stringify!($($path)::+),)+
+                    Self::Canvas => "canvas::context",
+                    Self::Exception => "dom",
+                    Self::Node => "dom::node",
+                }
+            }
+        }
+        const DOM: &[(Handler, Signature)] = &[
+            $((Handler::$variant, crate::api::$($path)::+::dom_signature)),+
+        ];
+    }
 }
+type Signature = fn(&str, &str, Action) -> Option<&'static [Param]>;
+handlers! {
+    Window => window,
+    Worker => messaging::worker,
+    Location => window::location,
+    Element => dom::element,
+    Forms => html::forms,
+    CustomElements => dom::custom_elements,
+    Document => dom::document,
+    Svg => svg,
+    Frames => window::frames,
+    Performance => performance,
+    Observer => dom::mutation_observer,
+}
+
 pub(crate) fn link(
     owner: &str,
     key: &str,
     action: Action,
-) -> Option<(crate::Target, &'static [Param])> {
+) -> anyhow::Result<Option<(crate::Target, &'static [Param])>> {
     use crate::Target;
     let owner = if document_location(owner, key) {
         "Document"
     } else {
         owner
     };
-    if action == Action::Get && crate::api::window::environment::supports(owner, key) {
-        return Some((Target::Environment, &[]));
-    }
-    type Signature = fn(&str, &str, Action) -> Option<&'static [Param]>;
-    const DOM: &[(Handler, Signature)] = &[
-        (Handler::Window, crate::api::window::dom_signature),
-        (
-            Handler::Worker,
-            crate::api::messaging::worker::dom_signature,
-        ),
-        (
-            Handler::Location,
-            crate::api::window::location::dom_signature,
-        ),
-        (Handler::Element, crate::api::dom::element::dom_signature),
-        (Handler::Forms, crate::api::html::forms::dom_signature),
-        (
-            Handler::CustomElements,
-            crate::api::dom::custom_elements::dom_signature,
-        ),
-        (Handler::Document, crate::api::dom::document::dom_signature),
-        (Handler::Svg, crate::api::svg::dom_signature),
-        (Handler::Frames, crate::api::window::frames::dom_signature),
-        (Handler::Performance, crate::api::performance::dom_signature),
-        (
-            Handler::Observer,
-            crate::api::dom::mutation_observer::dom_signature,
-        ),
-    ];
-    for &(handler, signature) in DOM {
-        if let Some(params) = signature(owner, key, action) {
-            return Some((Target::Dom(handler), params));
-        }
-    }
-    if owner == "DOMException" {
-        return Some((
-            Target::Dom(Handler::Exception),
-            pyv8c_web::primitives::exception::signature(key, action)?,
-        ));
-    }
-    let params = pyv8c_web::dom::tree::signature(owner, key, action)?;
-    let handler = match (owner, key) {
-        ("DOMTokenList" | "NamedNodeMap", _) => Handler::Element,
-        ("Document", "createElement" | "createElementNS") => Handler::Document,
-        ("HTMLCanvasElement", "getContext") => Handler::Canvas,
-        _ => Handler::Node,
-    };
-    Some((Target::Dom(handler), params))
+
+    let specific = crate::linker::unique(
+        owner,
+        key,
+        action,
+        DOM.iter().map(|&(handler, signature)| {
+            (
+                handler.module(),
+                signature(owner, key, action).map(|params| (Target::Dom(handler), params)),
+            )
+        }),
+    )?;
+    let env = (action == Action::Get && crate::api::window::environment::supports(owner, key))
+        .then_some((Target::Environment, &[] as &'static [Param]));
+    let exception = (owner == "DOMException")
+        .then(|| pyv8c_web::primitives::exception::signature(key, action))
+        .flatten()
+        .map(|params| (Target::Dom(Handler::Exception), params));
+    let tree = pyv8c_web::dom::tree::signature(owner, key, action).map(|params| {
+        let handler = match (owner, key) {
+            ("DOMTokenList" | "NamedNodeMap", _) => Handler::Element,
+            ("Document", "createElement" | "createElementNS") => Handler::Document,
+            ("HTMLCanvasElement", "getContext") => Handler::Canvas,
+            _ => Handler::Node,
+        };
+        (Target::Dom(handler), params)
+    });
+    crate::linker::unique(
+        owner,
+        key,
+        action,
+        [
+            ("environment", env),
+            ("dom", specific),
+            ("exception", exception),
+            ("tree", tree),
+        ],
+    )
 }
 
 #[derive(Clone, Copy)]

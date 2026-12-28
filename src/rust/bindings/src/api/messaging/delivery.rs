@@ -1,6 +1,7 @@
 //! Message payload leases pin bytes and transfer records until V8 has copied
 //! each value into the receiving Isolate.
 use super::*;
+use crate::runtime::objects::Cleanup;
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct Delivery {
@@ -64,7 +65,7 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
     for object in std::mem::take(&mut packet.objects) {
         let Some(object) = publish(s, object) else {
             for object in &objects {
-                s.objects.remove(&object.handle);
+                s.objects.take_value(&object.handle);
             }
             broker().discard(std::mem::take(&mut packet.ports));
             return None;
@@ -88,7 +89,7 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
     for _ in &packet.ports {
         let Some(object) = publish(s, pyv8c_web::runtime::events::target_for("MessagePort")) else {
             for object in objects.iter().chain(&port_objects) {
-                s.objects.remove(&object.handle);
+                s.objects.take_value(&object.handle);
             }
             broker().discard(std::mem::take(&mut packet.ports));
             return None;
@@ -99,10 +100,11 @@ pub(crate) fn take_message(s: &mut Session, target: u64, realm: u32) -> Option<D
         .into_iter()
         .zip(&port_objects)
     {
+        s.objects.track(object.handle, Cleanup::Message);
         s.messages
             .bind(binding.realm, object.handle, endpoint, Kind::Port);
     }
-    let event_handle = s.insert(event);
+    let event_handle = s.insert_owned(Cleanup::Message, event);
     let origin = packet.origin.encode_utf16().collect::<Vec<_>>();
     let source = match s.messages.handles.get(&target).map(|binding| binding.kind) {
         Some(Kind::Port) | Some(Kind::Broadcast) => 0,

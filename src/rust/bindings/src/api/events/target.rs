@@ -88,6 +88,7 @@ pub(super) fn invoke(
                 };
                 out.refresh = session.effects.signals.changed(target, receiver);
                 if args.argument != 0 {
+                    session.objects.track_effects(receiver);
                     session.effects.signals.watch(receiver, args.argument)?;
                     out.related = args.argument;
                 }

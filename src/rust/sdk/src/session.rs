@@ -7,6 +7,7 @@ use crate::{
 };
 use host::{Network, Owner};
 use pyv8c_core::Environment;
+use pyv8c_host_client::Override;
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString, c_char},
@@ -28,10 +29,40 @@ struct Directory {
 }
 struct Profile {
     closed: bool,
+    context: ProfileContext,
+    pages: BTreeMap<Id, Arc<Owner>>,
+}
+/// Profile-owned state shared by every page in the profile. The context is
+/// immutable after creation, so page construction cannot accidentally mix a
+/// network session or environment from another profile.
+struct ProfileContext {
     environment: Environment,
     network: Network,
     state: Arc<host::ProfileState>,
-    pages: BTreeMap<Id, Arc<Owner>>,
+}
+/// Fully resolved page inputs. It is built once at the SDK boundary and then
+/// moved into the owner thread, keeping page assembly out of the C ABI calls.
+struct PageConfig {
+    idl: Arc<[u8]>,
+    environment: CString,
+    overrides: Vec<Override>,
+    network: Network,
+    profile_state: Arc<host::ProfileState>,
+}
+impl PageConfig {
+    fn from_profile(browser: &Browser, profile: &Profile, entries: &[Entry]) -> Result<Self, i32> {
+        let (overrides, environment) = browser
+            .config
+            .overrides(entries, &profile.context.environment)
+            .map_err(|_| INVALID)?;
+        Ok(Self {
+            idl: browser.config.bytes.clone(),
+            environment: CString::new(environment.json()).map_err(|_| INVALID)?,
+            overrides,
+            network: profile.context.network.clone(),
+            profile_state: profile.context.state.clone(),
+        })
+    }
 }
 pub(super) struct Page {
     pub owner: Arc<Owner>,
@@ -69,7 +100,7 @@ impl Browser {
             if profile.is_none_or(|selected| selected == *id) {
                 p.closed = true;
                 pages.extend(p.pages.values().cloned());
-                networks.push(p.network.clone());
+                networks.push(p.context.network.clone());
             }
         }
         drop(dir);
@@ -153,9 +184,11 @@ unsafe extern "C" fn nr_profile_create(
             id,
             Profile {
                 closed: false,
-                state: host::ProfileState::new(&network).map_err(|_| INVALID)?,
-                network,
-                environment: env,
+                context: ProfileContext {
+                    state: host::ProfileState::new(&network).map_err(|_| INVALID)?,
+                    network,
+                    environment: env,
+                },
                 pages: BTreeMap::new(),
             },
         );
@@ -236,19 +269,15 @@ unsafe extern "C" fn nr_page_create(
         let target = dir.active(profile)?;
         // Starting the initial blank context does not execute user code. The
         // reservation and publication must be atomic with respect to close.
-        let (overrides, env) = browser
-            .config
-            .overrides(entries, &target.environment)
-            .map_err(|_| INVALID)?;
-        let settings = CString::new(env.json()).map_err(|_| INVALID)?;
+        let page_config = PageConfig::from_profile(browser, target, entries)?;
         let owner = Arc::new(
             Owner::start(
-                browser.config.bytes.clone(),
-                Some(settings),
-                overrides,
+                page_config.idl,
+                Some(page_config.environment),
+                page_config.overrides,
                 None,
-                Some(target.network.clone()),
-                Some(target.state.clone()),
+                Some(page_config.network),
+                Some(page_config.profile_state),
                 None,
             )
             .map_err(|_| INVALID)?,

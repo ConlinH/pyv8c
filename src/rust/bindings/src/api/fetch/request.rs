@@ -1,28 +1,26 @@
 use super::*;
 
+getters! { Request, request;
+    "method" => text(&request.method),
+    "url" => text(&request.url),
+    "destination" => text(""),
+    "referrer" => text(&request.referrer),
+    "referrerPolicy" => text(request.referrer_policy),
+    "mode" => text(request.mode),
+    "credentials" => text(request.credentials),
+    "cache" => text(request.cache),
+    "redirect" => text(request.redirect),
+    "integrity" => text(&request.integrity),
+    "keepalive" => Return::Boolean(request.keepalive),
+    "isHistoryNavigation" | "isReloadNavigation" => Return::Boolean(false),
+    "duplex" => text("half"),
+}
+
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
     use Action::*;
     Some(match (owner, key, action) {
         ("Request", "constructor", Construct)
         | ("Window" | "WorkerGlobalScope", "fetch", Method) => INPUTS,
-        (
-            "Request",
-            "method"
-            | "url"
-            | "destination"
-            | "referrer"
-            | "referrerPolicy"
-            | "mode"
-            | "credentials"
-            | "cache"
-            | "redirect"
-            | "integrity"
-            | "keepalive"
-            | "isHistoryNavigation"
-            | "isReloadNavigation"
-            | "duplex",
-            Get,
-        ) => &[],
         _ => return None,
     })
 }
@@ -86,7 +84,7 @@ pub(super) const INPUTS: Inputs = &[
 ];
 
 fn snapshot(session: &Session, id: u64) -> Option<Request> {
-    let mut request = Request::from_object(session.objects.get(&id)?)?.clone();
+    let mut request = session.objects.typed::<Request>(id)?.clone();
     if let Some(handle) = request.headers_id.take() {
         request.headers = list(session, handle)?.clone();
     }
@@ -235,23 +233,10 @@ pub(crate) fn execute(
         }
         return Some(Return::Bind(request.object()));
     }
-    let request = Request::from_object(session.objects.get(&id)?)?;
+    let request = session.objects.typed::<Request>(id)?;
     Some(match key {
         "clone" if request.used => Return::TypeError("Request body already consumed"),
         "clone" => Return::Object(session.insert(snapshot(session, id)?.object())),
-        "method" => text(&request.method),
-        "url" => text(&request.url),
-        "destination" => text(""),
-        "referrer" => text(&request.referrer),
-        "referrerPolicy" => text(request.referrer_policy),
-        "mode" => text(request.mode),
-        "credentials" => text(request.credentials),
-        "cache" => text(request.cache),
-        "redirect" => text(request.redirect),
-        "integrity" => text(&request.integrity),
-        "keepalive" => Return::Boolean(request.keepalive),
-        "isHistoryNavigation" | "isReloadNavigation" => Return::Boolean(false),
-        "duplex" => text("half"),
         _ => return None,
     })
 }

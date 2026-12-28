@@ -596,6 +596,7 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
             let deadline = front.deadline;
             if now >= deadline {
                 let gesture = state.input.remove(id);
+                state.forget_ticket(id);
                 drop(state);
                 if let Some(g) = gesture {
                     g.slot.complete(Err(Error::Timeout));
@@ -666,6 +667,7 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
         };
         if let Some(res) = finish_gesture {
             let gesture = state.input.remove(id);
+            state.forget_ticket(id);
             drop(state);
             if let Some(g) = gesture {
                 g.slot.complete(res);

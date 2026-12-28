@@ -1,4 +1,5 @@
 //! Effect adapters own no V8 values: callbacks and wrapper associations stay in V8.
+use crate::runtime::objects::Cleanup;
 pub(crate) mod abort;
 use crate::bridge::commands::{self, Command, Op};
 use crate::diagnostics::{Reporter, runtime_log};
@@ -268,7 +269,7 @@ unsafe extern "C" fn bindings_lifecycle(
             session.effects.pending_resets.insert(id, target);
         }
         let Some(mut result) = dispatch(session, target, id, Source::Host) else {
-            session.objects.remove(&id);
+            session.objects.take_value(&id);
             if let Some(form_handle) = session.effects.pending_resets.remove(&id)
                 && let Some(form_node) = session.dom.node_id(form_handle)
             {
@@ -295,7 +296,10 @@ unsafe extern "C" fn bindings_global(session: *mut Session, realm: u32) -> u64 {
         } else {
             "EventTarget"
         };
-        let handle = session.insert(pyv8c_web::runtime::events::target_for(brand));
+        let handle = session.insert_owned(
+            Cleanup::Message,
+            pyv8c_web::runtime::events::target_for(brand),
+        );
         session.messages.open(realm, handle);
         handle
     }))

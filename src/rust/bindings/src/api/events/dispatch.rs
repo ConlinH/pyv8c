@@ -47,6 +47,7 @@ pub(super) fn dispatch(
     {
         runtime_log!(reporter, 0, "event.dispatch.started", {"event":event,"target":receiver,"event_type":String::from_utf16_lossy(&state.kind),"bubbles":state.bubbles,"cancelable":state.cancelable,"path_length":dispatch.path().len()});
     }
+    session.objects.track_effects(event);
     session.effects.dispatches.insert(event, dispatch);
     Some(Output::new(Kind::Associate, event))
 }

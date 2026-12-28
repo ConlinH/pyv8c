@@ -1,5 +1,6 @@
 //! Per-Realm Crypto / SubtleCrypto wrappers and Web Crypto digest execution.
 use crate::bridge::arguments::{Arg, Input, Inputs, Return, Session, result::Read};
+use crate::runtime::objects::Cleanup;
 use Input::*;
 use pyv8c_web::{
     Action, Object,
@@ -75,7 +76,7 @@ pub(crate) fn execute(
             {
                 return Some(Return::SameObject(id));
             }
-            let id = session.insert(Object::host_object("Crypto"));
+            let id = session.insert_owned(Cleanup::Crypto, Object::host_object("Crypto"));
             session.crypto.by_realm.entry(realm).or_insert((0, None)).0 = id;
             session.crypto.owners.insert(id, realm);
             Some(Return::SameObject(id))
@@ -87,7 +88,7 @@ pub(crate) fn execute(
             {
                 return Some(Return::SameObject(id));
             }
-            let id = session.insert(Object::host_object("SubtleCrypto"));
+            let id = session.insert_owned(Cleanup::Crypto, Object::host_object("SubtleCrypto"));
             session
                 .crypto
                 .by_realm

@@ -19,20 +19,48 @@ pub(crate) mod url;
 pub(crate) mod window;
 
 use crate::bridge::arguments::{Action, Arg, Inputs, Return, Session};
+/// A simple member declares its conversion and noncapturing executor in one
+/// match arm. The installed plan borrows a static descriptor.
+pub(crate) struct Member {
+    module: &'static str,
+    inputs: Inputs,
+    invoke: fn(&mut Session, u64, u32, &[Arg<'_>]) -> Option<Return>,
+}
+
+macro_rules! members {
+    ($($pattern:pat => ($inputs:expr, $invoke:expr)),+ $(,)?) => {
+        #[deny(unreachable_patterns)]
+        pub(crate) fn member(owner: &str, key: &str, action: pyv8c_web::Action) -> Option<&'static $crate::api::Member> {
+            match (owner, key, action) {
+                $($pattern => Some(&$crate::api::Member {
+                    module: module_path!(),
+                    inputs: $inputs,
+                    invoke: $invoke,
+                }),)+
+                _ => None,
+            }
+        }
+    };
+}
+pub(crate) use members;
+
 // One declaration binds each signature to its executor. Only linking scans
 // the signatures; evaluation dispatches on the stored enum, without a registry.
 macro_rules! domains {
     (($session:ident, $owner:ident, $key:ident, $action:ident, $receiver:ident, $realm:ident, $args:ident);
+     members: [$($($direct:ident)::+),+];
      $($variant:ident => $($module:ident)::+ ($($arg:ident),*)),+ $(,)?) => {
         #[derive(Copy, Clone)]
-        pub(crate) enum Domain { Clone, Publish, Worker, Messaging, $($variant),+ }
+        pub(crate) enum Domain { Direct(&'static Member), Clone, Publish, Worker, Messaging, $($variant),+ }
 
-        pub(crate) fn link(owner: &str, key: &str, action: Action) -> Option<(Domain, Inputs)> {
-            if let Some(pair) = messaging::signature(owner, key, action) { return Some(pair); }
-            $(if let Some(input) = $($module)::+::signature(owner, key, action) {
-                return Some((Domain::$variant, input));
-            })+
-            None
+        pub(crate) fn link(owner: &str, key: &str, action: Action) -> anyhow::Result<Option<(Domain, Inputs)>> {
+            crate::linker::unique(owner, key, action, [
+                ("messaging", messaging::signature(owner, key, action)),
+                $((stringify!($($direct)::+), $($direct)::+::member(owner, key, action)
+                    .map(|m| (Domain::Direct(m), m.inputs))),)+
+                $((stringify!($($module)::+), $($module)::+::signature(owner, key, action)
+                    .map(|input| (Domain::$variant, input))),)+
+            ])
         }
         impl Domain {
             #[allow(clippy::too_many_arguments)]
@@ -41,6 +69,7 @@ macro_rules! domains {
                 $receiver: u64, $realm: u32, $args: &[Arg<'_>],
             ) -> Option<Return> {
                 match self {
+                    Self::Direct(member) => (member.invoke)($session, $receiver, $realm, $args),
                     Self::Clone | Self::Publish => None, // handled by the graph adapter
                     Self::Worker if $key == "importScripts" => messaging::import_scripts($session, $realm, $args),
                     Self::Worker => messaging::create($session, $realm, $args),
@@ -50,6 +79,7 @@ macro_rules! domains {
             }
             pub(crate) fn module(self) -> &'static str {
                 match self {
+                    Self::Direct(m) => m.module.strip_prefix(concat!(module_path!(), "::")).unwrap_or(m.module),
                     Self::Clone | Self::Publish => "messaging::transfer",
                     Self::Worker | Self::Messaging => "messaging::worker",
                     $(Self::$variant => stringify!($($module)::+)),+
@@ -61,6 +91,7 @@ macro_rules! domains {
 
 domains! {
     (session, owner, key, action, receiver, realm, args);
+    members: [dom::element, fetch::response, fetch::request];
     Url => url(session, owner, key, action, receiver, realm, args),
     Canvas => canvas::drawing(session, owner, key, action, receiver, args),
     Geometry => geometry(session, owner, key, action, receiver, args),
@@ -72,7 +103,6 @@ domains! {
     Response => fetch::response(session, key, action, receiver, realm, args),
     Http => fetch(session, owner, key, action, receiver, realm, args),
     Encoding => encoding(session, owner, key, action, receiver, args),
-    Element => dom::element(session, owner, key, action, receiver, args),
     Css => style(owner, key, action, args),
     Files => html::files(session, owner, key, action, receiver, args),
     Performance => performance(session, owner, key, action, receiver, realm, args),

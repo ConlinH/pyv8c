@@ -1,6 +1,7 @@
 //! The 2D context and its canvas retain each other only via V8 heap edges.
 //! Rust tracks the associated owner-local handles; pixels live in the tree.
 use crate::bridge::service::{Argument, Kind, Output, Session, Value, graph::Edge};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::dom::tree::{
     NodeId,
     canvas::{Brush, GradientRef, Surface},
@@ -46,7 +47,7 @@ impl Session {
             let alpha = !matches!(args.get(1), Some(Argument::Bool(false)));
             let node = *self.dom.graph.nodes.get(&canvas)?;
             let object = self.dom.tree.create_canvas_context(node, alpha);
-            let id = self.insert(object);
+            let id = self.insert_owned(Cleanup::Canvas, object);
             self.dom.canvases.by_canvas.insert(canvas, id);
             self.dom.canvases.by_context.insert(id, canvas);
             self.dom.graph.retain(id, canvas, Edge::SameObject);
@@ -132,12 +133,7 @@ impl Session {
         grad_id: u64,
     ) -> Option<()> {
         let node = self.context_node(id)?;
-        let grad = self
-            .objects
-            .get(&grad_id)?
-            .downcast_ref::<GradientRef>()?
-            .0
-            .clone();
+        let grad = self.objects.typed::<GradientRef>(grad_id)?.0.clone();
         self.dom
             .tree
             .canvas_surface(node)?

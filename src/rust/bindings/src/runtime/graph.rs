@@ -1,6 +1,7 @@
 //! Mirrors DOM reachability into the JS heap. The owner keeps weak handle IDs,
 //! never persistent JS roots. A detached component is collected as a unit.
 use crate::bridge::service::{Kind, Output, Session, Tree};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::{
     Object,
     dom::tree::{Collection, Filter, NodeId},
@@ -169,9 +170,10 @@ impl Session {
         if let Some(handle) = self.dom.graph.pins.get(&id) {
             return *handle;
         }
-        let handle = self.insert(pyv8c_web::runtime::events::target_for(
-            self.dom.tree.brand(id),
-        ));
+        let handle = self.insert_owned(
+            Cleanup::Graph,
+            pyv8c_web::runtime::events::target_for(self.dom.tree.brand(id)),
+        );
         let graph = &mut self.dom.graph;
         graph.pins.insert(id, handle);
         graph.nodes.insert(handle, id);
@@ -232,7 +234,7 @@ impl Session {
         {
             id
         } else {
-            let id = self.insert(Object::dom_implementation());
+            let id = self.insert_owned(Cleanup::Graph, Object::dom_implementation());
             let g = &mut self.dom.graph;
             g.implementations.insert(id, doc);
             g.retain(id, g.pins[&doc], Edge::SameObject);
@@ -250,7 +252,7 @@ impl Session {
         let handle = if let Some(&id) = self.dom.graph.class_list_by_node.get(&elem) {
             id
         } else {
-            let id = self.insert(Object::host_object("DOMTokenList"));
+            let id = self.insert_owned(Cleanup::Graph, Object::host_object("DOMTokenList"));
             let g = &mut self.dom.graph;
             g.class_lists.insert(id, elem);
             g.class_list_by_node.insert(elem, id);
@@ -269,7 +271,7 @@ impl Session {
         let handle = if let Some(&id) = self.dom.graph.named_map_by_node.get(&elem) {
             id
         } else {
-            let id = self.insert(Object::host_object("NamedNodeMap"));
+            let id = self.insert_owned(Cleanup::Graph, Object::host_object("NamedNodeMap"));
             let g = &mut self.dom.graph;
             g.named_maps.insert(id, elem);
             g.named_map_by_node.insert(elem, id);
@@ -288,7 +290,7 @@ impl Session {
         let handle = if let Some(&id) = self.dom.graph.dataset_by_node.get(&elem) {
             id
         } else {
-            let id = self.insert(Object::host_object("DOMStringMap"));
+            let id = self.insert_owned(Cleanup::Graph, Object::host_object("DOMStringMap"));
             let g = &mut self.dom.graph;
             g.datasets.insert(id, elem);
             g.dataset_by_node.insert(elem, id);
@@ -307,7 +309,7 @@ impl Session {
         let handle = if let Some(&id) = self.dom.graph.validity_by_node.get(&elem) {
             id
         } else {
-            let id = self.insert(Object::host_object("ValidityState"));
+            let id = self.insert_owned(Cleanup::Graph, Object::host_object("ValidityState"));
             let g = &mut self.dom.graph;
             g.validity_states.insert(id, elem);
             g.validity_by_node.insert(elem, id);
@@ -326,7 +328,7 @@ impl Session {
         let handle = if let Some(&id) = self.dom.graph.history_by_doc.get(&doc) {
             id
         } else {
-            let id = self.insert(Object::host_object("History"));
+            let id = self.insert_owned(Cleanup::Graph, Object::host_object("History"));
             let g = &mut self.dom.graph;
             g.histories.insert(id, doc);
             g.history_by_doc.insert(doc, id);
@@ -349,7 +351,7 @@ impl Session {
             ..Default::default()
         };
         if let Some(ids) = c.static_members() {
-            let handle = self.insert(c.object());
+            let handle = self.insert_owned(Cleanup::Graph, c.object());
             for &id in ids {
                 let root = self.dom.tree.root(id);
                 let anchor = match self.dom.graph.pins.get(&root) {
@@ -372,7 +374,7 @@ impl Session {
         if let Some(&id) = self.dom.graph.live.get(&key) {
             return Some(make(id));
         }
-        let handle = self.insert(c.object());
+        let handle = self.insert_owned(Cleanup::Graph, c.object());
         let graph = &mut self.dom.graph;
         let kind = if matches!(
             c.filter,

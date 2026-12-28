@@ -271,6 +271,7 @@ pub(crate) fn queue_formdata_event(session: &mut Session, form_handle: u64, fd_h
         .effects
         .alloc_cont(Continuation::ClearConstructingForm(form_node));
     session.effects.constructing_form.insert(form_node);
+    session.objects.track_effects(fd_handle);
     session.effects.queue_related_commands(
         fd_handle,
         vec![

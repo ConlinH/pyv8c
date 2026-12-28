@@ -29,7 +29,7 @@ pub(crate) fn execute(
             _ => return None,
         });
     }
-    let headers = Headers::object_mut(session.objects.get_mut(&id)?)?;
+    let headers = session.objects.project_mut(id, Headers::object_mut)?;
     Some(match key {
         "keys" => Return::Iterator(pyv8c_web::network::http::cursor(Mode::Keys)),
         "values" => Return::Iterator(pyv8c_web::network::http::cursor(Mode::Values)),

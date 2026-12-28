@@ -1,4 +1,5 @@
 use crate::bridge::arguments::*;
+use crate::runtime::objects::Cleanup;
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
     use Action::*;
     use Input::*;
@@ -30,7 +31,7 @@ pub(crate) fn execute(
             {
                 return Some(Return::SameObject(handle));
             }
-            let handle = session.insert(Object::host_object("FileList"));
+            let handle = session.insert_owned(Cleanup::Graph, Object::host_object("FileList"));
             session
                 .dom
                 .set_file_list(node, handle, generation, Vec::new());

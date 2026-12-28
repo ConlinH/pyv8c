@@ -1,5 +1,14 @@
 use super::*;
 
+getters! { Response, response;
+    "type" => text(response.kind),
+    "status" => Return::Number(f64::from(response.status)),
+    "statusText" => text(&response.status_text),
+    "url" => text(&response.url),
+    "redirected" => Return::Boolean(response.redirected),
+    "ok" => Return::Boolean((200..=299).contains(&response.status)),
+}
+
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
     use Action::*;
     Some(match (owner, key, action) {
@@ -7,7 +16,6 @@ pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs
         ("Response", "error", Static) => &[],
         ("Response", "redirect", Static) => &[Text, Optional(&Short, Some("302"))],
         ("Response", "json", Static) => &[Json, RESPONSE_INIT],
-        ("Response", "status" | "statusText" | "ok" | "type" | "url" | "redirected", Get) => &[],
         _ => return None,
     })
 }
@@ -103,14 +111,8 @@ pub(crate) fn execute(
             Ok(value) => Return::Object(session.insert(value)),
         });
     }
-    let response = Response::from_object(session.objects.get(&id)?)?;
+    let response = session.objects.typed::<Response>(id)?;
     Some(match key {
-        "type" => text(response.kind),
-        "status" => Return::Number(f64::from(response.status)),
-        "statusText" => text(&response.status_text),
-        "url" => text(&response.url),
-        "redirected" => Return::Boolean(response.redirected),
-        "ok" => Return::Boolean((200..=299).contains(&response.status)),
         "clone" if response.used => Return::TypeError("Response body already consumed"),
         "clone" => {
             let mut clone = response.clone();

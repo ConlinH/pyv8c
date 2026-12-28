@@ -1,5 +1,6 @@
 //! Identity and heap edges for live views. Only the DOM owns style/layout data.
 use crate::bridge::service::{DomState, Kind, Output, Session, Value, graph::Edge};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::{
     Action,
     dom::tree::{
@@ -67,7 +68,7 @@ impl Session {
     ) -> Option<u64> {
         let view = View::Sheet(doc, sheet);
         let key = view.identity()?;
-        let handle = self.insert(view.object());
+        let handle = self.insert_owned(Cleanup::Style, view.object());
         self.dom.styles.identities.insert(key, handle);
         self.dom.styles.objects.insert(handle, view);
         Some(handle)
@@ -83,7 +84,7 @@ impl Session {
         let handle = if let Some(&h) = self.dom.styles.identities.get(&key) {
             h
         } else {
-            let h = self.insert(view.object());
+            let h = self.insert_owned(Cleanup::Style, view.object());
             self.dom.styles.identities.insert(key, h);
             self.dom.styles.objects.insert(h, view);
             h
@@ -120,7 +121,7 @@ impl Session {
                         Some(node) => Some(self.expose(node)?.handle),
                         None => None,
                     };
-                    let handle = self.insert(view.object());
+                    let handle = self.insert_owned(Cleanup::Style, view.object());
                     let s = &mut self.dom;
                     if let Some(anchor) = anchor {
                         let edge = if matches!(view, View::Inline(_) | View::Sheets(_)) {

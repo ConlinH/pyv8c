@@ -10,7 +10,7 @@ pub(crate) fn dom_signature(
         ("Document", "cookie", Action::Set) => Some(&[Param::String]),
         (
             "Document",
-            "cookie" | "domain" | "referrer" | "hidden" | "visibilityState" | "activeElement",
+            "cookie" | "domain" | "referrer" | "hidden" | "visibilityState",
             Action::Get,
         )
         | ("Document", "hasFocus", Action::Method) => Some(&[]),

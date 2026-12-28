@@ -107,14 +107,19 @@ fn address(
             _ => return None,
         });
     }
-    let url = Address::from_object(session.objects.get_mut(&receiver)?)?;
+    let url = session
+        .objects
+        .project_mut(receiver, Address::from_object)?;
     if key == "searchParams" {
         if let Some(id) = url.params {
             return Some(Return::SameObject(id));
         }
         let params = url.search_params(receiver);
         let id = session.insert(params);
-        Address::from_object(session.objects.get_mut(&receiver)?)?.params = Some(id);
+        session
+            .objects
+            .project_mut(receiver, Address::from_object)?
+            .params = Some(id);
         return Some(Return::SameObject(id));
     }
     if action == Action::Set {
@@ -156,7 +161,7 @@ fn params(session: &mut Session, key: &str, receiver: u64, args: &[Arg<'_>]) -> 
     if key == "constructor" {
         return init(args);
     }
-    let list = Params::from_object(session.objects.get_mut(&receiver)?)?;
+    let list = session.objects.project_mut(receiver, Params::from_object)?;
     let name = || text(args.first()?);
     let value = || text(args.get(1)?);
     Some(match key {

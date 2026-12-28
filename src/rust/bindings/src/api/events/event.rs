@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::objects::Cleanup;
 pub(super) fn invoke(
     session: &mut Session,
     owner: &str,
@@ -47,7 +48,7 @@ pub(super) fn invoke(
                 ev.composed = flag(2);
                 ev.time_stamp = time_stamp;
             }
-            let id = session.insert(obj);
+            let id = session.insert_owned(Cleanup::Message, obj);
             session.messages.event_meta.insert(
                 id,
                 crate::api::messaging::EventMeta {
@@ -418,6 +419,7 @@ pub(super) fn invoke(
         if !pyv8c_web::runtime::events::init_event(event, event_type, flag(1), flag(2)) {
             return Some(Output::default());
         }
+        session.objects.track(receiver, Cleanup::Message);
         session.messages.event_meta.insert(
             receiver,
             crate::api::messaging::EventMeta {

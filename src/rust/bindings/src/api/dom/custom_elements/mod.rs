@@ -1,6 +1,7 @@
 //! Owner-local custom element registries and reaction queues.
 //! No V8 handles or JS objects live here: constructors and callbacks remain
 //! in private V8 Maps on each registry wrapper.
+use crate::runtime::objects::Cleanup;
 mod reactions;
 use crate::{
     api::events::{Kind as EffectKind, Output as EffectOutput},
@@ -173,7 +174,7 @@ impl RegistryState {
     pub(crate) fn retire(
         &mut self,
         realm: u32,
-        objects: &mut HashMap<u64, pyv8c_web::object::Object>,
+        objects: &mut crate::runtime::objects::ObjectStore,
     ) {
         self.default_registries.remove(&realm);
         self.registries.retain(|_, reg| reg.realm != realm);
@@ -183,7 +184,7 @@ impl RegistryState {
                     return true;
                 }
                 if let Reaction::DispatchEvent { event, .. } = reaction {
-                    objects.remove(event);
+                    objects.take_value(event);
                 }
                 false
             });
@@ -247,7 +248,10 @@ impl Session {
         if let Some(&h) = self.custom_elements.default_registries.get(&realm) {
             return h;
         }
-        let h = self.insert(Object::host_object("CustomElementRegistry"));
+        let h = self.insert_owned(
+            Cleanup::Registry,
+            Object::host_object("CustomElementRegistry"),
+        );
         self.custom_elements.default_registries.insert(realm, h);
         self.custom_elements.registries.insert(
             h,
@@ -281,7 +285,10 @@ impl Session {
         text: &[u16],
     ) -> Option<EffectOutput> {
         if owner == "CustomElementRegistry" && key == "constructor" {
-            let h = self.insert(Object::host_object("CustomElementRegistry"));
+            let h = self.insert_owned(
+                Cleanup::Registry,
+                Object::host_object("CustomElementRegistry"),
+            );
             self.custom_elements.registries.insert(
                 h,
                 Registry {

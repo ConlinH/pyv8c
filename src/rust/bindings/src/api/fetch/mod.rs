@@ -1,5 +1,18 @@
 //! Fetch inputs and Web IDL actions shared by constructors and window.fetch.
 //! All data passed to transport is a detached snapshot of these owner objects.
+// Request and Response share the getter shape, not their payload types.
+macro_rules! getters {
+    ($kind:ident, $item:ident; $($name:pat => $value:expr),+ $(,)?) => {
+        crate::api::members! {
+            $((stringify!($kind), $name, Action::Get) => (&[], |s, id, _, _| {
+                let $item = s.objects.typed::<$kind>(id)?;
+                let _ = $item;
+                Some($value)
+            })),+
+        }
+    };
+}
+
 pub(crate) mod headers;
 pub(crate) mod request;
 pub(crate) mod response;
@@ -179,7 +192,7 @@ fn expose(session: &mut Session, id: u64) -> Option<Return> {
 }
 
 fn list(session: &Session, id: u64) -> Option<&Headers> {
-    Headers::from_object(session.objects.get(&id)?)
+    session.objects.typed::<Headers>(id)
 }
 
 fn consume(session: &mut Session, key: &str, id: u64) -> Option<Return> {

@@ -5,11 +5,11 @@ mod tracing_layer;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -155,51 +155,107 @@ impl Error {
     }
 }
 
+const QUEUE_CAPACITY: usize = 4096;
+
 enum Command {
     Event(Event),
     Flush(mpsc::Sender<Result<u64, Error>>),
-    Close(mpsc::Sender<Result<Stats, Error>>),
+}
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    Open,
+    Closing,
+    Closed,
 }
 #[derive(Default)]
-struct Counters {
-    published: AtomicU64,
-    written: AtomicU64,
-    durable: AtomicU64,
-    pending: AtomicU64,
-    backpressure: AtomicU64,
-    console_dropped: AtomicU64,
+struct State {
+    phase: Phase,
+    queue: VecDeque<Command>,
+    published: u64,
+    written: u64,
+    durable: u64,
+    backpressure: u64,
+    console_dropped: u64,
+    failure: Option<Error>,
 }
-impl Counters {
-    fn snapshot(&self, state: &'static str, error: Option<String>) -> Stats {
-        Stats {
-            state,
-            published: self.published.load(Ordering::Acquire),
-            written: self.written.load(Ordering::Acquire),
-            durable: self.durable.load(Ordering::Acquire),
-            pending: self.pending.load(Ordering::Acquire),
-            backpressure_count: self.backpressure.load(Ordering::Acquire),
-            last_error: error,
-            console_dropped: self.console_dropped.load(Ordering::Acquire),
+
+#[derive(Default)]
+struct Queue {
+    state: Mutex<State>,
+    ready: Condvar,
+    space: Condvar,
+}
+impl Queue {
+    // The same short critical section orders receipts, barriers and shutdown.
+    // Neither the consumer nor producers hold it across I/O.
+    fn push(&self, mut command: Command, timeout: Option<Duration>) -> Result<u64, Error> {
+        let start = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        let mut counted = false;
+        loop {
+            if let Some(e) = &state.failure {
+                return Err(e.clone());
+            }
+            if state.phase != Phase::Open {
+                return Err(Error::new("publish", "log writer is closed"));
+            }
+            if state.queue.len() < QUEUE_CAPACITY {
+                break;
+            }
+            if !counted {
+                state.backpressure += 1;
+                counted = true;
+            }
+            let left = timeout.unwrap_or_default().saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err(Error::new("backpressure", "log queue is full"));
+            }
+            state = self.space.wait_timeout(state, left).unwrap().0;
         }
+        if let Command::Event(event) = &mut command {
+            state.published += 1;
+            event.local = state.published;
+        }
+        let sequence = state.published;
+        state.queue.push_back(command);
+        drop(state);
+        self.ready.notify_one();
+        Ok(sequence)
+    }
+
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.phase == Phase::Open {
+            state.phase = Phase::Closing;
+        }
+        self.ready.notify_one();
+        self.space.notify_all();
+    }
+
+    fn finish(&self, outcome: Result<(), Error>) {
+        let mut state = self.state.lock().unwrap();
+        state.phase = Phase::Closed;
+        if let Err(error) = outcome {
+            state.failure = Some(error.clone());
+            for command in state.queue.drain(..) {
+                if let Command::Flush(reply) = command {
+                    let _ = reply.send(Err(error.clone()));
+                }
+            }
+        }
+        self.space.notify_all();
     }
 }
-struct Writer {
-    tx: SyncSender<Command>,
-    counters: Arc<Counters>,
-    join: Mutex<Option<JoinHandle<()>>>,
-}
-enum State {
-    Active(Arc<Writer>),
-    Finished(Stats),
-}
+
 pub struct LogContext {
-    state: RwLock<State>,
+    queue: Arc<Queue>,
+    writer: Mutex<Option<JoinHandle<()>>>,
     close_result: OnceLock<Result<(), Error>>,
     automatic_failure: OnceLock<Error>,
     run: u64,
     minimum_level: Level,
 }
-const QUEUE_CAPACITY: usize = 4096;
 
 impl LogContext {
     pub fn dispatch(self: &Arc<Self>) -> tracing::Dispatch {
@@ -211,22 +267,26 @@ impl LogContext {
         minimum_level: Level,
         console: bool,
     ) -> Result<Arc<Self>, Error> {
-        let path = path.map(PathBuf::from);
-        let (tx, rx) = mpsc::sync_channel(QUEUE_CAPACITY);
-        let counters = Arc::new(Counters::default());
-        let thread_counters = Arc::clone(&counters);
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let join = std::thread::Builder::new()
-            .name("pyv8c-log-writer-thread".into())
-            .spawn(move || writer_loop(rx, path, format, console, thread_counters, ready_tx))
+        let file = path
+            .map(|p| journal::Journal::open(p, format))
+            .transpose()
             .map_err(|e| Error::io("open", e))?;
-        if let Err(error) = ready_rx
-            .recv()
-            .map_err(|_| Error::new("open", "log writer stopped"))?
-        {
-            let _ = join.join();
-            return Err(error);
-        }
+        let console = console
+            .then(|| console::Console::start(file.is_some()))
+            .transpose()
+            .map_err(|e| Error::io("console", e))?;
+        let queue = Arc::new(Queue::default());
+        let consumer = queue.clone();
+        let writer = std::thread::Builder::new()
+            .name("pyv8c-logs".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    writer_loop(&consumer, file, console)
+                }))
+                .unwrap_or_else(|_| Err(Error::new("write", "log writer panicked")));
+                consumer.finish(outcome);
+            })
+            .map_err(|e| Error::io("open", e))?;
         static LAST_RUN: AtomicU64 = AtomicU64::new(0);
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -244,11 +304,8 @@ impl LogContext {
             Some(next)
         });
         Ok(Arc::new(Self {
-            state: RwLock::new(State::Active(Arc::new(Writer {
-                tx,
-                counters,
-                join: Mutex::new(Some(join)),
-            }))),
+            queue,
+            writer: Mutex::new(Some(writer)),
             close_result: OnceLock::new(),
             automatic_failure: OnceLock::new(),
             run,
@@ -257,12 +314,6 @@ impl LogContext {
     }
     pub fn enabled(&self, level: Level) -> bool {
         level >= self.minimum_level
-    }
-    fn writer(&self, stage: &'static str) -> Result<Arc<Writer>, Error> {
-        match &*self.state.read().unwrap() {
-            State::Active(w) => Ok(w.clone()),
-            State::Finished(_) => Err(Error::new(stage, "log writer is closed")),
-        }
     }
     pub fn publish_explicit(
         &self,
@@ -278,41 +329,10 @@ impl LogContext {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-        let writer = self.writer("publish")?;
-        let sequence = writer.counters.published.fetch_add(1, Ordering::AcqRel) + 1;
-        writer.counters.pending.fetch_add(1, Ordering::AcqRel);
-        let mut command = Command::Event(event);
-        let deadline = timeout.map(|t| Instant::now() + t);
-        loop {
-            match writer.tx.try_send(command) {
-                Ok(()) => {
-                    return Ok(Receipt {
-                        event_id: format!("{}:1:{sequence}", self.run),
-                        publish_sequence: sequence,
-                    });
-                }
-                Err(TrySendError::Disconnected(_)) => break,
-                Err(TrySendError::Full(next)) => {
-                    writer.counters.backpressure.fetch_add(1, Ordering::Relaxed);
-                    command = next;
-                    let Some(deadline) = deadline else { break };
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-        }
-        writer.counters.pending.fetch_sub(1, Ordering::AcqRel);
-        Err(Error {
-            stage: if timeout.is_some() {
-                "backpressure"
-            } else {
-                "publish"
-            },
-            published: false,
-            message: "log writer queue is full or closed".into(),
-            system_error: None,
+        let sequence = self.queue.push(Command::Event(event), timeout)?;
+        Ok(Receipt {
+            event_id: format!("{}:1:{sequence}", self.run),
+            publish_sequence: sequence,
         })
     }
     pub fn publish_trace(&self, fields: BTreeMap<String, Value>) -> Result<Receipt, Error> {
@@ -378,155 +398,188 @@ impl LogContext {
             None => Ok(value),
         }
     }
+
     pub fn flush(&self, timeout: Duration) -> Result<u64, Error> {
-        let writer = self.writer("sync")?;
+        let start = Instant::now();
         let (tx, rx) = mpsc::channel();
-        writer
-            .tx
-            .send(Command::Flush(tx))
-            .map_err(|_| Error::new("sync", "log writer stopped"))?;
-        let sequence = rx
-            .recv_timeout(timeout)
-            .map_err(|_| Error::new("sync", "log flush timed out"))??;
-        self.report_failure(Ok(sequence))
+        self.queue.push(Command::Flush(tx), Some(timeout))?;
+        let reply = rx
+            .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            .map_err(|e| Error::new("sync", e.to_string()))?;
+        self.report_failure(reply)
     }
     pub fn stats(&self) -> Result<Stats, Error> {
-        let mut stats = match &*self.state.read().unwrap() {
-            State::Active(w) => w.counters.snapshot("open", None),
-            State::Finished(s) => s.clone(),
-        };
-        if let Some(e) = self.automatic_failure.get() {
-            stats.last_error.get_or_insert_with(|| e.to_string());
-            stats.state = "failed";
-        }
-        Ok(stats)
+        let s = self.queue.state.lock().unwrap();
+        let failure = s.failure.as_ref().or(self.automatic_failure.get());
+        Ok(Stats {
+            state: if failure.is_some() {
+                "failed"
+            } else {
+                match s.phase {
+                    Phase::Open => "open",
+                    Phase::Closing => "closing",
+                    Phase::Closed => "closed",
+                }
+            },
+            published: s.published,
+            written: s.written,
+            durable: s.durable,
+            pending: if s.phase == Phase::Closed {
+                0
+            } else {
+                s.published - s.written
+            },
+            backpressure_count: s.backpressure,
+            last_error: failure.map(ToString::to_string),
+            console_dropped: s.console_dropped,
+        })
     }
     pub fn close(&self) -> Result<(), Error> {
         self.close_result
             .get_or_init(|| {
-                let writer = self.writer("close")?;
-                let (tx, rx) = mpsc::channel();
-                writer
-                    .tx
-                    .send(Command::Close(tx))
-                    .map_err(|_| Error::new("close", "log writer stopped"))?;
-                let result = rx
-                    .recv()
-                    .map_err(|_| Error::new("close", "log writer stopped"))?;
-                if let Some(join) = writer.join.lock().unwrap().take() {
-                    let _ = join.join();
+                self.queue.stop();
+                if let Some(join) = self.writer.lock().unwrap().take() {
+                    join.join()
+                        .map_err(|_| Error::new("close", "log writer panicked"))?;
                 }
-                let mut stats = result.as_ref().map_or_else(
-                    |e| writer.counters.snapshot("failed", Some(e.to_string())),
-                    Clone::clone,
-                );
-                stats.state = if result.is_ok() { "closed" } else { "failed" };
-                *self.state.write().unwrap() = State::Finished(stats);
-                self.report_failure(result.map(|_| ()))
+                let state = self.queue.state.lock().unwrap();
+                self.report_failure(state.failure.clone().map_or(Ok(()), Err))
             })
             .clone()
     }
 }
+impl Drop for LogContext {
+    fn drop(&mut self) {
+        self.queue.stop();
+    }
+}
 
 fn writer_loop(
-    rx: Receiver<Command>,
-    path: Option<PathBuf>,
-    format: Format,
-    console: bool,
-    counters: Arc<Counters>,
-    ready: mpsc::Sender<Result<(), Error>>,
-) {
-    let mut journal = match path.as_deref().map(|p| {
-        journal::Journal::open(
-            p,
-            match format {
-                Format::Loguru => "loguru",
-                Format::Jsonl => "jsonl",
-            },
-        )
-    }) {
-        Some(Ok(j)) => Some(j),
-        Some(Err(e)) => {
-            let _ = ready.send(Err(Error::io("open", e)));
-            return;
+    queue: &Queue,
+    mut file: Option<journal::Journal>,
+    mut console: Option<console::Console>,
+) -> Result<(), Error> {
+    let mut batch = Vec::new();
+    loop {
+        let mut state = queue.state.lock().unwrap();
+        while state.queue.is_empty() && state.phase == Phase::Open {
+            state = queue.ready.wait(state).unwrap();
         }
-        None => None,
-    };
-    let mut console_writer = if console {
-        match console::Console::start(journal.is_some()) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                let _ = ready.send(Err(Error::io("console", e)));
-                return;
+        let command = state.queue.pop_front();
+        if let Some(Command::Event(event)) = command {
+            batch.push(event);
+            while batch.len() < 64 && matches!(state.queue.front(), Some(Command::Event(_))) {
+                if let Some(Command::Event(event)) = state.queue.pop_front() {
+                    batch.push(event);
+                }
             }
+            drop(state);
+            queue.space.notify_all();
+            let count = batch.len() as u64;
+            if let Some(file) = &mut file {
+                file.append_buffered(&batch)
+                    .map_err(|e| Error::io("write", e))?;
+            }
+            let dropped = if let Some(console) = &mut console {
+                console
+                    .submit(std::mem::take(&mut batch))
+                    .map_err(|e| Error::io("console", e))?
+            } else {
+                batch.clear();
+                0
+            };
+            let mut state = queue.state.lock().unwrap();
+            state.written += count;
+            state.console_dropped += dropped;
+            continue;
         }
-    } else {
-        None
-    };
-    let _ = ready.send(Ok(()));
-    while let Ok(command) = rx.recv() {
-        match command {
-            Command::Event(event) => {
-                let result = (|| {
-                    if let Some(j) = journal.as_mut() {
-                        j.append_buffered(std::slice::from_ref(&event))
-                            .map_err(|e| Error::io("write", e))?;
-                    }
-                    if let Some(c) = console_writer.as_mut() {
-                        let dropped = c.submit(vec![event]).map_err(|e| Error::io("console", e))?;
-                        counters
-                            .console_dropped
-                            .fetch_add(dropped, Ordering::Relaxed);
-                    }
-                    Ok::<(), Error>(())
-                })();
-                counters.pending.fetch_sub(1, Ordering::AcqRel);
-                if result.is_ok() {
-                    counters.written.fetch_add(1, Ordering::Release);
-                }
-            }
-            Command::Flush(reply) => {
-                let has_file = journal.is_some();
-                let result = journal
-                    .as_ref()
-                    .map_or(Ok(()), |j| j.flush_durable())
-                    .map_err(|e| Error::io("sync", e));
-                if has_file && result.is_ok() {
-                    counters
-                        .durable
-                        .store(counters.written.load(Ordering::Acquire), Ordering::Release);
-                }
-                let sequence = if has_file {
-                    counters.durable.load(Ordering::Acquire)
-                } else {
-                    counters.written.load(Ordering::Acquire)
-                };
-                let _ = reply.send(result.map(|_| sequence));
-            }
-            Command::Close(reply) => {
-                let has_file = journal.is_some();
-                let result = journal
-                    .as_ref()
-                    .map_or(Ok(()), |j| j.flush_durable())
-                    .map_err(|e| Error::io("close", e));
-                if has_file && result.is_ok() {
-                    counters
-                        .durable
-                        .store(counters.written.load(Ordering::Acquire), Ordering::Release);
-                }
-                let stats = counters.snapshot(
-                    if result.is_ok() { "closed" } else { "failed" },
-                    result.as_ref().err().map(ToString::to_string),
-                );
-                let _ = reply.send(result.map(|_| stats));
-                if let Some(c) = console_writer.take() {
-                    counters.console_dropped.fetch_add(
-                        c.finish(counters.written.load(Ordering::Acquire)),
-                        Ordering::Relaxed,
-                    );
-                }
-                return;
-            }
+        let written = state.written;
+        drop(state);
+        queue.space.notify_all();
+        let result = file
+            .as_ref()
+            .map_or(Ok(()), |f| f.flush_durable())
+            .map_err(|e| Error::io("sync", e));
+        if file.is_some() && result.is_ok() {
+            queue.state.lock().unwrap().durable = written;
         }
+        if let Some(Command::Flush(reply)) = command {
+            let _ = reply.send(result.clone().map(|_| written));
+            result?;
+        } else {
+            if let Some(console) = console {
+                let dropped = console.finish(written);
+                queue.state.lock().unwrap().console_dropped = dropped;
+            }
+            return result;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn full_queue_never_consumes_a_sequence_or_blocks_shutdown() {
+        let q = Queue::default();
+        let event = || {
+            Command::Event(Event::new(
+                Level::Info,
+                "test",
+                "",
+                0,
+                "app",
+                "",
+                BTreeMap::new(),
+            ))
+        };
+        for i in 1..=QUEUE_CAPACITY {
+            assert_eq!(q.push(event(), None).unwrap(), i as u64);
+        }
+        assert_eq!(q.push(event(), None).unwrap_err().stage, "backpressure");
+        let (reply, _) = mpsc::channel();
+        assert!(
+            q.push(Command::Flush(reply), Some(Duration::from_millis(2)))
+                .is_err()
+        );
+        q.stop();
+        assert!(q.push(event(), None).is_err());
+        assert_eq!(q.state.lock().unwrap().published, QUEUE_CAPACITY as u64);
+    }
+
+    #[test]
+    fn racing_close_drains_exactly_the_accepted_events() {
+        let path = std::env::temp_dir().join(format!("pyv8c-close-{}.jsonl", std::process::id()));
+        let log = LogContext::start(Some(&path), Format::Jsonl, Level::Info, false).unwrap();
+        let barrier = std::sync::Barrier::new(3);
+        let publish = || {
+            log.publish_explicit(
+                Event::new(Level::Info, "test", "", 0, "app", "", BTreeMap::new()),
+                None,
+            )
+        };
+        publish().unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    log.close().unwrap();
+                });
+            }
+            barrier.wait();
+            for _ in 0..100 {
+                if publish().is_err() {
+                    break;
+                }
+            }
+        });
+        assert!(publish().is_err());
+        let stats = log.stats().unwrap();
+        assert_eq!(stats.durable, stats.published);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().lines().count() as u64,
+            stats.published
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }

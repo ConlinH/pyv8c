@@ -4,6 +4,7 @@
 use crate::api::events::{Kind as Effect, Output as Action};
 use crate::bridge::service::{Kind, Output, Session, Value, graph::Edge};
 use crate::diagnostics::{Reporter, runtime_log};
+use crate::runtime::objects::Cleanup as ObjectCleanup;
 use pyv8c_web::{
     Object,
     dom::tree::{Collection, Mutation, MutationKind, NodeId},
@@ -134,7 +135,7 @@ pub(crate) fn operation(
         "constructor" => {
             let realm = u32::try_from(argument).ok()?;
             session.timelines.get(&realm)?;
-            let id = session.insert(Object::mutation_observer());
+            let id = session.insert_owned(ObjectCleanup::Mutation, Object::mutation_observer());
             // The owner shares one V8 queue with the entire frame tree. A
             // replacement top-level document starts a new notification epoch.
             let agent = session.dom.loading.root(realm);
@@ -223,7 +224,7 @@ impl Session {
         }
         record.added = self.snapshot_list(observer, mutation.target, added)?;
         record.removed = self.snapshot_list(observer, mutation.target, removed)?;
-        let id = self.insert(Object::mutation_record());
+        let id = self.insert_owned(ObjectCleanup::Mutation, Object::mutation_record());
         let out = Output {
             handle: id,
             brand: self.class_id("MutationRecord")?,

@@ -1,5 +1,40 @@
 //! Resolve a member's parameters and Rust execution target together.
 use super::*;
+use crate::{
+    Target,
+    api::{Domain, events::Effect},
+    bridge::arguments::Inputs,
+};
+use pyv8c_web::protocol::service::Param;
+
+/// A link has one owner. Never retry another handler after conversion or execution.
+pub(crate) fn unique<T>(
+    owner: &str,
+    key: &str,
+    action: Action,
+    candidates: impl IntoIterator<Item = (&'static str, Option<T>)>,
+) -> Result<Option<T>> {
+    let mut selected = None;
+    for (source, candidate) in candidates {
+        if let Some(value) = candidate {
+            if let Some((first, _)) = selected {
+                bail!(
+                    "duplicate registration for {owner}.{key} {action:?} in {first} and {source}"
+                );
+            }
+            selected = Some((source, value));
+        }
+    }
+    Ok(selected.map(|(_, value)| value))
+}
+
+enum Registration {
+    Native(Capability),
+    Effect(Effect),
+    Data(Domain, Inputs),
+    Service(Target, &'static [Param]),
+}
+
 impl Builder<'_> {
     pub(super) fn registration(
         &mut self,
@@ -25,39 +60,50 @@ impl Builder<'_> {
             member,
             ..Default::default()
         };
-        let mut target = capability.map_or(crate::Target::General, crate::Target::Native);
-        slot.kind = match capability {
-            Some(cap) => self.arguments(owner, declaration, cap)?,
-            None => {
-                if let Some(effect) =
-                    self.effect_parameters(&mut slot, &owner.name, name, action)?
-                {
-                    target = crate::Target::Effect(effect);
-                    CALLBACK
-                } else if let Some((executor, input)) = crate::api::link(&owner.name, name, action)
-                {
-                    target = crate::Target::Data(executor);
-                    self.data_parameters(&mut slot, owner, declaration, action, input)?;
-                    DATA
-                } else if let Some(params) = pyv8c_web::css::signature(&owner.name, name, action) {
-                    target = crate::Target::Style;
-                    self.service_parameters(&mut slot, owner, declaration, action, params)?;
-                    SERVICE
-                } else if let Some((handler, params)) =
-                    crate::api::dom::link(&owner.name, name, action)
-                {
-                    self.service_parameters(&mut slot, owner, declaration, action, params)?;
-                    target = handler;
-                    SERVICE
-                } else {
-                    fallback
-                }
+        let data = crate::api::link(&owner.name, name, action)?;
+        let dom = crate::api::dom::link(&owner.name, name, action)?;
+        let style = pyv8c_web::css::signature(&owner.name, name, action);
+        let effect = self.effect_parameters(&mut slot, &owner.name, name, action)?;
+        let found = unique(
+            &owner.name,
+            name,
+            action,
+            [
+                ("native", capability.map(Registration::Native)),
+                ("effect", effect.map(Registration::Effect)),
+                (
+                    "data",
+                    data.map(|(handler, params)| Registration::Data(handler, params)),
+                ),
+                (
+                    "style",
+                    style.map(|params| Registration::Service(Target::Style, params)),
+                ),
+                (
+                    "dom",
+                    dom.map(|(handler, params)| Registration::Service(handler, params)),
+                ),
+            ],
+        )?;
+        let (kind, target) = match found {
+            Some(Registration::Native(cap)) => {
+                let kind = self.arguments(owner, declaration, cap)?;
+                slot.first = first.try_into()?;
+                slot.count = (self.plan.args.len() - first).try_into()?;
+                (kind, Target::Native(cap))
             }
+            Some(Registration::Effect(effect)) => (CALLBACK, Target::Effect(effect)),
+            Some(Registration::Data(handler, params)) => {
+                self.data_parameters(&mut slot, owner, declaration, action, params)?;
+                (DATA, Target::Data(handler))
+            }
+            Some(Registration::Service(handler, params)) => {
+                self.service_parameters(&mut slot, owner, declaration, action, params)?;
+                (SERVICE, handler)
+            }
+            None => (fallback, Target::General),
         };
-        if capability.is_some() {
-            slot.first = first.try_into()?;
-            slot.count = (self.plan.args.len() - first).try_into()?;
-        }
+        slot.kind = kind;
         Ok((
             slot,
             crate::Call {
@@ -68,4 +114,16 @@ impl Builder<'_> {
             },
         ))
     }
+}
+
+#[test]
+fn duplicate_members_are_not_resolved_by_module_order() {
+    let error = unique(
+        "Element",
+        "id",
+        Action::Get,
+        [("a", Some(1)), ("b", Some(2))],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Element.id Get in a and b"));
 }

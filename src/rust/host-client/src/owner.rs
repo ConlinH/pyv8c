@@ -7,6 +7,7 @@ mod input;
 #[cfg(feature = "navigation")]
 mod navigation;
 mod resources;
+mod tickets;
 #[cfg(feature = "navigation")]
 mod worker;
 
@@ -40,6 +41,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use tickets::TicketRegistry;
 
 thread_local! {
     static OWNER_STOPPED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
@@ -240,7 +242,7 @@ pub(crate) struct State {
     pending: Option<Arc<mpsc::Sender<Message>>>,
     stopped: Arc<AtomicBool>,
     active: Option<(OperationId, Interrupt)>,
-    next: u64,
+    tickets: TicketRegistry,
     jobs: HashMap<OperationId, Waiting>,
     conditions: HashMap<OperationId, ConditionWaiter>,
     input: input::InputState,
@@ -271,7 +273,7 @@ impl Default for State {
             pending: None,
             stopped: Arc::new(AtomicBool::new(false)),
             active: None,
-            next: 0,
+            tickets: TicketRegistry::default(),
             jobs: HashMap::new(),
             conditions: HashMap::new(),
             input: input::InputState::default(),
@@ -353,6 +355,14 @@ impl State {
         let stale_fetches = std::mem::take(&mut state.page_fetches);
         let stale_waiters = std::mem::take(&mut state.load_waiters);
         let stale_conditions = std::mem::take(&mut state.conditions);
+        for id in stale
+            .keys()
+            .chain(stale_fetches.keys())
+            .chain(stale_waiters.keys())
+            .chain(stale_conditions.keys())
+        {
+            state.tickets.forget(*id);
+        }
         let stale_inputs = state.input.retire_all();
         drop(state);
         RequestTicket::retire(stale, Error::StaleDocument);
@@ -379,8 +389,10 @@ impl State {
         if self.pending.is_none() {
             return Err(Error::Closed);
         }
-        self.next = self.next.checked_add(1).ok_or(Error::Closed)?;
-        Ok(OperationId(self.next))
+        self.tickets.issue()
+    }
+    pub(super) fn forget_ticket(&mut self, id: OperationId) {
+        self.tickets.forget(id);
     }
     // Dropping a Watch unarms it, but an expiration can already be in
     // flight. The callback must validate the ticket under the owner lock.
@@ -452,6 +464,9 @@ impl State {
         } else {
             None
         };
+        if let Some((load, _)) = &finished {
+            state.tickets.forget(load.id);
+        }
         drop(state);
         for waiter in ready_waiters {
             waiter.slot.complete(Ok(()));
@@ -476,6 +491,7 @@ impl State {
     }
     pub(crate) fn abort(shared: &Shared, id: OperationId, error: Error) {
         let mut state = shared.lock().unwrap();
+        state.tickets.forget(id);
         if let Some(waiter) = state.conditions.remove(&id) {
             state.interrupt(id);
             drop(state);
@@ -527,6 +543,7 @@ impl State {
             return;
         }
         state.stopped.store(true, Ordering::Release);
+        state.tickets.clear();
         #[cfg(feature = "navigation")]
         if let Some((_, cancel)) = state.navigation.take() {
             cancel.cancel();

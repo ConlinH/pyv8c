@@ -141,7 +141,7 @@ extern "C" fn bindings_end_reactions(session: &mut Session) {
     if let Some(mut batch) = session.custom_elements.batches.pop() {
         for (_, reaction) in batch.drain(..) {
             if let Reaction::DispatchEvent { event, .. } = reaction {
-                session.objects.remove(&event);
+                session.objects.take_value(&event);
             }
         }
         if session.custom_elements.reactions.is_empty() {
@@ -182,11 +182,11 @@ unsafe extern "C" fn bindings_drain_reaction(
             }
             Reaction::DispatchEvent { node, event, brand } => {
                 if !session.dom.tree.contains_id(node) {
-                    session.objects.remove(&event);
+                    session.objects.take_value(&event);
                     continue;
                 }
                 let Some(handle) = session.expose_node_handle(node) else {
-                    session.objects.remove(&event);
+                    session.objects.take_value(&event);
                     continue;
                 };
                 step.kind = ReactionKind::DispatchEvent;

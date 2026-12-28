@@ -258,9 +258,12 @@ class Browser:
     def close(self) -> None:
         _pyv8c.guard()
         with self._closing:
+            if self.closed:
+                # The native writer caches its terminal result for every closer.
+                if self._logs is not None:
+                    self._logs._close()
+                return
             with self._lock:
-                if self._state is _State.CLOSED:
-                    return
                 self._state = _State.CLOSING
                 # Retain children across a failed join. Never wait for a Profile
                 # under the Browser lock: trace startup can take it in reverse.
@@ -272,12 +275,22 @@ class Browser:
                 _lifecycle(self, "browser.close.incomplete")
                 raise
             _lifecycle(self, "browser.resources.closed")
+            # A log error is reported after the writer has stopped. It cannot
+            # be retried like a failed child join, including during atexit.
+            failure = None
             if self._logs is not None:
-                self._logs._close()
+                try:
+                    self._logs._close()
+                except LogError as error:
+                    failure = error
             with self._lock:
                 self._profiles.clear()
                 self._default = None
                 self._state = _State.CLOSED
+            with _lock:
+                _browsers.discard(self)
+            if failure is not None:
+                raise failure
 
 
 class Profile:

@@ -3,22 +3,34 @@ use super::session::Session;
 use crate::diagnostics::{Reporter, runtime_log};
 impl Session {
     fn release_object(&mut self, id: u64) {
-        let removed = self.objects.remove(&id);
-        self.dom.release(id);
-        self.storage.release(id);
-        self.performance.release(id);
-        self.navigator_realms.remove(&id);
-        self.crypto.release(id);
-        self.geometry.release(id);
-        self.effects.release(id);
-        self.custom_elements.release(id);
-        self.messages
-            .release_with_hub(id, &self.storage.profile.broadcast);
-        if let Some(obj) = removed
-            && obj.interface() == "XMLHttpRequest"
-        {
-            for timeline in self.timelines.values_mut() {
-                timeline.resources.release(id);
+        use super::objects::Cleanup;
+        let Some((cleanup, effects)) = self.objects.detach(id) else {
+            return;
+        };
+        if effects {
+            self.effects.release(id);
+        }
+        match cleanup {
+            Cleanup::Value => (),
+            Cleanup::Graph => self.dom.release_graph(id),
+            Cleanup::Style => self.dom.styles.release(id),
+            Cleanup::Canvas => self.dom.canvases.release(id),
+            Cleanup::Mutation => self.dom.release_mutation(id),
+            Cleanup::Storage => self.storage.release(id),
+            Cleanup::Performance => self.performance.release(id),
+            Cleanup::Navigator => {
+                self.navigator_realms.remove(&id);
+            }
+            Cleanup::Crypto => self.crypto.release(id),
+            Cleanup::Geometry => self.geometry.release(id),
+            Cleanup::Registry => self.custom_elements.release(id),
+            Cleanup::Message => self
+                .messages
+                .release_with_hub(id, &self.storage.profile.broadcast),
+            Cleanup::Xhr(realm) => {
+                if let Some(timeline) = self.timelines.get_mut(&realm) {
+                    timeline.resources.release(id);
+                }
             }
         }
     }
@@ -41,11 +53,15 @@ impl Session {
         }
         self.dom.retire(realm);
     }
-    fn close_session(&mut self) {
-        let hub = self.storage.profile.broadcast.clone();
-        let realms: Vec<u32> = self.timelines.keys().copied().collect();
-        for realm in realms {
-            self.messages.retire_with_hub(realm, &hub);
+}
+
+// Profile-wide endpoints outlive individual wrappers. Disconnect any Realms
+// still attached before Rust drops the Session's owned data and handles.
+impl Drop for Session {
+    fn drop(&mut self) {
+        for &realm in self.timelines.keys() {
+            self.messages
+                .retire_with_hub(realm, &self.storage.profile.broadcast);
         }
     }
 }
@@ -62,7 +78,6 @@ unsafe extern "C" fn bindings_release(s: *mut Session, id: u64) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bindings_close(s: *mut Session) {
     if !s.is_null() {
-        let mut session = unsafe { Box::from_raw(s) };
-        session.close_session();
+        drop(unsafe { Box::from_raw(s) });
     }
 }

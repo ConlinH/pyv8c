@@ -15,60 +15,40 @@ pub(crate) fn dom_signature(
     }
 }
 
-pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
-    use Action::*;
-    use Input::*;
-    Some(match (owner, key, action) {
-        ("Element", "getAttributeNames", Method) => &[],
-        ("Element", "scrollTop" | "scrollLeft", Get) => &[],
-        ("Element", "scrollTop" | "scrollLeft", Set) => &[UnrestrictedDouble],
-        ("DOMTokenList", "supports", Method) => &[Text],
-        ("HTMLScriptElement", "supports", Static) => &[Text],
-        _ => return None,
-    })
+crate::api::members! {
+    ("Element", "getAttributeNames", Action::Method) => (&[], |s, id, _, _| {
+        Some(Return::Strings(s.dom.attribute_names(id)?))
+    }),
+    ("Element", "scrollTop", Action::Get) => (&[], |s, id, _, _| {
+        Some(Return::Number(s.dom.scroll_offset(id, true)?))
+    }),
+    ("Element", "scrollLeft", Action::Get) => (&[], |s, id, _, _| {
+        Some(Return::Number(s.dom.scroll_offset(id, false)?))
+    }),
+    ("Element", "scrollTop", Action::Set) => (&[Input::UnrestrictedDouble], |s, id, _, args| {
+        set_offset(s, id, true, args)
+    }),
+    ("Element", "scrollLeft", Action::Set) => (&[Input::UnrestrictedDouble], |s, id, _, args| {
+        set_offset(s, id, false, args)
+    }),
+    ("DOMTokenList", "supports", Action::Method) => (&[Input::Text], |s, id, _, _| {
+        s.dom.has_class_list(id).then_some(Return::TypeError("DOMTokenList has no supported tokens."))
+    }),
+    ("HTMLScriptElement", "supports", Action::Static) => (&[Input::Text], |_, _, _, args| {
+        let [Arg::Text(value)] = args else { return None };
+        let supported = value.iter().copied().eq("classic".encode_utf16())
+            || value.iter().copied().eq("module".encode_utf16())
+            || value.iter().copied().eq("importmap".encode_utf16());
+        Some(Return::Boolean(supported))
+    }),
 }
 
-pub(crate) fn execute(
-    session: &mut Session,
-    owner: &str,
-    key: &str,
-    action: Action,
-    receiver: u64,
-    args: &[Arg<'_>],
-) -> Option<Return> {
-    match (owner, key, action) {
-        ("Element", "getAttributeNames", Action::Method) => {
-            Some(Return::Strings(session.dom.attribute_names(receiver)?))
-        }
-        ("Element", "scrollTop" | "scrollLeft", Action::Get) => Some(Return::Number(
-            session.dom.scroll_offset(receiver, key == "scrollTop")?,
-        )),
-        ("Element", "scrollTop" | "scrollLeft", Action::Set) => {
-            let [Arg::Number(value)] = args else {
-                return None;
-            };
-            session
-                .dom
-                .set_scroll_offset(receiver, key == "scrollTop", *value)?;
-            Some(Return::Undefined)
-        }
-        ("DOMTokenList", "supports", Action::Method) => {
-            if !session.dom.has_class_list(receiver) {
-                return None;
-            }
-            Some(Return::TypeError("DOMTokenList has no supported tokens."))
-        }
-        ("HTMLScriptElement", "supports", Action::Static) => {
-            let [Arg::Text(value)] = args else {
-                return None;
-            };
-            let supported = value.iter().copied().eq("classic".encode_utf16())
-                || value.iter().copied().eq("module".encode_utf16())
-                || value.iter().copied().eq("importmap".encode_utf16());
-            Some(Return::Boolean(supported))
-        }
-        _ => None,
-    }
+fn set_offset(s: &mut Session, id: u64, vertical: bool, args: &[Arg<'_>]) -> Option<Return> {
+    let [Arg::Number(value)] = args else {
+        return None;
+    };
+    s.dom.set_scroll_offset(id, vertical, *value)?;
+    Some(Return::Undefined)
 }
 
 impl crate::runtime::session::Session {

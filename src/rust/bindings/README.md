@@ -29,7 +29,7 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 
 ## 新增成员
 
-1. 先核对目标 IDL 和实际声明接口。已有领域在原模块补签名与行为。普通类型化值走 `signature` 和 `execute`；新领域才需要改 [api/mod.rs](src/api/mod.rs) 中的 `domains!`。普通树操作优先复用 [tree::signature](../web/src/dom/tree/mod.rs) 和 `Tree::invoke`；需要包装器身份或 Realm 的操作在领域模块加 `dom_signature`，由 [api/dom/mod.rs](src/api/dom/mod.rs) 链接。
+1. 先核对目标 IDL 和实际声明接口。已有领域在原模块补签名与行为。普通成员优先用 `members!` 把参数和无捕获执行函数写在同一处，参考 [Element](src/api/dom/element.rs)。同类只读字段可复用 [Fetch](src/api/fetch/mod.rs) 的 `getters!`。共享复杂转换的操作保留领域 `signature` 与 `execute`。新增领域在 [api/mod.rs](src/api/mod.rs) 中的 `domains!` 登记。链接器按声明接口、成员名和动作检查唯一性，重复登记会使计划构建失败。普通树操作优先复用 [tree::signature](../web/src/dom/tree/mod.rs) 和 `Tree::invoke`；需要包装器身份或 Realm 的操作在领域模块加 `dom_signature`，由 [api/dom/mod.rs](src/api/dom/mod.rs) 链接。
 2. 需要回调或重入时，让 [linker/effects.rs](src/linker/effects.rs) 同时选定参数形状和 `Effect`，由 [api/events/mod.rs](src/api/events/mod.rs) 执行。离开 Rust 借用后才调用 JS。不能给每个 API 新增一个 C++ 分支。
-3. 新增状态时明确三个不同的结束点：对象 GC 只释放对应句柄；Realm 退役停止该文档的工作，仍可达的旧包装器按语义保留；Session 关闭解除跨 owner 关联，其余字段由 Rust 析构。只在需要的结束点接入，不重复释放。
+3. 使用 `ObjectStore::typed` 读取对象，`project_mut` 调用领域的品牌校验后再修改。普通值由 `insert` 登记。有附属状态时用 `insert_owned` 指定 `Cleanup`，迟建的关联调用 `track`。附加事件状态另用 `track_effects` 登记，可与主状态并存。对象 GC 只释放对应句柄；Realm 退役停止该文档的工作，仍可达的旧包装器按语义保留；Session 关闭解除跨 owner 关联，其余字段由 Rust 析构。只在需要的结束点接入，不重复释放。
 4. 运行 `--find` 和相关行为测试。全量构建与 Chrome 对照见 [开发规范](../../../docs/development/DEVELOPMENT.md)。

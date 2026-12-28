@@ -1,7 +1,7 @@
 //! Session state is owner-local. Only immutable plans can cross owners.
+use super::objects::ObjectStore;
 use crate::{Arg, Interface, Member, Plan, Slot, linker};
 use anyhow::{Context, Result, ensure};
-use pyv8c_web::object::Object;
 
 use std::{
     collections::HashMap,
@@ -26,7 +26,7 @@ pub(crate) struct View {
 pub(crate) struct Session {
     pub(crate) plan: Arc<Plan>,
     pub(crate) diagnostic_id: u64,
-    pub(crate) objects: HashMap<u64, Object>,
+    pub(crate) objects: ObjectStore,
     pub(crate) timelines: HashMap<u32, crate::runtime::tasks::Timeline>,
     pub(crate) effects: crate::api::events::Effects,
     pub(crate) input: crate::api::input::State,
@@ -48,9 +48,24 @@ pub(crate) struct Session {
     pub(crate) log_data: *mut c_void,
     pub(crate) log_levels: u8,
 }
+
+/// Immutable domain view used by read-only binding paths. Keeping these
+/// borrows together prevents a getter from accidentally acquiring mutable
+/// access to an unrelated owner subsystem while it is inspecting a wrapper.
+pub(crate) struct ReadState<'a> {
+    pub(crate) plan: &'a Plan,
+    pub(crate) objects: &'a ObjectStore,
+}
 impl Session {
     pub(crate) fn name(&self, offset: u32) -> &str {
         self.plan.name(offset)
+    }
+
+    pub(crate) fn read_state(&self) -> ReadState<'_> {
+        ReadState {
+            plan: &self.plan,
+            objects: &self.objects,
+        }
     }
 }
 
@@ -111,7 +126,7 @@ unsafe extern "C" fn bindings_open(
             diagnostic_id: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dom: crate::runtime::dom::DomState::new(p.dom_rules),
             plan: p,
-            objects: HashMap::new(),
+            objects: ObjectStore::default(),
             effects: Default::default(),
             input: Default::default(),
             custom_elements: Default::default(),

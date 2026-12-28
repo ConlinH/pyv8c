@@ -37,16 +37,18 @@ impl DomState {
     pub(crate) fn document_token(&self, realm: u32) -> Option<u32> {
         self.loading.token(realm)
     }
-    pub fn release(&mut self, handle: u64) {
-        self.styles.release(handle);
-        self.canvases.release(handle);
+    pub fn release_mutation(&mut self, handle: u64) {
         self.mutations.records.remove(&handle);
         self.mutations.observers.release(handle);
-        if let Some(&node) = self.graph.nodes.get(&handle) {
-            self.mutations.observers.forget_target(node);
-        }
         self.tree
             .set_collecting(self.mutations.observers.collecting());
+    }
+    pub fn release_graph(&mut self, handle: u64) {
+        if let Some(&node) = self.graph.nodes.get(&handle) {
+            self.mutations.observers.forget_target(node);
+            self.tree
+                .set_collecting(self.mutations.observers.collecting());
+        }
         self.graph.release(&mut self.tree, handle);
     }
 }

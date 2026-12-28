@@ -2,6 +2,7 @@ use super::*;
 use crate::api::dom::Invocation;
 use crate::bridge::arguments::{Arg, Return};
 use crate::diagnostics::{Reporter, runtime_log};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::{Action, network::http::resolve};
 
 pub(crate) fn dom_signature(
@@ -104,6 +105,7 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
         name: name.clone(),
         origin: origin.clone(),
     }));
+    s.objects.track(object.handle, Cleanup::Message);
     s.messages.bind_worker(realm, object.handle, endpoint ^ 1);
     let ticket = s.allocate_id();
     s.messages.worker_ticket(ticket, object.handle);
@@ -150,7 +152,7 @@ pub(crate) fn import_scripts(s: &mut Session, realm: u32, arguments: &[Arg<'_>])
         };
         urls.push_back(url.into());
     }
-    let id = s.insert(Object::host_object("ImportScriptsCursor"));
+    let id = s.insert_owned(Cleanup::Message, Object::host_object("ImportScriptsCursor"));
     s.messages.import_cursors.insert(
         id,
         ImportCursor {
@@ -263,7 +265,10 @@ pub(crate) fn operation(
             } else {
                 BroadcastScope::Origin(origin.to_owned())
             };
-            let id = s.insert(pyv8c_web::runtime::events::target_for("BroadcastChannel"));
+            let id = s.insert_owned(
+                Cleanup::Message,
+                pyv8c_web::runtime::events::target_for("BroadcastChannel"),
+            );
             let endpoint = broker().pair(None);
             s.storage
                 .profile

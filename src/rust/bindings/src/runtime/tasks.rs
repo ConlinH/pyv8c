@@ -1,6 +1,7 @@
 //! Active Window time domains. A replacement may coexist with its predecessor
 //! until commit. Dropping either Realm cancels precisely its own pending work.
 use crate::diagnostics::{Reporter, runtime_log};
+use crate::task_wait_abi::{DOM_CONTENT_LOADED, EXIT, IDLE, LOADED, RESOURCES};
 use crate::{
     bridge::result::{DataReply, Read},
     runtime::session::Session,
@@ -24,17 +25,17 @@ pub(crate) struct Timeline {
 extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
     let load = &mut session.dom.loading;
     if session.messages.closed() {
-        return u64::MAX - 3;
+        return EXIT;
     }
     if load.take_dom_content_loaded(root) {
-        return u64::MAX - 4;
+        return DOM_CONTENT_LOADED;
     }
     if load.take_success(root) {
-        return u64::MAX - 2;
+        return LOADED;
     }
     let load = &session.dom.loading;
     if !load.outgoing.is_empty() || !session.messages.outgoing.is_empty() {
-        return u64::MAX - 1;
+        return RESOURCES;
     }
     session
         .timelines
@@ -42,7 +43,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
         .filter(|(r, _)| load.root(**r) == root)
         .map(|(&realm, t)| {
             if t.resources.outgoing() {
-                return u64::MAX - 1;
+                return RESOURCES;
             }
             if !t.reads.is_empty()
                 || t.resources.runnable()
@@ -61,9 +62,9 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                     at.saturating_duration_since(Instant::now()).as_nanos() as u64
                 })
         })
-        .fold(u64::MAX, |wait, next| {
-            if wait == u64::MAX - 1 || next == u64::MAX - 1 {
-                u64::MAX - 1
+        .fold(IDLE, |wait, next| {
+            if wait == RESOURCES || next == RESOURCES {
+                RESOURCES
             } else {
                 wait.min(next)
             }

@@ -1,5 +1,6 @@
 //! Validate ownership and commit a graph or enqueue a message.
 use super::*;
+use crate::runtime::objects::Cleanup;
 type Failure = (&'static str, &'static str);
 const DETACHED: Failure = (
     "DataCloneError",
@@ -40,6 +41,7 @@ pub(crate) fn commit_local(
         return Err(DETACHED);
     }
     for (endpoint, obj) in take(s, ports)?.into_iter().zip(new_ports) {
+        s.objects.track(obj.handle, Cleanup::Message);
         s.messages.bind(realm, obj.handle, endpoint, Kind::Port);
     }
     Ok(())

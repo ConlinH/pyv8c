@@ -50,6 +50,56 @@ def test_relative_log_output_is_resolved_at_configuration_time(tmp_path, monkeyp
     assert not list(elsewhere.iterdir())
 
 
+def test_concurrent_publication_matches_file_order(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "concurrent.jsonl"
+    with Browser(log=LogConfig(output=path, format="jsonl")) as browser:
+        logs = browser.logs
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            receipts = list(pool.map(lambda i: logs.write("test", fields={"i": i}), range(500)))
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert len(rows) == logs.stats().durable == 500
+    for seq, row in enumerate(rows, 1):
+        assert row["local"] == receipts[row["fields"]["i"]].publish_sequence == seq
+
+
+def test_broken_console_reports_failure_on_flush_and_close():
+    code = """
+import sys
+from pyv8c import Browser, LogConfig, LogError
+browser = Browser(log=LogConfig(console=True))
+logs = browser.logs
+print("ready", flush=True)
+input()
+logs.warning("broken pipe")
+for action in (logs.flush, browser.close, browser.close):
+    try:
+        action()
+    except LogError as exc:
+        assert exc.stage == "console", exc
+    else:
+        raise AssertionError("unreported stderr error")
+assert browser.closed
+assert logs.stats().state == "failed" and logs.stats().last_error
+"""
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as child:
+        try:
+            assert child.stdout.readline().strip() == b"ready"
+            child.stderr.close()
+            child.stdin.write(b"go\n")
+            child.stdin.flush()
+            assert child.wait(timeout=10) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 @pytest.mark.parametrize("format", ["loguru", "jsonl"])
 def test_writer_flushes_published_batch_on_normal_close(tmp_path, format):
     path = tmp_path / "terminated.log"

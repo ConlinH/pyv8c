@@ -1,5 +1,6 @@
 //! Owner-local handles never identify an object on another thread. Message
 //! channels, workers and Window delivery share the same port task source.
+use crate::runtime::objects::Cleanup;
 mod broker;
 mod delivery;
 pub(crate) mod worker;
@@ -290,7 +291,10 @@ impl State {
         if !s.timelines.contains_key(&realm) {
             return Some(Return::TypeError("Invalid channel realm"));
         }
-        let channel = s.insert(Object::placeholder("MessageChannel", false));
+        let channel = s.insert_owned(
+            Cleanup::Message,
+            Object::placeholder("MessageChannel", false),
+        );
         let first = broker().pair(None);
         s.messages.channels.insert(
             channel,
@@ -308,7 +312,10 @@ impl State {
             return Some(Return::SameObject(id));
         }
         let (realm, endpoint) = (c.realm, c.endpoint(index));
-        let id = s.insert(pyv8c_web::runtime::events::target_for("MessagePort"));
+        let id = s.insert_owned(
+            Cleanup::Message,
+            pyv8c_web::runtime::events::target_for("MessagePort"),
+        );
         s.messages.channels.get_mut(&channel)?.ports[index] = Some(id);
         s.messages.bind(realm, id, endpoint, Kind::Port);
         Some(Return::SameObject(id))
@@ -337,8 +344,6 @@ impl State {
     }
     pub fn release_with_hub(&mut self, id: u64, hub: &BroadcastHub) {
         self.close_broadcast(hub, id);
-        self.broadcast_channels.remove(&id);
-        self.import_cursors.remove(&id);
         self.release(id);
     }
     pub fn release(&mut self, id: u64) {

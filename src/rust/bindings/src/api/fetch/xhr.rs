@@ -2,6 +2,7 @@ use super::{
     self as http,
     network::{self, Outcome, Resources},
 };
+use crate::runtime::objects::Cleanup;
 // XMLHttpRequest actions run one at a time: an event can abort/reopen the
 // receiver, invalidating the rest of the original delivery before reentry.
 use crate::bridge::arguments::{Action, Arg, Input, Inputs, Return, Session, result::Read};
@@ -203,24 +204,21 @@ pub(crate) fn execute(
         if !s.timelines.contains_key(&realm) {
             return Some(invalid());
         }
-        let id = s.insert(pyv8c_web::runtime::events::target_for("XMLHttpRequest"));
+        let id = s.insert_owned(
+            Cleanup::Xhr(realm),
+            pyv8c_web::runtime::events::target_for("XMLHttpRequest"),
+        );
         resources(s, realm)?.clients.insert(id, Client::default());
         return Some(Return::Bound(id));
     }
     // The client was registered in its constructor's Realm. A borrowed method
     // must never create a second client or resurrect a retired document.
-    let (realm, mut client) =
-        if let Some(c) = resources(s, realm).and_then(|r| r.clients.remove(&id)) {
-            (realm, c)
-        } else if let Some(found) = s
-            .timelines
-            .iter_mut()
-            .find_map(|(&owner, t)| t.resources.clients.remove(&id).map(|c| (owner, c)))
-        {
-            found
-        } else {
-            return Some(invalid());
-        };
+    let Some(Cleanup::Xhr(realm)) = s.objects.cleanup(id) else {
+        return Some(invalid());
+    };
+    let Some(mut client) = resources(s, realm).and_then(|r| r.clients.remove(&id)) else {
+        return Some(invalid());
+    };
     let result = operate(s, realm, id, &mut client, key, args);
     resources(s, realm)?.clients.insert(id, client);
     result

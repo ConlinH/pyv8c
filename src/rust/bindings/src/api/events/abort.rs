@@ -108,6 +108,7 @@ pub(crate) fn aborted(session: &Session, id: u64) -> bool {
 
 fn create(session: &mut Session) -> u64 {
     let id = session.insert(pyv8c_web::runtime::events::target_for("AbortSignal"));
+    session.objects.track_effects(id);
     session
         .effects
         .signals
@@ -122,22 +123,15 @@ pub(crate) fn attach(session: &mut Session, owner: u64) -> bool {
     if session.effects.signals.associated.contains_key(&owner) {
         return false;
     }
-    let Some(req) = session
-        .objects
-        .get_mut(&owner)
-        .and_then(Request::object_mut)
-    else {
+    let Some(req) = session.objects.project_mut(owner, Request::object_mut) else {
         return false;
     };
     let parent = req.signal;
     let id = create(session);
-    if let Some(r) = session
-        .objects
-        .get_mut(&owner)
-        .and_then(Request::object_mut)
-    {
+    if let Some(r) = session.objects.project_mut(owner, Request::object_mut) {
         r.signal = Some(id);
     }
+    session.objects.track_effects(owner);
     session.effects.signals.associated.insert(owner, id);
     // The source is re-read by bindings_related before any JS can run.
     if let Some(parent) = parent {
@@ -337,6 +331,7 @@ pub(crate) fn operation(
         "constructor" => {
             let controller = s.insert(pyv8c_web::runtime::events::controller());
             let signal = create(s);
+            s.objects.track_effects(controller);
             s.effects.signals.associated.insert(controller, signal);
             Some(Output {
                 related: signal,

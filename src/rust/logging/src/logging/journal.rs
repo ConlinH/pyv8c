@@ -1,7 +1,7 @@
 //! Single-writer append-only output for Loguru text and JSON Lines.
 pub(super) mod format;
 
-use super::Event;
+use super::{Event, Format};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 #[cfg(windows)]
@@ -15,21 +15,11 @@ pub struct Journal {
     loguru: bool,
     event_buf: Vec<u8>,
     clock: format::Clock,
-    failed: bool,
 }
 
 impl Journal {
-    pub fn open(path: &Path, format_name: &str) -> io::Result<Self> {
-        let loguru = match format_name {
-            "loguru" => true,
-            "jsonl" => false,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "format must be loguru or jsonl",
-                ));
-            }
-        };
+    pub fn open(path: &Path, format: Format) -> io::Result<Self> {
+        let loguru = format == Format::Loguru;
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -69,15 +59,11 @@ impl Journal {
             loguru,
             event_buf: Vec::new(),
             clock: format::Clock::default(),
-            failed: false,
         })
     }
 
     /// Appends ordinary text or one JSON object per line to the configured file.
     pub fn append_buffered(&mut self, events: &[Event]) -> io::Result<()> {
-        if self.failed {
-            return Err(io::Error::other("log writer failed while appending"));
-        }
         self.event_buf.clear();
         for event in events {
             if self.loguru {
@@ -86,10 +72,7 @@ impl Journal {
                 format::jsonl(&mut self.event_buf, event)?;
             }
         }
-        self.failed = true;
-        self.body.write_all(&self.event_buf)?;
-        self.failed = false;
-        Ok(())
+        self.body.write_all(&self.event_buf)
     }
 
     pub fn flush_durable(&self) -> io::Result<()> {
@@ -118,13 +101,15 @@ mod tests {
 
     #[test]
     fn output_is_plain_append_only_without_index_file() {
-        for format in ["loguru", "jsonl"] {
+        for format in [super::Format::Loguru, super::Format::Jsonl] {
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path = std::env::temp_dir()
-                .join(format!("pyv8c-log-{}-{nonce}.{format}", std::process::id()));
+            let path = std::env::temp_dir().join(format!(
+                "pyv8c-log-{}-{nonce}.{format:?}",
+                std::process::id()
+            ));
             {
                 let mut journal = Journal::open(&path, format).unwrap();
                 journal.append_buffered(&[event("first")]).unwrap();
@@ -138,7 +123,7 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("first") && text.contains("second"));
-            assert!(!path.with_extension(format!("{format}.idx")).exists());
+            assert!(!path.with_extension(format!("{format:?}.idx")).exists());
             std::fs::remove_file(path).unwrap();
         }
     }

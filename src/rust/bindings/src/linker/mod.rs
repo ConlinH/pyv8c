@@ -20,6 +20,7 @@ use pyv8c_idl::{
     exposure::{Descriptor, LinkedSurface, Row, Shape},
 };
 use pyv8c_web::{Action, Capability};
+pub(crate) use registration::unique;
 use std::collections::{HashMap, HashSet};
 
 const ABSENT: u32 = u32::MAX;

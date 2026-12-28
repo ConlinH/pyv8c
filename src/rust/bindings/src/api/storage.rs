@@ -1,5 +1,6 @@
 //! Storage wrappers are Realm-local. The Profile shares each origin's UTF-16
 //! map and borrows the host's read-only view of the transport cookie jar.
+use crate::runtime::objects::Cleanup;
 use crate::{
     bridge::arguments::{Arg, Input, Inputs, Return},
     runtime::session::Session,
@@ -143,7 +144,7 @@ impl State {
             self.managers.remove(&realm);
         }
     }
-    pub fn retire(&mut self, realm: u32, objects: &mut HashMap<u64, pyv8c_web::object::Object>) {
+    pub fn retire(&mut self, realm: u32, objects: &mut crate::runtime::objects::ObjectStore) {
         for local in [true, false] {
             if let Some(id) = self.wrappers.remove(&(realm, local))
                 && let Some(object) = objects.get_mut(&id)
@@ -269,7 +270,10 @@ pub(crate) fn execute(
         {
             return Some(Return::SameObject(id));
         }
-        let id = s.insert(pyv8c_web::object::Object::host_object("StorageManager"));
+        let id = s.insert_owned(
+            Cleanup::Storage,
+            pyv8c_web::object::Object::host_object("StorageManager"),
+        );
         s.storage.managers.insert(nav_realm, id);
         s.storage.manager_realms.insert(id, nav_realm);
         return Some(Return::SameObject(id));

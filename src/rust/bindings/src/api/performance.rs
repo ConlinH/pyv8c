@@ -1,6 +1,7 @@
 //! Per-Realm Performance Timeline (marks and measures). Live entry wrappers
 //! preserve JS identity (`===`), while timeline records survive wrapper GC.
 use crate::bridge::arguments::{Arg, DataObject, Input, Inputs, Return, Session};
+use crate::runtime::objects::Cleanup;
 use Input::*;
 use pyv8c_web::{Action, Object};
 use std::{collections::HashMap, sync::Arc};
@@ -270,7 +271,7 @@ fn collect_entries(
         {
             id
         } else {
-            let id = session.insert(entry_object(data));
+            let id = session.insert_owned(Cleanup::Performance, entry_object(data));
             if let Some(timeline) = session.performance.timelines.get_mut(&perf_handle)
                 && let Some(record) = timeline.entries.get_mut(idx)
             {
@@ -318,10 +319,7 @@ pub(crate) fn execute(
         owner,
         "PerformanceEntry" | "PerformanceMark" | "PerformanceMeasure"
     ) {
-        let data = session
-            .objects
-            .get(&receiver)?
-            .downcast_ref::<Arc<EntryData>>()?;
+        let data = session.objects.typed::<Arc<EntryData>>(receiver)?;
         return Some(match key {
             "name" => Return::Text(data.name.encode_utf16().collect()),
             "entryType" => Return::Text(data.entry_type.encode_utf16().collect()),
@@ -365,7 +363,7 @@ pub(crate) fn execute(
                 navigation_id: 0,
                 detail,
             });
-            let id = session.insert(entry_object(data.clone()));
+            let id = session.insert_owned(Cleanup::Performance, entry_object(data.clone()));
             let timeline = session.performance.timelines.get_mut(&receiver)?;
             let idx = timeline.entries.len();
             timeline.entries.push(EntryRecord {
@@ -466,7 +464,7 @@ pub(crate) fn execute(
                 navigation_id: 0,
                 detail,
             });
-            let id = session.insert(entry_object(data.clone()));
+            let id = session.insert_owned(Cleanup::Performance, entry_object(data.clone()));
             let timeline = session.performance.timelines.get_mut(&receiver)?;
             let idx = timeline.entries.len();
             timeline.entries.push(EntryRecord {

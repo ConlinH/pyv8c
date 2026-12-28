@@ -10,6 +10,7 @@ use crate::overrides::{Entry, Override};
 use crate::owner::Wake;
 use crate::resource_abi as abi;
 mod resources;
+#[allow(unused_imports)]
 pub(crate) use resources::{Resource, ResourceReply};
 pub(crate) type Sink = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 type LogSink = unsafe extern "C" fn(*mut c_void, u8, *const c_char, usize) -> bool;
@@ -562,15 +563,19 @@ impl Session {
         })
     }
     pub fn task_wait(&self) -> TaskWait {
-        match unsafe { nr_engine_task_wait(self.ptr.as_ptr()) } {
-            u64::MAX => TaskWait::Idle,
-            n if n == u64::MAX - 1 => TaskWait::Resources,
-            n if n == u64::MAX - 3 => TaskWait::Exit,
+        let value = unsafe { nr_engine_task_wait(self.ptr.as_ptr()) };
+        match crate::task_wait_abi::decode(value) {
+            Some(crate::task_wait_abi::Control::Idle) => TaskWait::Idle,
+            Some(crate::task_wait_abi::Control::Resources) => TaskWait::Resources,
+            Some(crate::task_wait_abi::Control::Exit) => TaskWait::Exit,
             #[cfg(feature = "navigation")]
-            n if n == u64::MAX - 4 => TaskWait::DomContentLoaded,
+            Some(crate::task_wait_abi::Control::DomContentLoaded) => TaskWait::DomContentLoaded,
             #[cfg(feature = "navigation")]
-            n if n == u64::MAX - 2 => TaskWait::Loaded,
-            nanos => TaskWait::Deadline(Duration::from_nanos(nanos)),
+            Some(crate::task_wait_abi::Control::Loaded) => TaskWait::Loaded,
+            #[cfg(not(feature = "navigation"))]
+            Some(crate::task_wait_abi::Control::DomContentLoaded)
+            | Some(crate::task_wait_abi::Control::Loaded) => TaskWait::Idle,
+            None => TaskWait::Deadline(Duration::from_nanos(value)),
         }
     }
     pub fn run_task(&self, entry: Option<(&[u8], &str)>) -> Result<(), TaskError> {

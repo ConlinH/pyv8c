@@ -362,9 +362,6 @@ impl Request {
     pub fn object_mut(obj: &mut Object) -> Option<&mut Self> {
         obj.borrow("Request")
     }
-    pub fn from_object(obj: &Object) -> Option<&Self> {
-        obj.data.downcast_ref()
-    }
 }
 
 #[derive(Clone)]
@@ -420,9 +417,6 @@ impl Response {
     }
     pub fn object_mut(obj: &mut Object) -> Option<&mut Self> {
         obj.borrow("Response")
-    }
-    pub fn from_object(obj: &Object) -> Option<&Self> {
-        obj.data.downcast_ref()
     }
 }
 

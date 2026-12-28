@@ -34,6 +34,7 @@ const _: () = assert!(
 
 impl Session {
     fn accepts(&self, slot: u32, id: u64) -> bool {
+        let read = self.read_state();
         let Some(crate::Call {
             target: crate::Target::Native(cap),
             ..
@@ -42,7 +43,7 @@ impl Session {
             return false;
         };
         matches!(cap.action, Action::Construct | Action::Static)
-            || self
+            || read
                 .objects
                 .get(&id)
                 .is_some_and(|o| o.supports(cap.interface))
@@ -95,22 +96,23 @@ pub(crate) extern "C" fn bindings_receiver(
     object: u64,
     global: bool,
 ) -> bool {
-    let Some(row) = s.plan.slots.get(slot as usize) else {
+    let read = s.read_state();
+    let Some(row) = read.plan.slots.get(slot as usize) else {
         return false;
     };
-    if global && s.plan.inherits(s.plan.global, row.owner) {
+    if global && read.plan.inherits(read.plan.global, row.owner) {
         return true;
     }
-    if s.plan.calls[slot as usize].is_static {
+    if read.plan.calls[slot as usize].is_static {
         return true;
     }
-    let Some(o) = s.objects.get(&object) else {
+    let Some(o) = read.objects.get(&object) else {
         return false;
     };
-    s.plan
+    read.plan
         .classes
         .get(o.interface())
-        .is_some_and(|&id| s.plan.inherits(id, row.owner))
+        .is_some_and(|&id| read.plan.inherits(id, row.owner))
 }
 
 #[unsafe(no_mangle)]

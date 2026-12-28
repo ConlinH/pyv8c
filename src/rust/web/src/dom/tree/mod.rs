@@ -46,7 +46,6 @@ pub fn signature(interface: &str, key: &str, action: Action) -> Option<&'static 
         | ("Element", "id" | "className", Set)
         | ("HTMLElement", "title" | "lang" | "dir", Set)
         | ("DOMTokenList", "value", Set) => &[String],
-        ("Element", "classList", Set) => &[String],
         ("Element", "innerHTML" | "outerHTML", Set) => &[HtmlNullToEmpty],
         ("Element", "insertAdjacentHTML", Method) => &[String, HtmlText],
         ("Element", "insertAdjacentText", Method) => &[String, String],

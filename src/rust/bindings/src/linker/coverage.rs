@@ -175,22 +175,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         Target::Data(domain) => domain.module(),
         Target::Environment => "window::environment",
         Target::Style => "style",
-        Target::Dom(handler) => match handler {
-            Handler::Node => "dom::node",
-            Handler::Document => "dom::document",
-            Handler::Element => "dom::element",
-            Handler::Forms => "html::forms",
-            Handler::Worker => "messaging::worker",
-            Handler::Window => "window",
-            Handler::Location => "window::location",
-            Handler::Frames => "window::frames",
-            Handler::Svg => "svg",
-            Handler::Performance => "performance",
-            Handler::Canvas => "canvas::context",
-            Handler::Observer => "dom::mutation_observer",
-            Handler::CustomElements => "dom::custom_elements",
-            Handler::Exception => "dom",
-        },
+        Target::Dom(handler) => handler.module(),
         Target::Effect(effect) => match effect {
             Effect::Abort => "events::abort",
             Effect::Click => "html::activation",
@@ -204,7 +189,10 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         },
     };
     let mut path = module.replace(' ', "").replace("::", "/");
-    if matches!(module, "window" | "dom" | "fetch" | "dom::custom_elements") {
+    if matches!(
+        path.as_str(),
+        "window" | "dom" | "fetch" | "dom/custom_elements"
+    ) {
         path.push_str("/mod");
     }
     let mut result = json!({"bindings":format!("src/rust/bindings/src/api/{path}.rs")});

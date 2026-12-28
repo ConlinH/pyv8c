@@ -1,5 +1,6 @@
 //! DOMMatrix, DOMMatrixReadOnly, DOMPointReadOnly.matrixTransform, and DOMQuad.
 use crate::bridge::arguments::{Action, Arg, Input, Inputs, Return, Session, result::RecordField};
+use crate::runtime::objects::Cleanup;
 use pyv8c_web::{
     graphics::geometry::matrix::{Matrix, MatrixInit},
     graphics::geometry::point,
@@ -289,6 +290,7 @@ fn quad_point(session: &mut Session, quad_handle: u64, idx: usize) -> Option<u64
         return Some(pid);
     }
     let pt = Quad::read(session.objects.get(&quad_handle)?)?.points[idx];
+    session.objects.track(quad_handle, Cleanup::Geometry);
     let pid = session.insert(point::from_coords(pt));
     session
         .geometry

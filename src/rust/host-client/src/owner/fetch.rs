@@ -384,6 +384,7 @@ pub(super) fn check(session: &Session, shared: &Shared) -> bool {
             }
             drop(state);
             if let Some(waiter) = waiter {
+                shared.lock().unwrap().forget_ticket(id);
                 waiter.slot.complete(Err(Error::Timeout));
             }
             continue;
@@ -431,6 +432,7 @@ pub(super) fn check(session: &Session, shared: &Shared) -> bool {
             state.page_fetches.remove(&id)
         };
         if let Some(waiter) = waiter {
+            shared.lock().unwrap().forget_ticket(id);
             waiter.slot.complete(if Instant::now() >= deadline {
                 Err(Error::Timeout)
             } else {
@@ -461,6 +463,7 @@ pub(super) fn cancel(session: &Session, shared: &Shared, clock: &Clock, id: Oper
     let closed = state.pending.is_none();
     drop(state);
     drop(watch);
+    shared.lock().unwrap().forget_ticket(ticket);
     match outcome {
         Ok(Ok(())) => !closed,
         Ok(Err(TaskError::Terminated)) if closed => false,

@@ -3,9 +3,15 @@
 #include "bridge/clone.h"
 #include <messaging.h>
 #include <effects.h>
+#include <task_wait.h>
 #include <stdexcept>
 
 namespace pyv8c::bridge {
+static_assert(pyv8c::abi::kTaskWaitIdle == UINT64_MAX &&
+              pyv8c::abi::kTaskWaitResources == UINT64_MAX - 1 &&
+              pyv8c::abi::kTaskWaitLoaded == UINT64_MAX - 2 &&
+              pyv8c::abi::kTaskWaitExit == UINT64_MAX - 3 &&
+              pyv8c::abi::kTaskWaitDomContentLoaded == UINT64_MAX - 4);
 namespace {
 using namespace v8;
 Local<Map> Pending(State& state, Local<Context> ctx) {
