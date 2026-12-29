@@ -1,6 +1,6 @@
 # Web API Trace
 
-Trace 记录 IDL 绑定调用和可选的深度属性探针。Trace 选择采集内容和文本风格；Browser 日志系统负责传输、文件、终端和关闭。记录自动交给 Browser 日志系统，不需要轮询或手动读取批次。
+用 `TraceConfig` 选择要跟踪的 JavaScript 操作，用 [LogConfig](LOGGING.md) 指定输出位置。记录直接交给 Browser 日志系统，无需轮询页面。要查看网络、导航、定时器等框架事件，请改用[框架诊断日志](LOGGING.md#框架-debug--trace)。
 
 ## 使用
 
@@ -28,7 +28,7 @@ with Browser(
     browser.logs.flush()
 ```
 
-Trace 与应用日志共用同一个 Browser writer。`browser.logs.flush()` 是文件同步屏障，包含屏障开始前已交接的应用日志和 Trace。普通日志等级设置不筛除显式开启的 Trace。没有配置 Trace 时不启用 Trace；`Browser(trace=True)` 未指定日志时会打开控制台。正常关闭时，显式配置 `LogConfig(output=...)` 的日志会由 Rust writer 同步到文件；宿主进程异常退出时不保证尚未写入文件的队列记录。
+`Browser(trace=True)` 未指定日志时自动打开控制台。`LogConfig.level` 不过滤显式开启的 Trace。同步模式使用 `browser.logs.flush()`，异步模式使用 `await browser.logs.flush()`。
 
 ## 文本风格
 
@@ -100,7 +100,7 @@ with Browser(
 |---|---|
 | `style` | `standard`（默认）、`compact`、`detailed`，控制 Trace 文本展示。 |
 | `mode` | `bindings` 记录统一绑定调用；`deep` 另记录选中 IDL 实例的属性探针。 |
-| `enabled` | 配置完成后是否立即采集。页面级开关可调用 `page.set_trace(bool)`。 |
+| `enabled` | 是否立即采集。可预先传入 `TraceConfig(enabled=False)`，再调用 `page.set_trace(True)`；异步调用用 `await page.set_trace(True)`。 |
 | `scripts` | 按当前调用栈脚本名/sourceURL 匹配；星号和问号是通配符。 |
 | `interfaces` | 按声明接口匹配绑定；深度探针按实例接口匹配。 |
 | `default_filter` | 默认 `True`，过滤常用全局名称的读取；`False` 恢复完整选择范围。 |
@@ -109,7 +109,7 @@ with Browser(
 | `keep_members` | 仅豁免内置降噪，如 `"Window.Array"`，不能覆盖显式排除或其他选择条件。 |
 | `events` | `get`、`set`、`method`、`construct`；深度模式另支持 `has`、`descriptor`、`define`、`delete`。 |
 | `routes` | 按环境值、Rust 路由、覆盖、占位、异常或 `property` 探针过滤。 |
-| `max_string_length` | 每个字符串预览的 UTF-16 码元上限，默认 4096，最大 65536；不另按序列化字节数截断或丢弃事件。敏感成员的值和参数按既有策略隐藏。 |
+| `max_string_length` | 单个字符串预览的 UTF-16 码元数，范围 1–65536，默认 4096。敏感成员的值和参数会隐藏。 |
 | `record_calls` | 同时发布具有相同 `call_id` 的 `phase=enter` 和 `phase=complete` 事件。可配对嵌套调用并确认最后一个未完成调用；会增加事件数量和采集开销。 |
 
 ### 默认降噪与自定义排除
@@ -138,8 +138,6 @@ with Browser(trace=TraceConfig(
 - 默认降噪保留写入、定义、删除、方法调用、构造、未实现绑定及绑定抛出的异常。被静音的读取不发 `enter`，若绑定抛错只发异常结果。属性探针本身不能观察后续 JS getter 内部异常。
 - Rust 为每个记录器预编译绑定和探针选择表。动态属性在取栈、取值摘要及写日志前匹配，不改变脚本的执行结果。iframe 使用页面规则；独立 Worker 在提交创建请求时继承有效配置，单独编号。`page.set_trace()` 不会远程切换已经提交的 Worker。
 
-`TraceConfig` 没有文件、内存容量和 callback 选项，输出目标统一由 `LogConfig` 管理。
-
 深度模式安装 V8 属性拦截器，`Reflect.preventExtensions`、`Object.seal()` 和 `Object.freeze()` 可能因 V8 拦截器限制而失败。需要这种属性操作时使用普通 `bindings` 模式。
 
 ## 离线读取
@@ -163,10 +161,8 @@ Loguru 文本用于终端人工查看。需要字段级分析时使用 JSONL。�
 
 ## 交付与失败
 
-每个完整事件在 owner 上过滤、脱敏并编码，跨 DLL 同步复制一次后进入 Rust 进程内有界队列。后台 writer 从队列取出后解码，同一份结构化数据用于文件输出和控制台显示。文件批量写入并同步，已发布记录不依赖 Python `finally`。`browser.logs.flush()` 等待此前发布记录的持久化屏障；正常 Browser 关闭也会排空并同步。
+Trace 与应用日志共享进程内有界队列。队列满时发布最多等待 30 秒，可能影响页面执行。发布失败可通过日志状态、刷新或关闭发现。`record_calls=True` 可以帮助定位未完成的调用，但不能保证宿主异常退出时仍能收到最后一条记录。
 
-内存有界，writer 处理落后时 Trace 发布可能等待空间，期限为 30 秒。等待不是静默丢弃：writer thread 停止、日志关闭或发布超过单事件大小限制时，会将日志状态标为 failed，后续 `stats()`、`flush()` 或 Browser 关闭报告错误。有限内存无法同时保证无限生产、永不等待和零丢失。
-
-保证范围是正常 `flush()` 或 Browser 关闭完成前已发布的记录。尚未完整发布的当前事件、宿主进程异常退出、磁盘故障和断电不在该保证内。
+文件同步、控制台副本与错误处理统一见[日志交付保证](LOGGING.md#控制台与文件的保证)。
 
 Trace 写进标准错误或日志文件时仍可能暴露脚本 URL 和非敏感返回值；筛选接口和脚本，妥善保护输出文件。Trace 默认关闭，未启用时不增加采集。

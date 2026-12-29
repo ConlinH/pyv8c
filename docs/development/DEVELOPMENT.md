@@ -25,13 +25,9 @@
 
 ## 目录放置
 
-- IDL 包读取、定义、exposure：src/rust/idl/；能力链接和安装计划：src/rust/bindings/。
-- 活动 DOM、选择器、集合、类型化值与普通 API 语义：src/rust/web/。不要让该 crate 依赖 V8、Python、网络或完整执行组。
-- 浏览器对象、网络、初始文档解析、任务、导航和资源状态：src/rust/core/、src/rust/sdk/。
-- Python 公开封装：src/pyv8c/；Python 边界：src/rust/pyv8c/。
-- V8 安装、值转换、JS wrapper/回调：src/cpp/bridge/ 和 src/cpp/runtime/；平台初始化：src/cpp/embedder/。
-- 只有跨 DLL 的布局才放 src/abi/。不因内部函数调用新增 ABI。
-- C++/Rust 通用回归分别放 src/tests/ 与领域 crate 的 tests；用户 API 测试放 tests/python/。只为可观察的重要行为写测试，避免重复镜像实现的测试。
+生产代码按[架构职责表](ARCHITECTURE.md#职责与代码位置)放置；新增成员先按[接口名定位领域模块](../../src/rust/bindings/README.md#按-js-成员查源码)。`src/abi/` 存放跨 DLL 和引擎内部 Rust/C++ 共用的契约，不为普通成员新增专用 ABI。`src/rust/web/` 不依赖 V8、Python 或完整执行组。
+
+- Rust 回归放在所属 crate，C++ 引擎测试放 `src/tests/`，公开 API 测试放 `tests/python/`。优先验证可观察行为，避免复制实现逻辑。
 - 本机浏览器行为对照归入 [tests/chrome/](../../tests/chrome/README.md)。按领域命名，优先扩展同领域脚本。构建、采集、生成、性能测量和 TLS 协议分析留在 `tools/`。
 
 ## 依赖准备
@@ -72,20 +68,18 @@ Python 开发工具与构建解释器使用常规 CPython 3.15。PyO3 固定 `ab
 
 ### 本机 Chrome 对照
 
-从仓库根目录使用[统一入口](../../tests/chrome/README.md)。原型和整页通过 [CDP](../../tests/chrome/cdp.py) 直连本机 Chrome。驱动解释器只需安装 `websockets>=15`，两个目标解释器只需安装本轮 wheel。普通页面仍用回环 HTTP 上报，保留真实焦点、窗口和会话行为。
+从仓库根目录使用 [tests.chrome.runner](../../tests/chrome/README.md)。驱动解释器安装 `websockets>=15`，目标解释器使用本轮 wheel。多版本目录结构、CDP 连接、缓存校验和结果排查统一见[对照说明](../../tests/chrome/README.md)。
 
 ```powershell
 $py = "build/visit315/Scripts/python.exe"
-& $py -m pip install "websockets>=15"
-& $py -m tests.chrome.runner --list
 & $py -m tests.chrome.runner --dev dom
 & $py -m tests.chrome.runner --check --refresh dom events
 & $py -m tests.chrome.runner --full --chrome-root build/verification
 ```
 
-日常改动选相关场景，功能完成用 `--check` 核对 3.15 和 3.11。修改通用协议、执行模型、跨 Realm 生命周期或做阶段验收时跑 `--full`。该命令逐版实时采集，每个版本内共享同一份观测，两个解释器分别在独立进程中实跑。默认读取 `build/runtime-ninja/verify-315` 和 `verify-311` 下的 Python。需要指定路径时重复传入 `--python`。测试安装目录必须允许 Chrome 沙箱读取和执行。不要关闭沙箱。
+日常改动跑相关场景，功能完成用 `--check` 核对两个解释器。通用协议、执行模型、跨 Realm 生命周期和阶段验收使用 `--full` 实时采集两版 Chrome。焦点场景需保持测试窗口在前台；禁止用旧缓存掩盖采集失败。
 
-使用 `--refresh` 强制重新观察，焦点变更要实跑 `--refresh dom events` 并保持测试窗口在前台。排查缓存、权限或场景间影响用 `--isolated`。真实浏览器重启用例在 [runner.py](../../tests/chrome/runner.py) 的 `RESTART` 登记，保留[存储对照](../../tests/chrome/README.md#结果与复用)的两种会话策略。检查 `build/chrome/results/<版本>/summary.json` 中的观测来源、耗时、差异与启动或清理错误。常规 pytest 只收集 `tests/python/`。
+### 提交前检查
 
 修改 ABI 或 Rust/C++ 通用布局后运行：
 
@@ -100,7 +94,7 @@ $py = "build/visit315/Scripts/python.exe"
 
 ## 禁止的捷径
 
-- 不恢复 legacy/ 的隐藏运行时回退或旧 API 兼容别名。
+- 不引入隐藏的运行时回退或旧 API 兼容别名。
 - 不通过扩大测试排除、放宽断言、延长超时来把失败改成通过。先定位失败或证明是夹具问题，再修复并复测。
 - 不用站点专用脚本、环境伪装常量、批量探针一致或日志减少代替通用浏览器语义。
 - 不在 src/cpp 为普通 Web API 堆叠业务 switch，也不在 src/rust/web 引入页面/V8/网络全局状态。

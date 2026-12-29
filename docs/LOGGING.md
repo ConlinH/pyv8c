@@ -1,6 +1,6 @@
 # 运行日志与控制台输出
 
-在 `Browser` 构造时传入 `log=LogConfig(...)`。同一个 Browser 下的 Profile、Page 和 Worker 共用一个 Rust writer thread。省略 `log` 时不启动 writer thread，部分原有诊断仍可能出现在标准错误流。
+`Browser(log=LogConfig(...))` 指定输出目标。同一 Browser 的 Profile、Page 和 Worker 共用进程内的 Rust 写线程。没有配置日志或 Trace 时，`browser.logs` 为 `None`；[未实现成员的提醒](ENVIRONMENT.md#未实现成员)仍可能写到标准错误流。仅开启 [Web API Trace](TRACE.md) 时自动使用控制台。
 
 | 场景 | 配置 |
 |---|---|
@@ -15,7 +15,7 @@
 2026-12-25 12:19:46.988 | DEBUG    | Thread-3 | page | pyv8c.page:close:120 | 页面已关闭
 ```
 
-`output` 支持绝对路径和相对路径。相对路径会在创建配置时按当前工作目录解析并固定，之后切换工作目录不会改变日志位置。`console` 默认为 `False`，构造 `LogConfig` 时至少选一个目标。文件默认为 Loguru 风格的 UTF-8 纯文本；不会创建配套索引文件。JSONL 文件每行是一条独立 JSON 日志记录。`format` 只控制文件，文件名后缀不会切换格式。为不同 Browser 使用不同文件；同一 Browser 的应用日志和 Trace 共用此输出配置。Web API Trace 的文本列和表达式由 [TraceConfig.style](TRACE.md#文本风格) 控制，不影响应用日志。
+`output` 支持绝对路径和相对路径。相对路径会在创建配置时按当前工作目录解析并固定，之后切换工作目录不会改变日志位置。`console` 默认为 `False`，构造 `LogConfig` 时至少选一个目标。文件默认为 Loguru 风格的 UTF-8 纯文本。JSONL 文件每行是一条独立 JSON 日志记录。`format` 只控制文件，文件名后缀不会切换格式。为不同 Browser 使用不同文件；同一 Browser 的应用日志和 Trace 共用此输出配置。Web API Trace 的文本列和表达式由 [TraceConfig.style](TRACE.md#文本风格) 控制，不影响应用日志。
 
 JSONL 的 name、message、level、thread、module、function、line、ts_us 和 fields 直接位于记录顶层。run、producer、local 也保留用于关联发布来源和顺序。thread 是发布这条记录的线程标签，name 保留完整事件名；文本日志的操作 tag 取 name 的第一级类别，例如 page.closed 显示为 page。
 
@@ -83,10 +83,9 @@ asyncio.run(main())
 
 - 控制台使用进程的 `stderr`，保留 `stdout` 给程序输出。默认在支持颜色的终端显示绿色时间、青色来源和按级别着色的消息。重定向时默认纯文本。非空 `NO_COLOR` 关闭颜色，重定向时非空且非 `0` 的 `FORCE_COLOR` 可强制启用颜色。`NO_COLOR` 优先。无需安装 Loguru。
 - 收到 `LogReceipt` 时，记录已经发布到 Rust 进程内有界队列。同一 Browser 中，回执的 `publish_sequence` 从 1 开始，与 JSONL 的 `local` 及文件顺序一致。未入队的记录不占序号。`flush(timeout=...)` 的排队和等待确认共用一份预算，成功时返回刷新命令之前最后一条记录的序号。超时不撤销已入队的命令。
-- **仅控制台**不会创建日志文件或索引。`flush()` 等待标准错误流完成写入，`written` 记录写入进度，`durable` 始终为 0。管道断开或写入长时间阻塞会通过 `LogError` 报告。
-- **配置文件后**，`written`、`durable`、`flush()` 都以文件为准。日志不逐条同步。显式 `flush()` 和正常关闭会同步文件。正常 flush 或 Browser 关闭会排空并同步已发布记录。Python 宿主异常退出、磁盘故障或系统断电不在此保证内。文件是普通追加输出，不执行校验和检查或崩溃后尾部修复。
+- **仅控制台**不会创建文件。`flush()` 等待标准错误流完成写入，`written` 记录写入进度，`durable` 始终为 0。管道断开或写入长时间阻塞会通过 `LogError` 报告。
+- **写入文件时**，`written` 表示写入进度，`durable` 表示同步进度。文件采用追加方式，显式 `flush()` 或正常关闭成功后，先前发布的记录才保证同步到文件。宿主异常退出可能丢失队列中的记录；磁盘故障或断电不在保证范围内。
 - **同时输出时**，独立线程负责控制台显示。终端堵塞、队列满或管道断开时，文件仍照常写入，部分控制台副本可能跳过。关闭时先完成文件同步，再给控制台最多 200 ms 收尾。`console_dropped` 在运行中记录跳过的副本，关闭后包含所有未确认写完的批次。需要完整记录时请以文件为准。
-
 
 ## 关闭与失败
 
@@ -94,15 +93,15 @@ asyncio.run(main())
 
 ## 框架 DEBUG / TRACE
 
-应用日志与框架诊断共用一个 Browser 日志线程。使用现有配置选择粒度，无需安装 Loguru 或启用 Web API Trace。
+`LogConfig(level="DEBUG")` 用于排查请求和加载流程；`level="TRACE"` 增加任务、事件和定时器细节。两者都不会自动开启 `Browser(trace=True)`。反过来，显式开启的 Web API Trace 也不受自动诊断级别过滤。按事件名和字段检索时，选择 `format="jsonl"`。
 
-    from pyv8c import Browser, LogConfig
+```python
+from pyv8c import Browser, LogConfig
 
-    with Browser(log=LogConfig(output="logs/runtime.log", console=True, level="DEBUG")) as browser:
-        page = browser.new_page()
-        page.goto("https://example.com/")
-
-排查复杂事件、定时器或任务顺序时，将 `level` 改为 `"TRACE"`。仅写文件可以减少终端开销。使用 `format="jsonl"` 时，可按 `name` 和 `fields` 筛选事件。
+with Browser(log=LogConfig(output="runtime.log", level="DEBUG")) as browser:
+    page = browser.new_page()
+    page.set_content("<title>local</title>", url="https://example.test/")
+```
 
 | 级别 | 范围 | 代表事件 |
 | --- | --- | --- |
@@ -127,24 +126,19 @@ asyncio.run(main())
 | TRACE | owner 的宿主操作提交 | runtime.operation.submitted |
 | TRACE | 响应头、CORS 预检头和正常 hook 生命周期 | network.response.headers、network.preflight.headers、network.hook.started/finished |
 
-INFO 是默认级别，不输出本次新增的 DEBUG/TRACE。应用显式写入仍遵守已有契约。LogConfig(level="TRACE") 不会自动打开 Browser(trace=True) 的 Web API 属性跟踪；显式启用的 Web API Trace 继续使用它自己的过滤规则。
-
 ### 关联和解释
 
 - 排查页面关闭时的网络请求，先用 `request_id` 关联 `network.operation.failed` 与 `network.hook.late_result_discarded`。加载器已经运行且稍后才返回时，才会看到迟到记录。再用导航的 `operation_id` 检查 `network.operation.failed` 的 `cancelled`、`closed` 和 `timed_out`。三个字段记录检查时的状态，可以同时为真。
 - run 关联一个 Browser 的日志流。request_id 标识进程内一次逻辑 HTTP 请求，hop 标识重定向跳数。资源和导航沿用 ticket、generation、operation_id；operation_id 在所属 owner 内有效，不是全局请求编号。
 - session 关联 Rust bindings 会话，realm 区分文档、Window 和 Worker；NodeId 调试表示同时包含 slot 和 generation。日志顶层的 thread 是产生记录的线程标签，异步资源字段 owner_thread 仍指向提交它的 owner。完整事件名位于 name 顶层字段，文本 tag 取其第一级类别。
 - python_object 仅是当前 Python 对象生存期间的诊断标识，不是公开句柄，也不能跨进程或跨运行比较。
-- 网络 Future 在每次 poll 时恢复原 Browser subscriber 和请求上下文；loader 线程显式恢复同一上下文。不会将某个 Browser 的 subscriber 设成进程默认。
 - 多线程发布顺序不是页面的完整因果全序。operation.submitted 在入队后发布，owner 可能已经开始处理；不要仅用两条日志的墙钟差值当作精确排队时间。
 - document.ready_state 属于 TRACE 细节；document.load.finished 才表示该文档加载完成流程正常结束。微任务记录表示排队/任务边界，不冒充 V8 每个 Promise job 的调用跟踪。
 
 ### 数据与性能边界
 
-新增日志不读取 JS getter、不序列化消息体或 DOM 树。`cookie.store.result` 按显式配置记录 Cookie 的 name 和 value。Cookie 值、Authorization、请求/响应正文和脚本源码可能包含敏感信息，日志文件应按密钥材料保护。URL 字段移除用户名、密码、查询值和 fragment；非 HTTP(S) URL 仅保留 scheme，避免展开 data/blob 源。path、Cookie name/domain/path、事件类型等元数据仍可能包含业务信息。应用显式日志、用户异常文本和单独启用的 Web API Trace 使用各自的内容规则。
+`cookie.store.result` 包含 Cookie 的 `name` 和 `value`。URL 字段移除用户名、密码、查询值和片段；非 HTTP(S) 地址只记录 scheme。路径、Cookie 与用户异常消息仍可能包含敏感信息，分享日志前请检查内容。
 
-自动记录的 message 和顶层字符串字段超过 2048 UTF-8 字节时截断，并添加 fields.truncated=true；URL 也有长度上限。显式应用日志继续使用原有严格的 64 KiB 记录校验，不在这里静默截断。
+自动诊断的消息和顶层字符串字段超过 2048 个 UTF-8 字节时截断，并设置 `fields.truncated=true`。显式应用日志使用单条 64 KiB 校验，Web API 参数预览使用 [TraceConfig](TRACE.md#选择采集内容)。
 
-未配置日志或未达到相应级别时，不格式化 URL、事件类型和诊断 JSON；样式计时仅在 TRACE 开启时读取时钟。Rust 在解开 Cookie/owner 状态锁后发布，C++ 不新增浏览器日志决策。跨 DLL 复用已有普通数据日志回调，不把 V8 对象传给 writer。
-
-Rust 后台线程 负责文件 I/O，生产者将记录提交到进程内有界队列。自动诊断沿用最多 30 秒的发布预算，持续高负载使队列满时可能等待；失败留在 stats.last_error，并由 flush/close 报告。TRACE 面向短期定位问题，不适合作为吞吐测试的默认设置。正常关闭时已发布记录会排空并同步；宿主进程突然崩溃时，尚未写入文件的队列记录可能丢失。
+自动诊断在队列满时最多等待 30 秒。发布失败会记录在 `logs.stats().last_error`，并通过刷新或关闭报告。高频诊断会影响运行时间，测量业务性能时保持相同日志配置。

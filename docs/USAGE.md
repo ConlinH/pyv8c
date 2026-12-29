@@ -2,13 +2,22 @@
 
 ## 安装与运行环境
 
-当前目标平台为 Windows x64，使用常规 CPython 3.15 开发和构建。`cp311-abi3-win_amd64` 是一份跨版本 wheel，支持常规 CPython 3.11、3.12、3.13、3.14、3.15。`cp311` 是运行下限，不要求安装 3.11。将 `<wheel路径>` 替换为实际产物：
+Windows x64 上，常规 CPython 3.11–3.15 共用一份 `cp311-abi3-win_amd64` wheel。`cp311` 表示最低版本。将下方路径替换为实际 wheel，使用运行项目的解释器安装：
 
 ```powershell
 python -m pip install "<wheel路径>"
 ```
 
-运行时使用 wheel 内的引擎和资产，无需安装 Chrome。Chrome 只用于采集和对照；源码构建见[开发规范](development/DEVELOPMENT.md)。
+wheel 包含运行所需的引擎和默认配置，无需安装 Chrome。需要自行构建时，参见[构建与验收](development/DEVELOPMENT.md#验收流程)。以下示例无需联网：
+
+```python
+from pyv8c import Browser
+
+with Browser() as browser:
+    page = browser.new_page()
+    page.set_content("<h1>pyv8c</h1><script>document.title = document.querySelector('h1').textContent</script>")
+    print(page.evaluate("document.title"))  # pyv8c
+```
 
 ## Browser、Profile 与 Page
 
@@ -18,103 +27,122 @@ python -m pip install "<wheel路径>"
 | `Profile` | 隔离环境覆盖、Cookie、网络会话和连接池；同源页面共享 localStorage |
 | `Page` | 执行脚本、导航与发起宿主请求；顶层页面分别持有 sessionStorage |
 
-```python
-from pyv8c import Browser
-
-with Browser() as browser:
-    with browser.new_profile() as profile:
-        page = profile.new_page()
-        print(page.evaluate("globalThis === window"))  # "true"
-```
-
 `browser.new_page()` 在默认 Profile 中建页，多次调用会共享该 Profile。显式新建 Profile 可隔离会话。关闭父对象会关闭其子对象；`Browser`、`Profile` 和 `Page` 均支持 `with` / `async with` 和只读 `.closed` 属性（仅在清理完成后才为 `True`），退出单页作用域不会关闭同 `Profile` 中的其他页面。关闭中的对象不再接受新工作。
 
 ## 执行 JavaScript
 
-`evaluate(source, timeout=30, filename=None)` 返回 JavaScript 结果的字符串表示。需要 Python 对象时，在 JS 中使用 `JSON.stringify` 再解析：
+`evaluate()` 返回字符串；要拿到 Python 字典、列表或数字，直接用 `evaluate_json()`。两个入口都只执行一次脚本，支持 `timeout`（秒，默认 30）和用于定位错误及过滤 Trace 的 `filename`。
 
 ```python
-import json
 from pyv8c import Browser
 
 with Browser() as browser:
     page = browser.new_page()
-    value = page.evaluate(
-        "JSON.stringify({title: document.title, language: navigator.language})",
-        timeout=5,
-        filename="startup.js",
-    )
-    print(json.loads(value))
+    print(page.evaluate("1 + 1"))                # 字符串 "2"
+    print(page.evaluate_json("1 + 1"))           # 整数 2
+    print(page.evaluate_json("({lang: navigator.language, ready: true})"))
 ```
 
-`timeout` 以秒为单位，限制执行预算；`filename` 用于异常位置和 Trace 脚本过滤。JS 异常及运行时失败通过 `pyv8c.NativeError` 报告。一个 Page 中的全局状态可用于后续执行；导航会替换文档。
-
-如需直接获取按 JSON 语义反序列化的 Python 对象，可使用 `evaluate_json(source, timeout=30, *, filename=None)`（同步与异步均可用）：脚本只求值一次，使用引擎原生 `JSON.stringify`，`null` 返回 `None`，顶层 `undefined`、函数、Symbol、`BigInt` 或循环引用会抛出 `pyv8c.NativeError`。
+`evaluate_json()` 采用 JSON 序列化语义：`null` 对应 `None`；顶层 `undefined`、函数、Symbol、BigInt 或循环引用等不能序列化的结果会引发 `pyv8c.NativeError`。两个入口都不会自动等待 Promise。后续调用可访问同一页面的 JS 状态；导航提交新文档后，旧文档的全局变量不再可用。
 
 ## 页面导航与宿主请求
 
+| 入口 | 适用场景 | 返回值 |
+| --- | --- | --- |
+| `page.goto(url)` | 导航到 HTTP(S) 地址或 `about:blank`，加载并替换当前文档 | 最终 URL 字符串 |
+| `page.set_content(html, url=...)` | 直接提交 HTML，不请求主文档；相对资源以指定 URL 为基准 | `None` |
+| `page.request(url)` | 宿主直接请求，使用 Profile 网络会话，不执行页面 Fetch 或页面 CORS 检查 | `Response` |
+| `page.fetch(url)` | 调用页面当前的 `globalThis.fetch`，遵循页面来源、相对 URL、Cookie、CORS 和页面对 Fetch 的包装 | `Response` |
+
+### 等待页面就绪
+
+`goto` 和 `set_content` 接受 `wait_until="commit"`、`"domcontentloaded"` 或 `"load"`。默认等顶层 `load` 回调结束。提前返回时，文档会继续加载。`set_content` 默认使用 `about:blank`。
+
 ```python
 from pyv8c import Browser
 
 with Browser() as browser:
     page = browser.new_page()
-    page.goto("https://example.com/", timeout=15)
-    print(page.evaluate("document.title"))
-    response = page.request("https://example.com/", timeout=10)
-    print(response.status, response.url)
-    print(response.body.decode("utf-8", errors="replace"))
+    page.set_content("""
+        <script>
+          setTimeout(() => document.body.appendChild(document.createElement('main')), 10);
+        </script>
+    """, url="https://example.test/", wait_until="domcontentloaded")
+    page.wait_for_selector("main")
+    print(page.url, page.origin)
 ```
 
-`goto(url, timeout=30, *, wait_until="load")` 支持 `about:blank` 与 HTTP(S)，`wait_until` 可为 `"commit"`、`"domcontentloaded"` 或 `"load"`（默认等待顶层 `load` 回调结束），提前返回后文档继续在后台加载。`set_content(html, *, url="about:blank", timeout=30, wait_until="load")` 不请求主文档，按 `url` 解析相对资源并复用相同的文档提交和加载阶段通知。`wait_for_load_state(state="load", timeout=30)` 等待当前已提交文档达到对应阶段，已达到则立即返回；超时不取消加载，替换文档或关闭会使旧等待失败。`wait_for(expression, timeout=30)` 在页面所属 Realm 判断 JS 真值（报错立即传播，等待期间定时器和微任务继续运行）；`wait_for_selector(selector, *, timeout=30)` 在当前文档普通 DOM 中等待选择器匹配并立即传播非法选择器错误，成功返回 `None`。只读属性 `page.url` 和 `page.origin` 反映当前已提交文档的地址和有效来源（不阻塞事件循环，初始空白页分别为 `"about:blank"` 和 `"null"`）。HTML 完整缓冲后解析，支持经典脚本及 iframe；详见[功能范围](FEATURES.md#文档与脚本)。
+- `wait_for_load_state(state="load")` 等待当前已提交文档的加载阶段。超时不取消加载；文档替换或关闭会结束旧等待。
+- `wait_for(expression)` 等待 JS 表达式为真。`wait_for_selector(selector)` 在当前文档的普通 DOM 中等待匹配，成功返回 `None`。脚本异常和非法选择器立即报错。
+- `page.url` 和 `page.origin` 是当前已提交文档的只读属性。初始空白页分别返回 `"about:blank"` 和 `"null"`。
 
-`request()` 返回 `Response(status, body, headers, url)`，正文为 `bytes`，响应头为 `(名称, bytes值)` 元组序列，`url` 为最终 URL。`Response` 提供只读属性 `ok`（`200 <= status < 300`）、`text`（按 `Content-Type` 的 `charset` 或 UTF-8 替换解码）以及 `json()`（按 UTF-8 解析 JSON，无效字节或语法直接抛错）。`page.request()` 与 `page.submit_request()` 共用同一套参数：可传 `method`、`headers`（映射或保留重复项的 `(名称, 值)` 序列）、`params`（追加查询参数并保留原有查询与 `#fragment`）、`json`、`body`（bytes-like）和 `timeout`；`json` 与 `body` 互斥，未显式提供 `Content-Type` 时自动补 `application/json`，显式请求头优先。它与页面共享 Profile 网络会话，但不套用页面脚本的 CORS 规则；当前仅支持默认 `credentials="include"` 和 `cors_origin=None`。
+### 发送请求和读取响应
 
-`page.fetch(url, ...)` 调用当前页面的 `globalThis.fetch(url, init)`（同步与异步均可用），遵守页面来源、相对 URL、Cookie 与 CORS，也会经过页面自定义的 `window.fetch` 包装，并返回同样的 `Response` 快照。支持 `method`、`headers`、`params`、`json`、`body`（`bytes` 或 `str`，与 `json` 互斥）、`mode`（`"cors"` / `"no-cors"` / `"same-origin"`）、`credentials`（`"omit"` / `"same-origin"` / `"include"`）、`redirect`（`"follow"` / `"error"` / `"manual"`）和 `timeout`。
+`request` 与 `fetch` 都支持 `method`、`headers`、`params`、`json`、`body` 和 `timeout`。请求头可用映射或保留重复项的键值对序列。`params` 追加查询参数，`json` 与 `body` 互斥；发送 JSON 时若未指定 Content-Type，会补上 `application/json`。
 
-`profile.cookies` 提供对 Profile Rust Cookie 存储的宿主视图（不缓存底层网络句柄）：`get(url, *, include_http_only=True)` 返回不可变的 `Cookie` 元组序列，`header_for(url, *, include_http_only=True)` 返回匹配 URL 的 `Cookie` 头字符串（默认包含 `HttpOnly`，传 `include_http_only=False` 与 `document.cookie` 可见性一致），`clear(*, url=None, domain=None, path=None, name=None)` 按范围清理并返回删除数量（`url` 不能与 `domain`/`path` 同时传入）。
+- `request` 和同步接口的 `submit_request` 接受字节类正文，只支持默认 `credentials="include"` 和 `cors_origin=None`。
+- `fetch` 还接受字符串正文和页面 Fetch 的 `mode`、`credentials`、`redirect` 选项。可用值见 [FetchOptions](../src/pyv8c/network.py)。
+- `Response` 提供 `status`、`ok`（状态码 200–299）、`url`、`headers`（名称与字节值的元组序列）和 `body`（bytes）。`text` 使用 Content-Type 指定的字符集或 UTF-8 替换解码；`json()` 按 UTF-8 解析，无效输入会抛错。
+
+下面通过显式 loader 返回本地 JSON 响应，演示宿主请求与页面 Fetch：
 
 ```python
-response = page.request(
-    "https://example.com/",
-    method="POST",
-    params={"lang": "zh", "tag": ["a", "b"]},
-    json={"value": 1},
-    timeout=10,
-)
-print(response.ok, response.json())
+from pyv8c import Browser, Response
+
+def load(request):
+    return Response(200, b'{"ok": true}', (("Content-Type", b"application/json"),))
+
+with Browser() as browser:
+    profile = browser.new_profile(loader=load)
+    page = profile.new_page()
+    page.set_content("<main></main>", url="https://example.test/")
+    print(page.request("https://example.test/data", params={"lang": "zh"}).json())
+    print(page.fetch("/data").json())
 ```
 
-连接和读取超时、代理、TLS 等由 [Transport](NETWORK.md) 配置。操作超时以秒计，Transport 的 `*_timeout_ms` 以毫秒计。
+页面操作的 `timeout` 以秒计，默认 30 秒；[网络配置](NETWORK.md)中的 `*_timeout_ms` 以毫秒计。
 
 ## 页面交互
 
 `page.hover(selector, *, force=False, timeout=30)`、`page.click(selector, *, button="left", click_count=1, delay=0, force=False, timeout=30)` 以及 `page.mouse.{move, down, up, click}`（同步与异步均可用）共享页面内的指针位置与按键状态，基于布局命中测试依次派发受信的 Pointer/Mouse/Focus/Click 事件并更新 `:hover`、`:active`、`:focus`、`:focus-within` 与 `activeElement`。
 
 ```python
-page.hover("#menu")
-page.click("#submit")
-page.mouse.move(120, 80, steps=4)
-page.mouse.click(120, 80, button="right")
+from pyv8c import Browser
+
+with Browser() as browser:
+    page = browser.new_page()
+    page.set_content('<button id="submit">提交</button>')
+    page.hover("#submit")
+    page.click("#submit")
+    page.mouse.move(120, 80, steps=4)
+    page.mouse.click(120, 80, button="right")
 ```
 
 选择器操作默认等待元素可见且未被遮挡（传 `force=True` 可跳过遮挡检查）；非法选择器立即报错，元素在 `delay` 期间被移除、文档被替换（`status=11`）或页面关闭（`status=4`）会中止手势，不会把后续事件派发给新文档。
 
 ## 会话持久化
 
-默认情况下 `browser.new_profile()` 与 `browser.new_page()` 仅使用内存存储。如需跨会话恢复 Cookie 与 HTTP(S) `localStorage`，可在创建 Profile 时指定目录：
+`profile.cookies` 直接访问当前会话的 Cookie。`get(url)` 返回不可变的 Cookie 元组，`header_for(url)` 返回请求头字符串，二者默认包含 HttpOnly，可传 `include_http_only=False` 排除。`clear()` 可按 `url`、`domain`、`path` 或 `name` 清理并返回删除数量；`url` 不能与 `domain` 或 `path` 同时传入。
+
+默认使用内存存储。要在下次打开时恢复 Cookie 与 HTTP(S) 来源的 `localStorage`，给 Profile 指定独立目录：
 
 ```python
 from pathlib import Path
 from pyv8c import Browser
 
+folder = Path("userdata/account-a")
+url = "https://example.test/"
 with Browser() as browser:
-    with browser.new_profile(
-        user_data_dir=Path("userdata/account-a"),
-        persist_session_cookies=True,
-    ) as profile:
+    with browser.new_profile(user_data_dir=folder, persist_session_cookies=True) as profile:
         page = profile.new_page()
-        page.goto("https://example.com/")
+        page.set_content("<main></main>", url=url)
+        page.evaluate("localStorage.setItem('theme', 'dark')")
         profile.flush()
+
+    with browser.new_profile(user_data_dir=folder, persist_session_cookies=True) as restored:
+        page = restored.new_page()
+        page.set_content("<main></main>", url=url)
+        assert page.evaluate("localStorage.getItem('theme')") == "dark"
 ```
 
 - 默认 `persist_session_cookies=False`，仅持久化带过期时间的 Cookie；开启后也会保存并恢复会话 Cookie（再次以 `False` 打开时忽略会话 Cookie）。`sessionStorage` 始终仅保存在当前顶层页面内存中。
@@ -142,21 +170,6 @@ asyncio.run(main())
 
 ## 网络扩展点
 
-`browser.new_profile(loader=..., interceptor=...)` 接受显式注册的 Python 回调。回调输入为 `Request(url, method, headers, body)`，返回 `Response` 或 `None`。普通网络请求无需 Python 回调。下面用 loader 提供本地响应：
+`browser.new_profile(loader=..., interceptor=...)` 接受同步 Python 回调，异步 Browser 也使用相同约定。回调接收 `Request(url, method, headers, body)`，返回 `Response` 或 `None`。未登记时，普通网络请求无需进入 Python。参见[本地响应示例](#发送请求和读取响应)和[字段类型](../src/pyv8c/network.py)。
 
-```python
-from pyv8c import Browser, Response
-
-def load(request):
-    return Response(200, b"<title>local</title>", (("Content-Type", b"text/html"),))
-
-with Browser() as browser:
-    with browser.new_profile(loader=load) as profile:
-        page = profile.new_page()
-        page.goto("https://example.test/")
-        print(page.evaluate("document.title"))
-```
-
-这些 hook 是同步回调；异步 Browser 同样使用此回调约定。接口字段及类型见 [network.py](../src/pyv8c/network.py)。
-
-环境配置和 Web API 显式覆盖见[环境与接口配置](ENVIRONMENT.md)；日志与问题定位见[运行日志](LOGGING.md)和 [Trace](TRACE.md)。
+[环境与接口配置](ENVIRONMENT.md) · [运行日志](LOGGING.md) · [Web API Trace](TRACE.md)

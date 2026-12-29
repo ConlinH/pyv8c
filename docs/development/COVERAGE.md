@@ -18,7 +18,9 @@ python -m tools.idl.audit --archive idls/145.0.7632.162.zip --output build/runti
 python -m tools.idl.audit --archive idls/154.0.8030.0.zip --output build/runtime/coverage/154.json
 ```
 
-报告按 Realm、接口、安装位置、成员和动作关联当前 Rust capability，区分安装成员、调用槽与行为类别。getter、setter、构造和方法调用分别统计；实例模板复制的继承属性不能重复算作新增行为。报告随当前代码重新生成，不在文档里手工维护阶段计数或百分比。
+`tools.idl.audit` 生成指定版本的 **Window 默认计划**，不包含 Profile 显式覆盖。`installed_members` 是安装记录数，`slots` 是调用槽数。getter、setter、构造和方法调用分别统计，不能把继承复制的安装记录算成新增行为。
+
+查询单个成员或 DedicatedWorker 时使用 [Rust 绑定查询入口](../../src/rust/bindings/README.md#按-js-成员查源码)。例如用 `DedicatedWorker:WorkerGlobalScope.fetch` 指定 Realm 和声明接口；默认查询 Window。
 
 ## 行为证据
 

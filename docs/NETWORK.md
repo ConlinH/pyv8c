@@ -2,7 +2,7 @@
 
 默认使用 `Browser()` 即可联网。要设置代理或超时，给 `Browser(transport=...)` 传入字典，或传入 UTF-8 JSON 文件的路径。`browser.new_profile(transport=...)` 只需填写要覆盖的字段。同步和异步 API 使用相同的配置。
 
-TLS 预设来自随 wheel 安装的 `tls_profiles.json`。可用 `Browser(tls_profiles_path="profiles.json")` 指定另一份文件；相对路径按当前工作目录解析。文件在 Browser 创建时读取、严格校验并冻结。同一 Browser 的 Profile 共用该目录，不同 Browser 可加载不同版本。`tls_profile` 的名称完全由该文件定义，`transport_capabilities["tls_profiles"]` 返回当前 Browser 的名称列表。
+`browser.transport` 和 `profile.transport` 返回有效配置副本。TLS 预设从随包目录读取，也可以[加载自定义预设文件](NETWORK-TLS-PRESETS.md)。
 
 ```python
 from pyv8c import Browser
@@ -10,8 +10,9 @@ from pyv8c import Browser
 with Browser(transport={"proxy": "http://127.0.0.1:7890", "tls_profile": "chrome154", "connect_timeout_ms": 5000}) as browser:
     inherited = browser.new_profile()
     direct = browser.new_profile(transport={"proxy": None, "read_timeout_ms": 15000})
-    print(inherited.transport)  # 保留代理和 5000 ms 建连预算
-    print(direct.transport)     # 直连，继承建连预算，另设 15000 ms 读取预算
+    print(inherited.transport["proxy"])       # http://127.0.0.1:7890
+    print(direct.transport.get("proxy"))      # None
+    assert direct.transport["connect_timeout_ms"] == 5000
 ```
 
 ## 常用字段
@@ -42,9 +43,7 @@ Rust 在创建 Browser 或 Profile 时读取、校验并冻结配置。先选最
 
 JSON 文件中的 `null` 和 `false` 分别对应 Python 的 `None` 和 `False`。对象和普通列表不接受 `null`。给 `transport` 传字符串时必须是**文件路径**，不能直接传 JSON 文本。文件在创建时读取一次，后续修改不会影响已创建的实例。
 
-`browser.transport` 和 `profile.transport` 返回有效设置的副本。恢复默认的字段会省略，快照不区分预设值与显式值。需要继承时直接调用 `browser.new_profile()`，不要把快照重新传入。`browser.transport_capabilities` 列出当前安装包允许的字段和可选值。`extension_order` 只列出可排序的名称；可用的证书压缩算法要读 `certificate_compression`，不要根据扩展名称推断功能已经启用。
-
-选择密码套件时读 `browser.transport_capabilities["cipher_suites"]`。TLS 1.2 可配置范围与本机 BoringSSL 清单一致，不应用额外的套件筛选；清单识别、ClientHello 发送和真实服务器协商是不同结果。`tls.trust_anchors` 仅声明 ID，验证证书使用 `ca_pem` 指定的根库或内置根库。外部预设可用 `trust_anchors_scope` 声明 ID 是否跟随根库。详见[配置示例和覆盖规则](NETWORK-TLS-PRESETS.md#选择套件和信任锚)。
+恢复后端默认的字段通常不出现在快照中。快照不区分预设值与显式值；继承配置时直接调用 `browser.new_profile()`，不要把快照重新传入。可选名称与协议能力见 [TLS 配置与预设](NETWORK-TLS-PRESETS.md#选择套件和信任锚)。
 
 未知字段、JSON 重复键、类型错误、重复列表项或冲突的协议设置会在创建时抛出 `pyv8c.NativeError`，错误信息包含相应字段路径。创建失败不会改变已有 Profile 的设置。通过配置校验不保证对端支持指定套件，证书或协商错误在实际请求时报告。
 

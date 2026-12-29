@@ -1,6 +1,6 @@
 # IDL 定义、加载与绑定
 
-IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普通浏览器环境。运行时不会隐式读取 Chromium checkout；Browser 在构造时选择 IDL 包，之后该 Browser 使用同一份包。
+日常运行直接使用 [idls/](../../idls/) 的版本归档，不读取 Chromium 源码。`definitions.json` 描述接口与成员，`exposure.json` 描述目标版本可见的接口形态。语言、屏幕等值来自独立的 [Environment](../ENVIRONMENT.md)，不参与接口暴露决策。
 
 ## 运行链
 
@@ -10,7 +10,7 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
                    ▼
     Rust IDL loader ── 校验版本、摘要、结构和 exposure
                    │
-                   ├── Environment + Rust Web capabilities
+                   ├── 目标 Realm + Rust Web capabilities
                    ▼
     Rust bindings linker ── 生成只读 Realm Binding Plan
                    │
@@ -30,20 +30,10 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
 - [样式服务](../../src/rust/web/src/dom/tree/style/view.rs)按 IDL 验证 Element 品牌、可空参数、默认值和 PutForwards 写入。链接器识别具名拦截器，普通 JS 属性不强制字符串化。样式属性、索引、规则及矩形列表复用[通用 V8 拦截器](../../src/cpp/bridge/indexed.cpp)；属性名映射、只读错误、版本差异和实际业务均留在 Rust。
 - [事件和观察者](../../src/rust/bindings/src/linker/effects.rs)在链接时核对选项字典，按基类到子类、同层字段名字序生成转换表。V8 按表读取，Rust 决定如何使用这些值。回调、JS 对象引用和序列按类型转换，不在 C++ 维护另一份字段名表。
 - [数据对象](../../src/rust/bindings/src/api/mod.rs)将可信签名链接为共享的参数表，按需组合序列、记录、字典、联合、字节视图与写回描述。Rust 保留分组并在整个序列转换后校验参数对。V8 负责 Web IDL 转换、包装器、迭代回调和对象图序列化。URL、二进制内容及编解码状态由 Rust 持有。
-- C++ 通用 V8 安装和绑定调用：src/cpp/bridge/；计划只在借用期间使用。
-- 离线构建工具：[tools/idl/README.md](../../tools/idl/README.md)。
-- 同版本 Chrome 环境采集：[tools/environment/README.md](../../tools/environment/README.md)。
-
-当前仓库有 145.0.7632.162 和 154.0.8030.0 两份运行包。ZIP 当前包含 manifest.json、definitions.json、exposure.json。定义包可以离线从 Chromium Web IDL 生成；exposure.json 的采集需要对应版本 Chrome。生成完整定义不依赖 env.json；普通环境配置在 envs/<版本>.json。
 
 ## 选择版本
 
-    from pyv8c.sync_api import Browser
-
-    with Browser(idl_path=r"idls/145.0.7632.162.zip") as browser:
-        profile = browser.new_profile()
-        page = profile.new_page()
-        print(page.evaluate("globalThis === window"))
+使用示例见[选择 IDL 版本](../ENVIRONMENT.md#选择-idl-版本)。
 
 省略 idl_path 时使用随包默认版本。Profile 的 environment 覆盖环境值，不改变 Browser 的 IDL。不同 Browser 可以加载不同 IDL；相同输入的只读计划可共享，V8 对象和动态覆盖不在计划中共享。
 
@@ -51,12 +41,9 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
 
 ## 新增或更新定义包
 
-日常开发使用已有 idls/ 归档。需要更新时先读工具说明；推荐单入口生成定义：
-
-    python -m tools.idl.build --help
-    python -m tools.idl.build
-
-定义生成完成后，以完全匹配的 Chrome 采集 exposure，使用 tools.environment.verify 检查 IDL 与 Environment 配对，再运行绑定/反射对照。不要直接编辑正式 ZIP、手写 exposure，也不要把编译产生的临时文件当作版本归档。
+1. 用 [IDL 离线工具](../../tools/idl/README.md) 从目标 Chromium 源码和生成绑定提取完整定义。`python -m tools.idl.build` 生成仅含 manifest 和 definitions 的定义包，不需要 Chrome 或环境文件。
+2. 用[同版本 Chrome](../../tools/environment/README.md) 采集接口暴露信息，生成带 exposure 的运行包。普通环境快照单独保存在 `envs/`。
+3. 运行 `python -m tools.environment.verify` 检查归档配对，再运行[覆盖审计](COVERAGE.md#生成报告)及 Chrome 对照。不要直接编辑正式 ZIP 或手写 exposure。
 
 ## 未实现成员
 
@@ -64,18 +51,10 @@ IDL 包独立描述 Chromium 版本的接口表面，Environment 文件描述普
 
 ## Chrome 对照与复核
 
-通过[统一入口](../../tests/chrome/README.md)先用匹配版本的 Chrome 采集独立原型和整页结果，再用安装本轮 wheel 的解释器比较。每个版本单独串行运行。驱动端用 `websockets>=15` 直连 CDP。以下命令使用同一浏览器和参考目录，复用前校验版本、浏览器文件、IDL 和场景输入。
+[统一对照入口](../../tests/chrome/README.md) 的 `prototypes` 比较接口形态、属性顺序与描述符，`integration` 验证本地页面运行行为。先定向检查，再根据[验收范围](DEVELOPMENT.md#本机-chrome-对照)选择完整对照。反射一致不能代替行为验证。
 
-    build/visit315/Scripts/python.exe -m tests.chrome.runner prototypes integration --capture-only --idl idls/154.0.8030.0.zip --chrome-root build/verification --cache-dir build/chrome/reference
-    build/visit315/Scripts/python.exe -m tests.chrome.runner prototypes integration --reuse-reference --idl idls/154.0.8030.0.zip --chrome-root build/verification --python build/runtime-ninja/verify-315/Scripts/python.exe --cache-dir build/chrome/reference
+```powershell
+build/visit315/Scripts/python.exe -m tests.chrome.runner --check prototypes integration --idl idls/154.0.8030.0.zip --chrome-root build/verification
+```
 
-3.11 对照将 Python 路径改为 build/runtime-ninja/verify-311/Scripts/python.exe。145 需将 IDL 与 Chrome 路径分别换成 145 版本。该工具核对反射及本地 HTTP fixture 的分段建树、经典脚本顺序、iframe 导航和跨源限制、生命周期、节点变更与收养、选择器及集合、事件、微任务、URL、Blob/File、编解码、结构化克隆、迭代、几何、Fetch、异步 XHR、取消和跨源响应过滤结果；它不是所有 Web API 的全面兼容测试。
-
-## 重要区分
-
-- **IDL reflection**：安装正确接口、属性、函数长度、描述符和顺序；它不代表行为已经实现。
-- **Rust capability**：绑定 linker 认可的真实行为入口。缺少 capability 时应保留明确占位。
-- **V8 adapter**：只为 V8 专有身份、回调、Promise 和特殊属性安装服务，不承载普通领域逻辑。
-- **Environment**：Navigator、Screen、语言等运行设置；不能用来伪造某个接口存在或替代 IDL。
-
-成员级实现状态见[桥接覆盖文档](../FEATURES.md)。
+[按 JS 成员定位源码](../../src/rust/bindings/README.md#按-js-成员查源码) · [实现分类与覆盖报告](COVERAGE.md)

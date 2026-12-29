@@ -4,7 +4,10 @@
 
 ## 文档与脚本
 
-HTTP(S) 导航支持重定向、Cookie、HTML 解析、内联与外链经典脚本、阻塞脚本、defer、async、ES 模块脚本（`<script type="module">`、`<script type="importmap">`、多 import map 合并、动态 `import()`、顶层 `await`、JSON 模块 `with { type: "json" }`、`import.meta.url` / `import.meta.resolve`、CORS/凭据/严格 MIME 与失败缓存）及动态插入脚本（含 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离、`async` 属性清除 `force_async`、`textContent`/`innerText`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`integrity`/`charset`/`event`/`htmlFor` 与静态 `HTMLScriptElement.supports("classic" | "module" | "importmap")`）。模块脚本支持时，经典 `<script nomodule>` 被抑制。脚本按解析插入点观察已挂载的 DOM；`goto()` 在顶层 load 回调结束后返回。支持 `document.currentScript`、`baseURI`、DOMContentLoaded、readyState 变化、加载事件属性，以及经典与模块脚本未捕获语法/链接/运行时/顶层 `await` 拒绝异常派发 `window` `ErrorEvent`（含 5 参数 `window.onerror`、`document.currentScript` 保活与外链 `<script>` `load` 保留）。
+- **导航与加载**：HTTP(S) 导航支持重定向和 Cookie。页面在解析到脚本时只暴露已挂载的节点；支持 `document.currentScript`、`baseURI`、`readyState`、`DOMContentLoaded` 和 `load`。`goto()` 默认等待顶层 load 回调结束，也可[指定更早的返回阶段](USAGE.md#等待页面就绪)。
+- **经典脚本**：支持内联、外链、阻塞、`defer`、`async` 和动态插入脚本，包括 `data:` / `blob:` URL、空 `src` 报错、经典 MIME 参数剥离与动态脚本的 `async` 设置。
+- **模块脚本**：支持 `<script type="module">`、多份 import map 合并、动态 `import()`、顶层 `await`、JSON 模块 `with { type: "json" }`、`import.meta.url` / `resolve`、CORS、凭据、严格 MIME 与失败缓存。经典 `nomodule` 脚本不执行。
+- **脚本元素与错误**：支持 `textContent`、`innerText`、`crossOrigin`、`referrerPolicy`、`fetchPriority`、`integrity`、`charset`、`event`、`htmlFor` 和 `HTMLScriptElement.supports()`。语法、链接、执行和顶层 await 拒绝等未捕获错误可触发 Window 的 `ErrorEvent`，支持五参数 `window.onerror`。
 
 外链经典脚本及模块首次加载时按 `integrity` 校验解码前的响应字节。支持 SHA-256、SHA-384 和 SHA-512，多项摘要只比较最强的受支持算法，任一匹配即可。无法识别的非空摘要配置按失败处理。该范围不包含 Import Map 的 `integrity` 表和通用 Fetch 完整性校验。模块内的静态与动态导入继承该模块的凭据模式，模块图已编译时仍须等待顶层 `await`。`data:` 的片段不参与正文解码。
 
@@ -16,13 +19,15 @@ iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口�
 
 HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实现 HTML 内联事件属性、CSS 模块（`with { type: "css" }`）、模块源阶段导入、完整 CSP/MIME/sandbox、站点隔离或完整 Window 错误事件。
 
-## DOM、选择器与表单
-
-支持普通 light DOM 节点的创建、插入、移动、移除、替换、克隆、导入、跨文档收养、`normalize`、`isEqualNode`、`compareDocumentPosition` 及命名空间查询（`lookupNamespaceURI` / `lookupPrefix` / `isDefaultNamespace`），节点身份在移动和收养时保留。支持常规属性、`getAttributeNames()`（返回可变数组）、`*AttributeNS`、文本、邻接遍历、选择器、`classList`（`DOMTokenList`，含 `[PutForwards=value]`、索引与迭代；`supports()` 按空支持表抛 `TypeError`）、`dataset`（`DOMStringMap`，含 camelCase 互转、删除、枚举、`SyntaxError`/`InvalidCharacterError` 校验及变更通知）、`innerHTML` / `outerHTML` / `insertAdjacentHTML` / `insertAdjacentElement` / `insertAdjacentText`（HTML 片段解析会标记 `<script>` 不执行）以及 `HTMLElement.{title, lang, dir}`。
+## Window 与 Navigator
 
 `window.clientInformation` 和 `window.navigator` 在同一个 Window 中返回同一个 Navigator。各 iframe 使用各自的 Navigator。这里只实现了读取，尚未实现给 `clientInformation` 赋值时用普通自有属性替换访问器的行为。
 
 `navigator.plugins`、`navigator.mimeTypes` 和 `navigator.pdfViewerEnabled` 由[环境配置](ENVIRONMENT.md#插件和设备快照)共同决定。支持 `PluginArray`、`Plugin`、`MimeTypeArray` 的索引、具名访问、迭代及只读属性，`MimeType.enabledPlugin` 返回所属插件。`refresh()` 保留静态快照。`navigator.connection` 和 `navigator.getBattery()` 分别读取 `navigator.connection` 和 `navigator.battery` 配置，不生成设备变化事件。同一个 Navigator 的 `getBattery()` 复用同一 Promise，不同 Window 的对象和 Promise 相互独立。
+
+## DOM、选择器与表单
+
+支持普通 light DOM 节点的创建、插入、移动、移除、替换、克隆、导入、跨文档收养、`normalize`、`isEqualNode`、`compareDocumentPosition` 及命名空间查询（`lookupNamespaceURI` / `lookupPrefix` / `isDefaultNamespace`），节点身份在移动和收养时保留。支持常规属性、`getAttributeNames()`（返回可变数组）、`*AttributeNS`、文本、邻接遍历、选择器、`classList`（`DOMTokenList`，含 `[PutForwards=value]`、索引与迭代；`supports()` 按空支持表抛 `TypeError`）、`dataset`（`DOMStringMap`，含 camelCase 互转、删除、枚举、`SyntaxError`/`InvalidCharacterError` 校验及变更通知）、`innerHTML` / `outerHTML` / `insertAdjacentHTML` / `insertAdjacentElement` / `insertAdjacentText`（HTML 片段解析会标记 `<script>` 不执行）以及 `HTMLElement.{title, lang, dir}`。
 
 `HTMLAnchorElement` 的 `href` 与字符串转换按所属文档当前的基准 URL 解析，`getAttribute("href")` 保留属性原文。支持读取 `origin`，读写 `protocol`、`username`、`password`、`host`、`hostname`、`port`、`pathname`、`search`、`hash`。允许写入的组件会把序列化地址写回 `href`，即使序列化值没变。`mailto:` 等不透明 URL 不接受主机、端口和路径写入，也不产生对应属性变更通知。缺少 `href` 或地址无法解析时，写入组件不会创建或覆盖链接。支持 `HTMLMetaElement.content` 属性反射。
 
@@ -52,7 +57,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、`performance.now`、`timeOrigin`、`toJSON`、`mark` / `measure` / `clearMarks` / `clearMeasures` / `getEntries*`（按 `startTime` 排序并保持包装器身份、`detail` 结构化克隆与缓存）、`clearResourceTimings`、`setResourceTimingBufferSize`、`onresourcetimingbufferfull` 以及 `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure`。文档替换或关闭会清理旧文档任务与时间线。
 
-未实现 `Performance.{navigation, timing, memory, eventCounts, interactionCount}`、资源/导航计时条目自动采集、后台节流、渲染帧调度及键盘/滚轮/触摸事件。
+帧回调由运行时时钟驱动，不模拟显示器刷新和合成器绘制。未实现后台节流、资源与导航计时条目自动采集、`Performance.{navigation, timing, memory, eventCounts, interactionCount}` 及键盘、滚轮、触摸输入。
 
 ## 页面网络
 
@@ -77,7 +82,9 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 ## Worker 与消息
 
-支持经典 DedicatedWorker 的 HTTP(S)、Blob 和 data URL 入口、同步经典 `importScripts()`（先全量校验 URL，再顺序拉取并校验状态与 JS MIME，支持 `blob:`/`data:`，停止于首个错误并随 `terminate()`/`close()` 取消）、Worker 内 Fetch 与动态 `import()`、Window 与 Worker 的消息、MessageChannel/MessagePort、BroadcastChannel（按 Profile + 来源隔离，不透明来源按文档 token 隔离、不自投递、关闭后抛 `InvalidStateError`）、`MessageEvent` 构造器与 `initMessageEvent()`（含 `lastEventId`、`source` 校验与冻结 `ports`）、结构化数据及端口转移、未捕获 `ErrorEvent` 冒泡（经 `self.onerror` 未阻止时转发父 `worker.onerror`，加载失败保持普通 `Event`）和终止。端口转移撤销旧绑定并保留未读消息，关闭和导航会取消相关任务。DedicatedWorker 发送到 Window 的消息中 `event.source` 为 null。
+- **经典 DedicatedWorker**：支持 HTTP(S)、Blob 和 data URL 入口、Worker 内 Fetch 与动态 `import()`。同步 `importScripts()` 先校验所有 URL，再顺序拉取并校验状态和 JS MIME；遇到错误即停止，可随 `terminate()` 或 `close()` 取消。
+- **通信**：支持 Window 与 Worker 消息、MessageChannel、MessagePort、结构化克隆及端口转移。转移撤销旧绑定并保留未读消息。BroadcastChannel 按 Profile 和来源隔离，不透明来源按文档标识隔离；不向自身发送，关闭后发送抛 `InvalidStateError`。
+- **事件**：支持 `MessageEvent`、`initMessageEvent()`、`lastEventId`、`source` 校验及冻结的 `ports`。Worker 向 Window 发送的消息中 `event.source` 为 `null`。未被 `self.onerror` 阻止的未捕获错误转发给 `worker.onerror`，入口加载失败则派发普通 Event。
 
 未实现 module Worker、SharedWorker、ServiceWorker 以及跨 owner WindowProxy 消息 source。
 
@@ -93,7 +100,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 | 功能 | 支持范围 | 限制 |
 | --- | --- | --- |
-| localStorage/sessionStorage | 按来源隔离、字符串键值、具名和数字属性、查询/删除/清空；同一 Profile 同源共享 localStorage，sessionStorage 按顶层页面隔离；指定 `user_data_dir` 后可经 `profile.flush()` / `profile.close()` 原子持久化并恢复 HTTP(S) `localStorage` 与 Cookie（支持独占目录锁、失败重试与 `persist_session_cookies` 开关） | 每来源 10 MiB 配额；默认内存模式，无第三方分区和 storage 事件；键序可能与 Chrome 不同；`sessionStorage` 不落盘 |
+| localStorage/sessionStorage | 同一 Profile 同源共享 localStorage；sessionStorage 按顶层页面隔离。支持字符串键值、具名和数字属性、查询、删除、清空及[可选持久化](USAGE.md#会话持久化) | 每来源 10 MiB，默认仅内存；sessionStorage 不落盘。无第三方分区和 storage 事件；键序可能与 Chrome 不同 |
 | DeprecatedStorageQuota | 同一 Navigator 的 `webkitTemporaryStorage` 和 `webkitPersistentStorage` 共用对象，无全局构造器。`queryUsageAndQuota()` 按当前来源返回用量和配额；`requestQuota()` 返回请求量与上限的较小值，不改变配额。 | 使用 Storage 的 10 MiB 模型，不查询真实磁盘；错误回调只提供错误名。 |
 | StorageManager | `navigator.storage`（`[SameObject]`，`Window`/`WorkerNavigator`）：`estimate()`（实时来源用量与 10 MiB 配额）、`persisted()` / `persist()`（返回 `false`）；不透明来源与已退役文档拒绝为 `TypeError` | `getDirectory()` 仍为占位 |
 | Crypto / SubtleCrypto | `window.crypto` / `self.crypto`、`crypto.subtle`（`[SameObject]`）：`randomUUID()`、`getRandomValues()`（整数视图校验与 64 KiB 上限）、`subtle.digest()`（异步 `SHA-1`/`SHA-256`/`SHA-384`/`SHA-512`，非法算法拒为 `NotSupportedError`） | 仅支持 `digest()`；其余 `SubtleCrypto` 操作及 `NavigatorUAData` 仍为占位 |

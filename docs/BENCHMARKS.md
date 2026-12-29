@@ -1,12 +1,12 @@
 # pyv8c 本地性能实测
 
-[返回首页](../README.md) · [新旧版各进程数据](../assets/paired.csv) · [新版并发梯度逐轮数据](../assets/navigation.csv) · [Trace 脚本](../tools/bench_trace.py)
+[返回首页](../README.md) · [对照数据](../assets/paired.csv) · [并发梯度数据](../assets/navigation.csv) · [复测当前构建](#复现)
+
+> 本页是切换到标准 abi3 前的历史测量，不能当作当前 wheel 的性能保证。两组导航实验独立运行：固定 32 页比较两版框架；并发梯度只改变同一版的页面数量。
 
 ## 新旧框架对照
 
-> 以下实测与图表来自 ABI 切换前的构建，保留原始数据供参考。当前发行包只支持常规 CPython，复现脚本默认使用 3.15。
-
-固定 32 个并发顶层页面，把仓库 [legacy](../legacy/) 与当时的 wheel 放在同一台机器上重测。吞吐倍率按同一解释器下新版的平均吞吐除以旧版两种配置中较高的平均吞吐计算。本次旧版默认模式的吞吐更高。每行均保留两个独立进程，不挑选最快单轮。
+同机、同一解释器、32 个并发顶层页面。每种配置运行两个独立进程，表中取算术平均。倍率用新版吞吐除以两种旧版配置中较高的吞吐。
 
 | Python | 框架及配置 | 页/秒 | P95 ms | CPU ms/页 | 运行 MiB |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -17,20 +17,8 @@
 新版降低了 P95 和运行时私有内存，每页 CPU 时间则高于两种旧版配置。吞吐比较包含并行度、调度、网络和 DOM 实现差异，不能将倍率归因于单个优化或语言。
 
 - 同一回环 HTTP 服务与同一校验表达式。每个进程一个 Browser、四个 Profile、每个 Profile 八页；每页预热两次，正式五轮，每轮每页导航四次。每轮统一起止，吞吐计时含轮次同步，单次延迟从 `goto` 前到 `evaluate` 校验完成。每进程正式 640 次导航，含预热校验 2,112 个请求。共 6 个客户端进程，3,840 次正式导航、12,672 个请求。
-- 依次运行旧版默认 → 旧版 4 线程 → 新版，再逆序运行一遍。旧版使用 `run_profile()`，`execution_threads=0` 在调用线程运行，`4` 时每个 Profile 分配一个执行线程。新版各顶层页面独立执行。两边各用对应格式的 Chromium 154 IDL，关闭 Trace，保留各自默认环境。旧版用 curl_cffi，新版用 wreq。未计公网、代理、TLS 或实际绘制。
-- 旧版使用 `legacy/pyv8c` 的独立构建副本（源码基点 `8280e9d`），沿用 `_pyv8.pyd`，使用从旧版源码重建的 `_native.pyd`，未使用与源码不匹配的旧二进制。新版 wheel 与下方并发梯度一致。两组实验独立运行，32 页结果不混用。
-
-### 复现新旧版对照
-
-两份导航脚本均可用 `--python` 指定新版环境，`--baseline` 指定基线环境。`--output` 指定新结果目录，`--pages`、`--profiles`、`--rounds` 控制负载。配对测试要求页面数是 Profile 数量的整数倍；`--scale` 接受多个页面数。
-
-按文末说明准备新版验证环境。在 `build/visit315` 安装旧版运行依赖（含 curl_cffi）。将下列路径换为包含已构建旧版 `pyv8c/` 包的目录。脚本复用[导航基准](../tools/bench_navigation.py)的 HTTP 服务、请求计数和 DOM 校验，核对导入路径及 Python 版本。
-
-```powershell
-build/visit315/Scripts/python.exe -B tools/bench_legacy.py build/bench-legacy-current/legacy-site
-```
-
-[对照脚本](../tools/bench_legacy.py)将各进程的扩展摘要、每次访问的延迟及汇总 CSV 写入 `build/runtime-ninja/nav-paired/`。CSV 中 `legacy0` 和 `legacy4` 对应旧版默认和 4 线程，`current` 对应新版；`rate` 是页/秒，`p95` 是毫秒，`cpu` 是毫秒/页，`memory` 是私有内存 MiB。
+- 顺序为旧版默认 → 旧版 4 线程 → 新版，再逆序运行。旧版（源码基点 `8280e9d`）使用 curl_cffi，新版使用 wreq。均使用对应格式的 Chromium 154 IDL，关闭 Trace，保留各自默认环境。未计公网、代理、TLS 或实际绘制。
+- [原始 CSV](../assets/paired.csv) 的三组配置依次对应表中的旧版默认、旧版 4 线程和新版。`rate` 为页/秒，`p95` 为毫秒，`cpu` 为毫秒/页，`memory` 为私有内存 MiB。
 
 ## 新版并发扩展性
 
@@ -78,7 +66,7 @@ Trace 单页测试每次读取 1,024 次 `DOMRect.x`，预热两轮，正式十�
 
 ## 复现
 
-从仓库根目录运行。按[开发规范](development/DEVELOPMENT.md)构建并验证 wheel，确保 `build/runtime-ninja/verify-315` 装入本次构建产物，所有实际执行测量的解释器各自安装 `psutil`（本轮 7.2.2）。脚本不再借用另一环境的 site-packages。串行执行，避免其他负载干扰。
+从仓库根目录运行。按[开发规范](development/DEVELOPMENT.md#验收流程)构建并验证当前 wheel，确认 `build/runtime-ninja/verify-315` 已安装该产物，并在执行导航测量的解释器中安装 `psutil`。串行运行脚本，避免其他负载干扰。以下命令复测当前版本的并发梯度和 Trace，不会重新生成历史对照组。
 
 ```powershell
 build/visit315/Scripts/python.exe tools/bench_navigation.py --scale

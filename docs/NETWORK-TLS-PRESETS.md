@@ -1,6 +1,8 @@
 # TLS 配置与预设
 
-TLS 预设数据保存在包内的 `tls_profiles.json`，不是 Rust 代码中的 Chrome 参数常量。可以用 `Browser(tls_profiles_path=...)` 在 Browser 创建时加载自定义目录；参见[网络配置](NETWORK.md)。文件采用 `schema_version: 1`，每个 profile 包含 `metadata` 和 `tls`。Rust 会拒绝重复 JSON 键、未知字段、无效算法和冲突设置。
+`Browser` 默认读取包内的 [tls_profiles.json](../src/pyv8c/tls_profiles.json)。用 `tls_profiles_path` 指定另一份 UTF-8 JSON 文件时，相对路径按当前工作目录解析。文件在 Browser 创建时读取、校验并固定，所有 Profile 共用。`browser.transport_capabilities["tls_profiles"]` 列出当前目录中的预设名。
+
+文件采用 `schema_version: 1`，每个预设包含 `metadata` 和 `tls`。重复键、未知字段、无效算法和冲突设置会被拒绝。
 
 ```json
 {
@@ -105,7 +107,7 @@ with Browser(transport={"tls_profile": "chrome154", "tls": {"min_version": "1.2"
     print(browser.transport_capabilities["tls_profiles"])
 ```
 
-显式设置优先。普通列表用 `[]` 清除，标量用 `None` 恢复后端默认，`False` 表示明确关闭。`alpn_protocols` 和 `trust_anchors` 的空列表有协议含义，需用 `None` 恢复默认。切换预设不会移除从 Browser 继承的显式设置。完整规则见[继承和清除](NETWORK.md#继承和清除)。
+常规选项、列表和空值的规则见[继承和清除](NETWORK.md#继承和清除)。
 
 ## 独立设置 HTTPS 策略
 
@@ -148,6 +150,6 @@ with Browser(transport={"tls": {"cipher_suites": {"tls13": ["TLS_AES_128_GCM_SHA
 
 Profile 将 `max_version` 限制为 `"1.2"` 时，Rust 自动移除仅由预设提供的 TLS 1.3 套件、ML-DSA、密钥共享、证书压缩、ALPS、ECH GREASE、委托凭据、信任锚 ID 和服务端填充。若冲突项来自 Browser 的显式设置，需同时清除，例如 `{"tls": {"max_version": "1.2", "key_shares": [], "ech_grease": None}}`。协议下限和签名列表也必须允许 TLS 1.2。
 
-`wreq-python` 的配置名与锁定版 Rust API 并非一一对应。当前不提供 AES 硬件覆盖、`preserve_tls13_cipher_list`、HTTP/3、任意扩展字节或 HTTP/2 SETTINGS 配置。TLS 1.3 套件使用 `cipher_suites.tls13`；证书压缩只接入了 Brotli。
+当前不提供 AES 硬件覆盖、`preserve_tls13_cipher_list`、HTTP/3、任意扩展字节或 HTTP/2 SETTINGS 配置。TLS 1.3 套件使用 `cipher_suites.tls13`；证书压缩只接入了 Brotli。
 
 当前 wreq 用同一份 `sigalgs` 配置签名及验签偏好，不能为两者单独设置不同列表。这里验证的是服务端证书链与握手签名，不包括客户端证书认证。压缩证书的解压输出最多 100 KiB，且必须与声明长度一致。普通和压缩证书使用同一套证书链与主机名校验。
