@@ -177,6 +177,8 @@ class LoopbackServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR could claim a port still used by a different server.
     allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
+    # Python 3.11 defaults to 5, which overflows macOS listen backlog on parallel fetches.
+    request_queue_size = 128
 
 
 @contextmanager

@@ -81,7 +81,7 @@ def run_probe(
         # via the Page API at the same URL, without the reporting script.
         probe = source.replace("</script>", r"<\/script>")
         report = f"""<script>
-window.addEventListener("load",async () => {{
+window.addEventListener("load", () => setTimeout(async () => {{
     const send = data => fetch("/report",{{method:"POST",headers:{{"Content-Type":"application/json"}}, body:JSON.stringify(data)}});
     try {{
         const data = {"" if synchronous else "await "}{probe};
@@ -91,7 +91,7 @@ window.addEventListener("load",async () => {{
     }} catch(error) {{
         await send({{fatal:String(error),stack:error && error.stack}});
     }}
-}});
+}}, 0));
 </script>"""
         server.html = (body + report + "</body></html>").encode()
         expected = trial.observe(

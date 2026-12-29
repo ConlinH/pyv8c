@@ -114,4 +114,5 @@ domains! {
     FormData => form_data(session, key, action, receiver, args),
     Shadow => dom::shadow(session, owner, key, action, receiver, realm, args),
     Xhr => fetch::xhr(session, key, action, receiver, realm, args),
+    History => window::history(session, key, action, receiver, args),
 }

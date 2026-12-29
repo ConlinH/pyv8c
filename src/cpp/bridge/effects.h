@@ -31,6 +31,10 @@ v8::Local<v8::Promise::Resolver> TakePendingResolver(State&, v8::Local<v8::Conte
 bool RetainRelated(State&, v8::Local<v8::Object> owner, std::uint64_t id);
 v8::Local<v8::Value> RetainedValue(State&, std::uint64_t id);
 bool DeliverDeadline(State&, std::uint64_t id);
+bool DeliverEffect(State&, std::uint64_t id);
+void OnPromiseReject(v8::PromiseRejectMessage);
+void OnMicrotasksCompleted(v8::Isolate*, void*);
+bool DeliverRejection(State&, v8::Local<v8::Context>, std::uint64_t id, bool handled);
 bool RunCommands(State&, const Effect&, bool top_level);
 void ExecuteEffect(State&, std::uint32_t slot, const v8::FunctionCallbackInfo<v8::Value>&);
 void ExecuteRegister(State&, std::uint32_t slot, const v8::FunctionCallbackInfo<v8::Value>&);

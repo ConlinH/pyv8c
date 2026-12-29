@@ -178,3 +178,91 @@ impl Owner {
         Ok(op)
     }
 }
+
+pub(super) fn start_script_navigation(
+    shared: &super::Shared,
+    settings: &super::Settings,
+    url: String,
+    referrer: String,
+    mode: pyv8c_core::HistoryMode,
+    target_entry_id: u64,
+) {
+    let Some(net) = &settings.network else {
+        return;
+    };
+    let Ok(target) = Document::parse_url(&url) else {
+        return;
+    };
+    let started = Instant::now();
+    let deadline = started + std::time::Duration::from_secs(30);
+    let cancel = Cancel::new();
+    let (id, old) = {
+        let mut state = shared.lock().unwrap();
+        if state.pending.is_none() {
+            return;
+        }
+        let Ok(id) = state.tickets.issue() else {
+            return;
+        };
+        let old = state.cancel_navigation();
+        state.navigation = Some((id, cancel.clone()));
+        (id, old)
+    };
+    if let Some(old) = old {
+        old.complete(Err(Error::Closed));
+    }
+    let weak = Arc::downgrade(shared);
+    let token = cancel.clone();
+    let dispatch = net.log_dispatch();
+    let finish = move |result: Result<Document, String>| {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        let state = shared.lock().unwrap();
+        if !state.current(id) {
+            return;
+        }
+        let error = match result {
+            _ if Instant::now() >= deadline => Error::Timeout,
+            Err(error) => Error::Failed(error),
+            Ok(document) => {
+                if let Some(sender) = &state.pending
+                    && sender
+                        .send(super::Message::ScriptCommit(
+                            id,
+                            Box::new(document),
+                            token,
+                            started,
+                            deadline,
+                        ))
+                        .is_ok()
+                {
+                    return;
+                }
+                Error::Closed
+            }
+        };
+        drop(state);
+        State::abort(&shared, id, error);
+    };
+    let submission = tracing::dispatcher::with_default(&dispatch, || {
+        Document::submit_navigation(
+            net,
+            target,
+            referrer,
+            mode,
+            target_entry_id,
+            deadline,
+            cancel,
+            move |result| finish(result.map_err(|error| error.to_string())),
+        )
+    });
+    if let Err(error) = submission {
+        let cause = if Instant::now() >= deadline {
+            Error::Timeout
+        } else {
+            Error::Failed(error.to_string())
+        };
+        State::abort(shared, id, cause);
+    }
+}

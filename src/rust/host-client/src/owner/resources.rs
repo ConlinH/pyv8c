@@ -42,6 +42,29 @@ pub(super) fn drain(session: &Session, shared: &Shared, settings: &Settings) -> 
             }
             continue;
         }
+        if cmd.kind == abi::URL_SYNC {
+            shared.lock().unwrap().url = cmd.url;
+            continue;
+        }
+        #[cfg(feature = "navigation")]
+        if cmd.kind == abi::NAVIGATE {
+            let mode = match cmd.flags {
+                abi::NAV_REPLACE => pyv8c_core::HistoryMode::Replace,
+                abi::NAV_RELOAD => pyv8c_core::HistoryMode::Reload,
+                abi::NAV_TRAVERSE => pyv8c_core::HistoryMode::Traverse,
+                _ => pyv8c_core::HistoryMode::Push,
+            };
+            let target_entry_id = cmd.source.parse::<u64>().unwrap_or(0);
+            super::navigation::start_script_navigation(
+                shared,
+                settings,
+                cmd.url,
+                cmd.referrer,
+                mode,
+                target_entry_id,
+            );
+            continue;
+        }
         tracing::debug!(ticket = cmd.ticket, kind = cmd.kind, "resource.submitted");
         let ticket = cmd.ticket;
         #[cfg(feature = "navigation")]

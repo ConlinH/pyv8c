@@ -67,7 +67,7 @@ impl Input {
                     || optional_named(ty, "short")
                     || optional_named(ty, "unsigned short")
             }
-            Long => named(ty, "long"),
+            Long => named(ty, "long") || optional_named(ty, "long"),
             Float => named(ty, "float") || optional_named(ty, "float"),
             UnrestrictedDouble => named(ty, "unrestricted double"),
             Short => named(ty, "unsigned short"),
@@ -149,6 +149,7 @@ impl Input {
             Serialize | Publish(_) => named(ty, "any"),
             Object | ObjectFields(_) => named(ty, "object"),
             AnyNull => named(ty, "any") || optional_named(ty, "any"),
+            Promise => ty.kind == "promise" && ty.annotations.is_empty(),
             Overloads(_) => false,
             Callable => false, // synthetic forEach, not an ordinary IDL overload
         }
@@ -603,6 +604,7 @@ impl Builder<'_> {
             }
             Object => leaf(C::Object),
             AnyNull => leaf(C::AnyNull),
+            Promise => leaf(C::Promise),
         })
     }
 }

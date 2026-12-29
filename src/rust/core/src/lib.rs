@@ -9,7 +9,7 @@ mod transport;
 
 pub use anyhow::Error as HttpError;
 pub use cookies::{CookieJar, CookieSnapshot, PersistedCookie};
-pub use document::{Document, DocumentResource, Node};
+pub use document::{Document, DocumentResource, HistoryMode, Node};
 pub use fetch::{FetchOptions, FetchResponse};
 pub use network::{Cancel, Session};
 pub use pyv8c_web::network::http::diagnostic_url;

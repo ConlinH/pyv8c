@@ -58,7 +58,7 @@ struct EffectCommand {
   enum Op : Id {
     Create, Link, Unlink, StoreArgument, StoreObject, CopyValue,
     Release, Reject, Dispatch, Hold, Subscribe, Unsubscribe,
-    DispatchEvent, Continue
+    DispatchEvent, Continue, StoreSerialized
   } op;
   Id destination;  // Brand for Create/StoreObject; resolver Realm for Reject.
   std::uint64_t object, value;
@@ -123,6 +123,15 @@ bool bindings_finish_error_event(Session*, Id realm, std::uint64_t event) noexce
 bool bindings_microtask_event(Session*, Id realm, std::uint64_t* target, const char** name,
                               bool* bubbles, ServiceReply* links) noexcept;
 bool bindings_effect_continue(Session*, std::uint64_t token, bool accepted, Effect* out) noexcept;
+bool bindings_effect_task(Session*, std::uint64_t id, Effect* out) noexcept;
+bool bindings_serialized_payload(Session*, std::uint64_t object, const std::uint8_t** bytes,
+                                 std::size_t* len, std::uint64_t* token) noexcept;
+std::uint64_t bindings_promise_rejected(Session*, Id realm) noexcept;
+bool bindings_promise_handled(Session*, Id realm, std::uint64_t id) noexcept;
+void bindings_microtasks_completed(Session*) noexcept;
+bool bindings_begin_rejection_event(Session*, Id realm, bool handled, Id* brand,
+                                    std::uint64_t* handle) noexcept;
+void bindings_finish_rejection(Session*, Id realm, std::uint64_t id, bool handled) noexcept;
 struct ConstructorProperty {
   const char* name;
   Id callback_mask;

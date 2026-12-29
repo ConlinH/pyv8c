@@ -37,6 +37,18 @@ const EVENT: [(&str, Input); 3] = [
     ("cancelable", FALSE),
     ("composed", FALSE),
 ];
+const MODIFIERS: [(&str, Input); 10] = [
+    ("altKey", FALSE),
+    ("ctrlKey", FALSE),
+    ("metaKey", FALSE),
+    ("modifierAltGraph", FALSE),
+    ("modifierCapsLock", FALSE),
+    ("modifierFn", FALSE),
+    ("modifierNumLock", FALSE),
+    ("modifierScrollLock", FALSE),
+    ("modifierSymbol", FALSE),
+    ("shiftKey", FALSE),
+];
 
 impl Builder<'_> {
     pub(super) fn effect_parameters(
@@ -70,10 +82,17 @@ impl Builder<'_> {
                 | "onmousedown" | "onmouseup" | "onmousemove" | "onmouseover" | "onmouseout"
                 | "onmouseenter" | "onmouseleave" | "onpointerdown" | "onpointerup"
                 | "onpointermove" | "onpointerover" | "onpointerout" | "onpointerenter"
-                | "onpointerleave" | "onfocus" | "onblur" | "oninput" | "onchange" | "onsubmit",
+                | "onpointerleave" | "onfocus" | "onblur" | "oninput" | "onchange" | "onsubmit"
+                | "onkeydown" | "onkeyup" | "onkeypress" | "onwheel" | "onbeforeinput",
                 Get | Set,
             )
             | ("ShadowRoot", "onslotchange", Get | Set)
+            | (
+                "Window" | "HTMLBodyElement" | "HTMLFrameSetElement",
+                "onpopstate" | "onhashchange" | "onunhandledrejection" | "onrejectionhandled",
+                Get | Set,
+            )
+            | ("WorkerGlobalScope", "onunhandledrejection" | "onrejectionhandled", Get | Set)
             | ("Performance", "onresourcetimingbufferfull", Get | Set)
             | ("Document", "onreadystatechange", Get | Set)
             | ("AbortSignal", "onabort", Get | Set)
@@ -322,33 +341,29 @@ impl Builder<'_> {
             }
             ("FocusEvent", "relatedTarget" | "isTrusted", Get) => (Effect::Event, Empty, 0),
             ("MouseEvent", "constructor", Construct) => {
-                fields = self.dictionary_fields(
-                    "MouseEventInit",
-                    &[
-                        EVENT[0],
-                        EVENT[1],
-                        EVENT[2],
-                        ("detail", Optional(&Double, Some("0"))),
-                        ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
-                        ("altKey", FALSE),
-                        ("ctrlKey", FALSE),
-                        ("metaKey", FALSE),
-                        ("shiftKey", FALSE),
-                        ("button", Optional(&Double, Some("0"))),
-                        ("buttons", Optional(&Double, Some("0"))),
-                        ("clientX", Optional(&Double, Some("0"))),
-                        ("clientY", Optional(&Double, Some("0"))),
-                        ("movementX", Optional(&Double, Some("0"))),
-                        ("movementY", Optional(&Double, Some("0"))),
-                        (
-                            "relatedTarget",
-                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
-                        ),
-                        ("screenX", Optional(&Double, Some("0"))),
-                        ("screenY", Optional(&Double, Some("0"))),
-                    ],
-                    true,
-                )?;
+                let mut spec = vec![
+                    EVENT[0],
+                    EVENT[1],
+                    EVENT[2],
+                    ("detail", Optional(&Double, Some("0"))),
+                    ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                ];
+                spec.extend_from_slice(&MODIFIERS);
+                spec.extend_from_slice(&[
+                    ("button", Optional(&Double, Some("0"))),
+                    ("buttons", Optional(&Double, Some("0"))),
+                    ("clientX", Optional(&Double, Some("0"))),
+                    ("clientY", Optional(&Double, Some("0"))),
+                    ("movementX", Optional(&Double, Some("0"))),
+                    ("movementY", Optional(&Double, Some("0"))),
+                    (
+                        "relatedTarget",
+                        Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                    ),
+                    ("screenX", Optional(&Double, Some("0"))),
+                    ("screenY", Optional(&Double, Some("0"))),
+                ]);
+                fields = self.dictionary_fields("MouseEventInit", &spec, true)?;
                 (Effect::Event, TextOptions, 1)
             }
             (
@@ -364,44 +379,213 @@ impl Builder<'_> {
                 (Effect::Event, Positional, 1)
             }
             ("PointerEvent", "constructor", Construct) => {
+                let mut spec = vec![
+                    EVENT[0],
+                    EVENT[1],
+                    EVENT[2],
+                    ("detail", Optional(&Double, Some("0"))),
+                    ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                ];
+                spec.extend_from_slice(&MODIFIERS);
+                spec.extend_from_slice(&[
+                    ("button", Optional(&Double, Some("0"))),
+                    ("buttons", Optional(&Double, Some("0"))),
+                    ("clientX", Optional(&Double, Some("0"))),
+                    ("clientY", Optional(&Double, Some("0"))),
+                    ("movementX", Optional(&Double, Some("0"))),
+                    ("movementY", Optional(&Double, Some("0"))),
+                    (
+                        "relatedTarget",
+                        Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                    ),
+                    ("screenX", Optional(&Double, Some("0"))),
+                    ("screenY", Optional(&Double, Some("0"))),
+                    ("height", Optional(&Double, Some("1"))),
+                    ("isPrimary", FALSE),
+                    ("pointerId", Optional(&Double, Some("0"))),
+                    ("pointerType", Optional(&Text, Some(r#""""#))),
+                    ("pressure", Optional(&Float, Some("0"))),
+                    ("tangentialPressure", Optional(&Float, Some("0"))),
+                    ("tiltX", Optional(&Double, None)),
+                    ("tiltY", Optional(&Double, None)),
+                    ("twist", Optional(&Double, Some("0"))),
+                    ("width", Optional(&Double, Some("1"))),
+                ]);
+                fields = self.dictionary_fields("PointerEventInit", &spec, true)?;
+                (Effect::Event, TextOptions, 1)
+            }
+            ("KeyboardEvent", "constructor", Construct) => {
+                let mut spec = vec![
+                    EVENT[0],
+                    EVENT[1],
+                    EVENT[2],
+                    ("detail", Optional(&Double, Some("0"))),
+                    ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                ];
+                spec.extend_from_slice(&MODIFIERS);
+                spec.extend_from_slice(&[
+                    ("charCode", Optional(&Unsigned, Some("0"))),
+                    ("code", Optional(&Text, Some(r#""""#))),
+                    ("isComposing", FALSE),
+                    ("key", Optional(&Text, Some(r#""""#))),
+                    ("keyCode", Optional(&Unsigned, Some("0"))),
+                    ("location", Optional(&Unsigned, Some("0"))),
+                    ("repeat", FALSE),
+                ]);
+                fields = self.dictionary_fields("KeyboardEventInit", &spec, true)?;
+                (Effect::Event, TextOptions, 1)
+            }
+            (
+                "KeyboardEvent",
+                "key" | "code" | "location" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey"
+                | "repeat" | "isComposing" | "charCode" | "keyCode" | "isTrusted",
+                Get,
+            ) => (Effect::Event, Empty, 0),
+            ("KeyboardEvent", "getModifierState", Method) => {
+                fields = vec![super::Parameter::leaf(super::Conversion::Text)];
+                (Effect::Event, Positional, 1)
+            }
+            ("KeyboardEvent", "initKeyboardEvent", Method) => {
+                let mut opt_bool = super::Parameter::leaf(super::Conversion::Boolean);
+                opt_bool.flags |= super::parameters::OPTIONAL;
+                let mut opt_view = super::Parameter::leaf(super::Conversion::Native);
+                opt_view.flags |= super::parameters::OPTIONAL | super::parameters::NULLABLE;
+                opt_view.reserved_field = self.offset("Window")?;
+                let mut opt_key_id = super::Parameter::leaf(super::Conversion::Text);
+                opt_key_id.flags |= super::parameters::OPTIONAL;
+                opt_key_id.reserved_field = self.offset("")?;
+                let mut opt_loc = super::Parameter::leaf(super::Conversion::Number);
+                opt_loc.flags |= super::parameters::OPTIONAL;
+                opt_loc.reserved_field = self.offset("0")?;
+                fields = vec![
+                    super::Parameter::leaf(super::Conversion::Text),
+                    opt_bool,
+                    super::Parameter {
+                        kind: super::Conversion::Boolean,
+                        flags: super::parameters::OPTIONAL,
+                        name: super::ABSENT,
+                        reserved_field: super::ABSENT,
+                    },
+                    opt_view,
+                    opt_key_id,
+                    opt_loc,
+                    super::Parameter {
+                        kind: super::Conversion::Boolean,
+                        flags: super::parameters::OPTIONAL,
+                        name: super::ABSENT,
+                        reserved_field: super::ABSENT,
+                    },
+                    super::Parameter {
+                        kind: super::Conversion::Boolean,
+                        flags: super::parameters::OPTIONAL,
+                        name: super::ABSENT,
+                        reserved_field: super::ABSENT,
+                    },
+                    super::Parameter {
+                        kind: super::Conversion::Boolean,
+                        flags: super::parameters::OPTIONAL,
+                        name: super::ABSENT,
+                        reserved_field: super::ABSENT,
+                    },
+                    super::Parameter {
+                        kind: super::Conversion::Boolean,
+                        flags: super::parameters::OPTIONAL,
+                        name: super::ABSENT,
+                        reserved_field: super::ABSENT,
+                    },
+                ];
+                (Effect::Event, Positional, 1)
+            }
+            ("WheelEvent", "constructor", Construct) => {
+                let has_momentum = self
+                    .package
+                    .dictionary("WheelEventInit")
+                    .is_some_and(|d| d.members.iter().any(|m| m.name == "momentum"));
+                let mut spec = vec![
+                    EVENT[0],
+                    EVENT[1],
+                    EVENT[2],
+                    ("detail", Optional(&Double, Some("0"))),
+                    ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
+                ];
+                spec.extend_from_slice(&MODIFIERS);
+                spec.extend_from_slice(&[
+                    ("button", Optional(&Double, Some("0"))),
+                    ("buttons", Optional(&Double, Some("0"))),
+                    ("clientX", Optional(&Double, Some("0"))),
+                    ("clientY", Optional(&Double, Some("0"))),
+                    ("movementX", Optional(&Double, Some("0"))),
+                    ("movementY", Optional(&Double, Some("0"))),
+                    (
+                        "relatedTarget",
+                        Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                    ),
+                    ("screenX", Optional(&Double, Some("0"))),
+                    ("screenY", Optional(&Double, Some("0"))),
+                    ("deltaMode", Optional(&Unsigned, Some("0"))),
+                    ("deltaX", Optional(&Double, Some("0.0"))),
+                    ("deltaY", Optional(&Double, Some("0.0"))),
+                    ("deltaZ", Optional(&Double, Some("0.0"))),
+                ]);
+                if has_momentum {
+                    spec.push(("momentum", FALSE));
+                }
+                spec.push(("wheelDeltaX", Optional(&Long, Some("0"))));
+                spec.push(("wheelDeltaY", Optional(&Long, Some("0"))));
+                fields = self.dictionary_fields("WheelEventInit", &spec, true)?;
+                (Effect::Event, TextOptions, 1)
+            }
+            (
+                "WheelEvent",
+                "deltaX" | "deltaY" | "deltaZ" | "deltaMode" | "wheelDelta" | "wheelDeltaX"
+                | "wheelDeltaY" | "momentum" | "isTrusted",
+                Get,
+            ) => (Effect::Event, Empty, 0),
+            ("InputEvent", "constructor", Construct) => {
                 fields = self.dictionary_fields(
-                    "PointerEventInit",
+                    "InputEventInit",
                     &[
                         EVENT[0],
                         EVENT[1],
                         EVENT[2],
                         ("detail", Optional(&Double, Some("0"))),
                         ("view", Optional(&Nullable(&Native("Window")), Some("null"))),
-                        ("altKey", FALSE),
-                        ("ctrlKey", FALSE),
-                        ("metaKey", FALSE),
-                        ("shiftKey", FALSE),
-                        ("button", Optional(&Double, Some("0"))),
-                        ("buttons", Optional(&Double, Some("0"))),
-                        ("clientX", Optional(&Double, Some("0"))),
-                        ("clientY", Optional(&Double, Some("0"))),
-                        ("movementX", Optional(&Double, Some("0"))),
-                        ("movementY", Optional(&Double, Some("0"))),
+                        ("data", Optional(&Nullable(&Text), None)),
                         (
-                            "relatedTarget",
-                            Optional(&Nullable(&Native("EventTarget")), Some("null")),
+                            "dataTransfer",
+                            Optional(&Nullable(&Native("DataTransfer")), None),
                         ),
-                        ("screenX", Optional(&Double, Some("0"))),
-                        ("screenY", Optional(&Double, Some("0"))),
-                        ("height", Optional(&Double, Some("1"))),
-                        ("isPrimary", FALSE),
-                        ("pointerId", Optional(&Double, Some("0"))),
-                        ("pointerType", Optional(&Text, Some(r#""""#))),
-                        ("pressure", Optional(&Float, Some("0"))),
-                        ("tangentialPressure", Optional(&Float, Some("0"))),
-                        ("tiltX", Optional(&Double, None)),
-                        ("tiltY", Optional(&Double, None)),
-                        ("twist", Optional(&Double, Some("0"))),
-                        ("width", Optional(&Double, Some("1"))),
+                        ("inputType", Optional(&Text, Some(r#""""#))),
+                        ("isComposing", FALSE),
+                        (
+                            "targetRanges",
+                            Optional(&Sequence(&Native("StaticRange")), Some("[]")),
+                        ),
                     ],
                     true,
                 )?;
                 (Effect::Event, TextOptions, 1)
+            }
+            (
+                "InputEvent",
+                "data" | "inputType" | "isComposing" | "dataTransfer" | "isTrusted",
+                Get,
+            ) => (Effect::Event, Empty, 0),
+            ("PromiseRejectionEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "PromiseRejectionEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("promise", Promise),
+                        ("reason", Optional(&AnyNull, None)),
+                    ],
+                )?;
+                (Effect::Event, TextOptions, 2)
+            }
+            ("PromiseRejectionEvent", "promise" | "reason" | "isTrusted", Get) => {
+                (Effect::Event, Empty, 0)
             }
             (
                 "PointerEvent",
@@ -439,6 +623,38 @@ impl Builder<'_> {
                 (Effect::Event, TextOptions, 1)
             }
             ("SubmitEvent", "submitter" | "isTrusted", Get) => (Effect::Event, Empty, 0),
+            ("PopStateEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "PopStateEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("hasUAVisualTransition", FALSE),
+                        ("state", Optional(&AnyNull, Some("null"))),
+                    ],
+                )?;
+                (Effect::Event, TextOptions, 1)
+            }
+            ("PopStateEvent", "state" | "hasUAVisualTransition" | "isTrusted", Get) => {
+                (Effect::Event, Empty, 0)
+            }
+            ("HashChangeEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "HashChangeEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("newURL", Optional(&Text, None)),
+                        ("oldURL", Optional(&Text, None)),
+                    ],
+                )?;
+                (Effect::Event, TextOptions, 1)
+            }
+            ("HashChangeEvent", "oldURL" | "newURL" | "isTrusted", Get) => {
+                (Effect::Event, Empty, 0)
+            }
             ("HTMLFormElement", "requestSubmit", Method) => {
                 let mut sub = super::Parameter::leaf(super::Conversion::Native);
                 sub.flags |= super::parameters::OPTIONAL | super::parameters::NULLABLE;

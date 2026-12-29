@@ -1274,4 +1274,169 @@ impl Tree {
         }
         Ok(entries)
     }
+
+    pub fn is_text_editable_control(&self, id: NodeId) -> bool {
+        if !self.contains_id(id) || self.disabled(id) || self[id].attr("readonly").is_some() {
+            return false;
+        }
+        match self[id].name.as_str() {
+            "textarea" => true,
+            "input" => matches!(
+                self.input_type(id),
+                "text" | "search" | "url" | "tel" | "email" | "password" | "number"
+            ),
+            _ => false,
+        }
+    }
+
+    pub fn read_control_value(&self, id: NodeId) -> String {
+        self.value(id).into_owned()
+    }
+
+    pub fn apply_text_edit(&mut self, id: NodeId, edit: TextEdit<'_>) -> bool {
+        if !self.is_text_editable_control(id) {
+            return false;
+        }
+        let is_textarea = self[id].name == "textarea";
+        let current = self.value(id).into_owned();
+        let next = match edit {
+            TextEdit::Insert(text) => {
+                let filtered: String = if is_textarea {
+                    text.replace("\r\n", "\n").replace('\r', "\n")
+                } else {
+                    text.chars().filter(|&c| c != '\n' && c != '\r').collect()
+                };
+                if filtered.is_empty() {
+                    return false;
+                }
+                let max_len = self[id]
+                    .attr("maxlength")
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .filter(|&n| n >= 0)
+                    .map(|n| n as usize);
+                let mut combined = current.clone();
+                if let Some(limit) = max_len {
+                    let used = combined.encode_utf16().count();
+                    if used >= limit {
+                        return false;
+                    }
+                    let mut rem = limit - used;
+                    for ch in filtered.chars() {
+                        let w = ch.len_utf16();
+                        if w > rem {
+                            break;
+                        }
+                        combined.push(ch);
+                        rem -= w;
+                    }
+                } else {
+                    combined.push_str(&filtered);
+                }
+                combined
+            }
+            TextEdit::DeleteBackward => {
+                let mut updated = current.clone();
+                if updated.pop().is_none() {
+                    return false;
+                }
+                updated
+            }
+            TextEdit::DeleteForward => return false,
+            TextEdit::ReplaceAll(value) => {
+                if is_textarea {
+                    normalize_lines(value).into_owned()
+                } else {
+                    input_value(self.input_type(id), value).into_owned()
+                }
+            }
+        };
+        if next == current {
+            return false;
+        }
+        let _ = self.set_value(id, &next);
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TextEdit<'a> {
+    Insert(&'a str),
+    DeleteBackward,
+    DeleteForward,
+    ReplaceAll(&'a str),
+}
+
+#[cfg(test)]
+mod edit_and_scroll_tests {
+    use super::*;
+    use crate::dom::document::Snapshot;
+    use crate::dom::tree::Tree;
+
+    #[test]
+    fn text_edit_respects_readonly_disabled_maxlength_and_newlines() {
+        let mut tree = Tree::default();
+        let doc = tree.mount(Snapshot::blank());
+        let body = tree.section(doc, false).unwrap();
+        let make = |t: &mut Tree, tag: &str, attrs: &[(&str, &str)]| {
+            let el = t.create_element_raw(doc, tag).unwrap();
+            for &(k, v) in attrs {
+                t.invoke(
+                    el,
+                    "setAttribute",
+                    false,
+                    &[Argument::Text(k.into()), Argument::Text(v.into())],
+                );
+            }
+            t.invoke(body, "appendChild", false, &[Argument::Node(el)]);
+            el
+        };
+        let t = make(&mut tree, "input", &[("value", "a"), ("maxlength", "3")]);
+        assert!(tree.is_text_editable_control(t));
+        assert!(tree.apply_text_edit(t, TextEdit::Insert("bcd")));
+        assert_eq!(tree.read_control_value(t), "abc");
+        assert!(!tree.apply_text_edit(t, TextEdit::Insert("z")));
+        assert!(tree.apply_text_edit(t, TextEdit::DeleteBackward));
+        assert_eq!(tree.read_control_value(t), "ab");
+        assert!(!tree.apply_text_edit(t, TextEdit::Insert("\n")));
+        assert!(!tree.apply_text_edit(t, TextEdit::DeleteForward));
+        assert!(tree.apply_text_edit(t, TextEdit::ReplaceAll("z")));
+        assert_eq!(tree.read_control_value(t), "z");
+
+        let ro = make(&mut tree, "input", &[("readonly", ""), ("value", "x")]);
+        let dis = make(&mut tree, "input", &[("disabled", ""), ("value", "x")]);
+        assert!(!tree.is_text_editable_control(ro));
+        assert!(!tree.apply_text_edit(ro, TextEdit::Insert("y")));
+        assert!(!tree.is_text_editable_control(dis));
+        assert!(!tree.apply_text_edit(dis, TextEdit::Insert("y")));
+
+        let ta = make(&mut tree, "textarea", &[]);
+        assert!(tree.apply_text_edit(ta, TextEdit::ReplaceAll("hi")));
+        assert!(tree.apply_text_edit(ta, TextEdit::Insert("\n!")));
+        assert_eq!(tree.read_control_value(ta), "hi\n!");
+
+        let sc = make(
+            &mut tree,
+            "div",
+            &[("style", "width:100px;height:100px;overflow:auto")],
+        );
+        let inner = tree.create_element_raw(doc, "div").unwrap();
+        tree.invoke(
+            inner,
+            "setAttribute",
+            false,
+            &[
+                Argument::Text("style".into()),
+                Argument::Text("width:300px;height:300px".into()),
+            ],
+        );
+        tree.invoke(sc, "appendChild", false, &[Argument::Node(inner)]);
+        let vp = Some(crate::css::Viewport {
+            width: 800.0,
+            height: 600.0,
+        });
+        assert_eq!(tree.wheel_scroll(sc, vp, 40.0, 60.0), Some(sc));
+        assert_eq!(tree.scroll_offset(sc, vp, false), 40.0);
+        assert_eq!(tree.scroll_offset(sc, vp, true), 60.0);
+        assert_eq!(tree.wheel_scroll(sc, vp, 0.0, 0.0), None);
+    }
 }

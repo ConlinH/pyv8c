@@ -57,6 +57,27 @@ pub(crate) fn focus_transition_commands(
         .and_then(|t| t.clock.read("now"))
         .unwrap_or(0.0);
     let mut cmds = Vec::new();
+    if let Some(p) = prev
+        && session
+            .input
+            .take_dirty_if(realm, session.dom.tree.node_token(p))
+        && let (Some(ev_brand), Some(p_handle)) = (
+            session.plan.classes.get("Event").copied(),
+            session.expose_node_handle(p),
+        )
+    {
+        let mut chg = pyv8c_web::runtime::events::event(
+            &"change".encode_utf16().collect::<Vec<_>>(),
+            true,
+            false,
+            false,
+            false,
+        );
+        pyv8c_web::runtime::events::set_time_stamp(&mut chg, time_stamp);
+        let chg_id = session.insert(chg);
+        cmds.push(commands::create_cmd(ev_brand, chg_id));
+        cmds.push(commands::dispatch_event_cmd(p_handle, chg_id));
+    }
     let mut push_focus_event = |target_node: pyv8c_web::dom::tree::NodeId,
                                 other_node: Option<pyv8c_web::dom::tree::NodeId>,
                                 kind: &str,

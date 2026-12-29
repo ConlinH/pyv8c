@@ -71,6 +71,166 @@ pub enum InputSpec {
         click_count: u32,
         delay: Duration,
     },
+    MouseWheel {
+        delta_x: f64,
+        delta_y: f64,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
+    KeyPress {
+        key: String,
+        delay: Duration,
+    },
+    KeyType {
+        text: String,
+        delay: Duration,
+    },
+    InsertText {
+        text: String,
+    },
+    PressSelector {
+        selector: String,
+        key: String,
+        delay: Duration,
+        force: bool,
+    },
+    TypeSelector {
+        selector: String,
+        text: String,
+        delay: Duration,
+        force: bool,
+    },
+    Fill {
+        selector: String,
+        value: String,
+        force: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum KeyAction {
+    Down {
+        key: String,
+        text: Option<String>,
+        pause_after: bool,
+    },
+    Up {
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum FocusNext {
+    Keys {
+        steps: VecDeque<KeyAction>,
+        delay: Duration,
+    },
+    Fill {
+        value: String,
+    },
+}
+
+fn modifier_bit(key: &str) -> u8 {
+    match key {
+        "Alt" | "AltLeft" | "AltRight" => 1,
+        "Control" | "ControlLeft" | "ControlRight" => 2,
+        "Meta" | "MetaLeft" | "MetaRight" => 4,
+        "Shift" | "ShiftLeft" | "ShiftRight" => 8,
+        _ => 0,
+    }
+}
+
+fn split_chord(input: &str) -> Option<(Vec<String>, String)> {
+    if input.is_empty() {
+        return None;
+    }
+    if input == "+" {
+        return Some((Vec::new(), "+".to_owned()));
+    }
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for ch in input.chars() {
+        if ch == '+' {
+            if current.is_empty() {
+                current.push('+');
+            } else {
+                parts.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if current.is_empty() {
+        parts.push("+".to_owned());
+    } else {
+        parts.push(current);
+    }
+    let main = parts.pop()?;
+    if main.is_empty() || parts.iter().any(|m| modifier_bit(m) == 0) {
+        return None;
+    }
+    Some((parts, main))
+}
+
+fn press_steps(key: &str) -> VecDeque<KeyAction> {
+    let mut steps = VecDeque::new();
+    let Some((mods, main)) = split_chord(key) else {
+        steps.push_back(KeyAction::Down {
+            key: key.to_owned(),
+            text: None,
+            pause_after: true,
+        });
+        steps.push_back(KeyAction::Up {
+            key: key.to_owned(),
+        });
+        return steps;
+    };
+    for m in &mods {
+        steps.push_back(KeyAction::Down {
+            key: m.clone(),
+            text: None,
+            pause_after: false,
+        });
+    }
+    steps.push_back(KeyAction::Down {
+        key: main.clone(),
+        text: None,
+        pause_after: true,
+    });
+    steps.push_back(KeyAction::Up { key: main });
+    for m in mods.into_iter().rev() {
+        steps.push_back(KeyAction::Up { key: m });
+    }
+    steps
+}
+
+fn type_steps(text: &str) -> VecDeque<KeyAction> {
+    let mut steps = VecDeque::new();
+    for ch in text.chars() {
+        if ch == '\n' {
+            steps.push_back(KeyAction::Down {
+                key: "Enter".into(),
+                text: Some("\r".into()),
+                pause_after: true,
+            });
+            steps.push_back(KeyAction::Up {
+                key: "Enter".into(),
+            });
+        } else {
+            let s = ch.to_string();
+            steps.push_back(KeyAction::Down {
+                key: s.clone(),
+                text: Some(s.clone()),
+                pause_after: true,
+            });
+            steps.push_back(KeyAction::Up { key: s });
+        }
+    }
+    steps
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +327,33 @@ enum GesturePhase {
         delay: Duration,
         next_click: u32,
     },
+    MouseWheel {
+        delta_x: f64,
+        delta_y: f64,
+    },
+    KeyDown {
+        key: String,
+        text: Option<String>,
+    },
+    KeyUp {
+        key: String,
+    },
+    KeySequence {
+        steps: VecDeque<KeyAction>,
+        delay: Duration,
+    },
+    InsertText {
+        text: String,
+    },
+    FocusResolve {
+        selector: String,
+        force: bool,
+        next: FocusNext,
+    },
+    FocusApply {
+        token: u64,
+        next: FocusNext,
+    },
 }
 
 impl From<InputSpec> for GesturePhase {
@@ -224,6 +411,53 @@ impl From<InputSpec> for GesturePhase {
                 delay,
                 next_click: 1,
             },
+            InputSpec::MouseWheel { delta_x, delta_y } => Self::MouseWheel { delta_x, delta_y },
+            InputSpec::KeyDown { key } => Self::KeyDown { key, text: None },
+            InputSpec::KeyUp { key } => Self::KeyUp { key },
+            InputSpec::KeyPress { key, delay } => Self::KeySequence {
+                steps: press_steps(&key),
+                delay,
+            },
+            InputSpec::KeyType { text, delay } => Self::KeySequence {
+                steps: type_steps(&text),
+                delay,
+            },
+            InputSpec::InsertText { text } => Self::InsertText { text },
+            InputSpec::PressSelector {
+                selector,
+                key,
+                delay,
+                force,
+            } => Self::FocusResolve {
+                selector,
+                force,
+                next: FocusNext::Keys {
+                    steps: press_steps(&key),
+                    delay,
+                },
+            },
+            InputSpec::TypeSelector {
+                selector,
+                text,
+                delay,
+                force,
+            } => Self::FocusResolve {
+                selector,
+                force,
+                next: FocusNext::Keys {
+                    steps: type_steps(&text),
+                    delay,
+                },
+            },
+            InputSpec::Fill {
+                selector,
+                value,
+                force,
+            } => Self::FocusResolve {
+                selector,
+                force,
+                next: FocusNext::Fill { value },
+            },
         }
     }
 }
@@ -243,6 +477,7 @@ pub(super) struct InputState {
     x: f64,
     y: f64,
     buttons: u16,
+    modifiers: u8,
     queue: VecDeque<Gesture>,
 }
 
@@ -269,6 +504,7 @@ impl InputState {
 
     pub(super) fn retire_all(&mut self) -> Vec<Gesture> {
         self.buttons = 0;
+        self.modifiers = 0;
         self.queue.drain(..).collect()
     }
 }
@@ -308,6 +544,32 @@ enum EngineCommand<'a> {
         expected_token: Option<u64>,
         force: bool,
     },
+    KeyDown {
+        key: &'a str,
+        text: Option<&'a str>,
+        modifiers: u8,
+    },
+    KeyUp {
+        key: &'a str,
+        modifiers: u8,
+    },
+    InsertText {
+        text: &'a str,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        modifiers: u8,
+    },
+    Focus {
+        expected_token: u64,
+    },
+    FocusAndFill {
+        expected_token: u64,
+        value: &'a str,
+    },
 }
 
 #[derive(Deserialize)]
@@ -325,7 +587,9 @@ enum StepPlan {
         pos_update: Option<(f64, f64)>,
         pressed: Option<MouseButton>,
         released: Option<MouseButton>,
+        prev_modifiers: u8,
     },
+    Skip,
 }
 
 fn build_step(
@@ -333,9 +597,13 @@ fn build_step(
     phase: &mut GesturePhase,
     held: &mut Option<MouseButton>,
 ) -> StepPlan {
+    let prev_modifiers = input.modifiers;
     match phase {
         GesturePhase::HoverResolve { selector, force }
         | GesturePhase::ClickResolve {
+            selector, force, ..
+        }
+        | GesturePhase::FocusResolve {
             selector, force, ..
         } => StepPlan::Send {
             cmd: serde_json::to_string(&EngineCommand::Position {
@@ -346,6 +614,7 @@ fn build_step(
             pos_update: None,
             pressed: None,
             released: None,
+            prev_modifiers,
         },
         GesturePhase::HoverMove {
             x, y, token, force, ..
@@ -357,7 +626,7 @@ fn build_step(
                 x: *x,
                 y: *y,
                 buttons: input.buttons,
-                modifiers: 0,
+                modifiers: input.modifiers,
                 expected_token: Some(*token),
                 force: *force,
             })
@@ -365,6 +634,7 @@ fn build_step(
             pos_update: Some((*x, *y)),
             pressed: None,
             released: None,
+            prev_modifiers,
         },
         GesturePhase::ClickDown {
             x,
@@ -385,7 +655,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *next_click as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: Some(*token),
                     force: *force,
                 })
@@ -393,6 +663,7 @@ fn build_step(
                 pos_update: Some((*x, *y)),
                 pressed: Some(*button),
                 released: None,
+                prev_modifiers,
             }
         }
         GesturePhase::ClickUp {
@@ -414,7 +685,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *next_click as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: Some(*token),
                     force: *force,
                 })
@@ -422,6 +693,7 @@ fn build_step(
                 pos_update: Some((*x, *y)),
                 pressed: None,
                 released: Some(*button),
+                prev_modifiers,
             }
         }
         GesturePhase::MouseMove {
@@ -452,7 +724,7 @@ fn build_step(
                     x: tx,
                     y: ty,
                     buttons: input.buttons,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: None,
                     force: false,
                 })
@@ -460,6 +732,7 @@ fn build_step(
                 pos_update: Some((tx, ty)),
                 pressed: None,
                 released: None,
+                prev_modifiers,
             }
         }
         GesturePhase::MouseDown {
@@ -476,7 +749,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *click_count as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: None,
                     force: false,
                 })
@@ -484,6 +757,7 @@ fn build_step(
                 pos_update: None,
                 pressed: Some(*button),
                 released: None,
+                prev_modifiers,
             }
         }
         GesturePhase::MouseUp {
@@ -500,7 +774,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *click_count as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: None,
                     force: false,
                 })
@@ -508,6 +782,7 @@ fn build_step(
                 pos_update: None,
                 pressed: None,
                 released: Some(*button),
+                prev_modifiers,
             }
         }
         GesturePhase::MouseClickMove { x, y, .. } => StepPlan::Send {
@@ -515,7 +790,7 @@ fn build_step(
                 x: *x,
                 y: *y,
                 buttons: input.buttons,
-                modifiers: 0,
+                modifiers: input.modifiers,
                 expected_token: None,
                 force: false,
             })
@@ -523,6 +798,7 @@ fn build_step(
             pos_update: Some((*x, *y)),
             pressed: None,
             released: None,
+            prev_modifiers,
         },
         GesturePhase::MouseClickDown {
             x,
@@ -541,7 +817,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *next_click as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: None,
                     force: false,
                 })
@@ -549,6 +825,7 @@ fn build_step(
                 pos_update: Some((*x, *y)),
                 pressed: Some(*button),
                 released: None,
+                prev_modifiers,
             }
         }
         GesturePhase::MouseClickUp {
@@ -568,7 +845,7 @@ fn build_step(
                     button: button.code(),
                     buttons: next_buttons,
                     click_count: *next_click as i32,
-                    modifiers: 0,
+                    modifiers: input.modifiers,
                     expected_token: None,
                     force: false,
                 })
@@ -576,8 +853,119 @@ fn build_step(
                 pos_update: Some((*x, *y)),
                 pressed: None,
                 released: Some(*button),
+                prev_modifiers,
             }
         }
+        GesturePhase::MouseWheel { delta_x, delta_y } => StepPlan::Send {
+            cmd: serde_json::to_string(&EngineCommand::Wheel {
+                x: input.x,
+                y: input.y,
+                delta_x: *delta_x,
+                delta_y: *delta_y,
+                modifiers: input.modifiers,
+            })
+            .expect("wheel JSON"),
+            pos_update: None,
+            pressed: None,
+            released: None,
+            prev_modifiers,
+        },
+        GesturePhase::KeyDown { key, text } => {
+            input.modifiers |= modifier_bit(key);
+            StepPlan::Send {
+                cmd: serde_json::to_string(&EngineCommand::KeyDown {
+                    key,
+                    text: text.as_deref(),
+                    modifiers: input.modifiers,
+                })
+                .expect("key_down JSON"),
+                pos_update: None,
+                pressed: None,
+                released: None,
+                prev_modifiers,
+            }
+        }
+        GesturePhase::KeyUp { key } => {
+            input.modifiers &= !modifier_bit(key);
+            StepPlan::Send {
+                cmd: serde_json::to_string(&EngineCommand::KeyUp {
+                    key,
+                    modifiers: input.modifiers,
+                })
+                .expect("key_up JSON"),
+                pos_update: None,
+                pressed: None,
+                released: None,
+                prev_modifiers,
+            }
+        }
+        GesturePhase::KeySequence { steps, .. } => {
+            let Some(next) = steps.front() else {
+                return StepPlan::Skip;
+            };
+            match next {
+                KeyAction::Down { key, text, .. } => {
+                    input.modifiers |= modifier_bit(key);
+                    StepPlan::Send {
+                        cmd: serde_json::to_string(&EngineCommand::KeyDown {
+                            key,
+                            text: text.as_deref(),
+                            modifiers: input.modifiers,
+                        })
+                        .expect("key_down JSON"),
+                        pos_update: None,
+                        pressed: None,
+                        released: None,
+                        prev_modifiers,
+                    }
+                }
+                KeyAction::Up { key } => {
+                    input.modifiers &= !modifier_bit(key);
+                    StepPlan::Send {
+                        cmd: serde_json::to_string(&EngineCommand::KeyUp {
+                            key,
+                            modifiers: input.modifiers,
+                        })
+                        .expect("key_up JSON"),
+                        pos_update: None,
+                        pressed: None,
+                        released: None,
+                        prev_modifiers,
+                    }
+                }
+            }
+        }
+        GesturePhase::InsertText { text } => StepPlan::Send {
+            cmd: serde_json::to_string(&EngineCommand::InsertText { text })
+                .expect("insert_text JSON"),
+            pos_update: None,
+            pressed: None,
+            released: None,
+            prev_modifiers,
+        },
+        GesturePhase::FocusApply { token, next } => match next {
+            FocusNext::Keys { .. } => StepPlan::Send {
+                cmd: serde_json::to_string(&EngineCommand::Focus {
+                    expected_token: *token,
+                })
+                .expect("focus JSON"),
+                pos_update: None,
+                pressed: None,
+                released: None,
+                prev_modifiers,
+            },
+            FocusNext::Fill { value } => StepPlan::Send {
+                cmd: serde_json::to_string(&EngineCommand::FocusAndFill {
+                    expected_token: *token,
+                    value,
+                })
+                .expect("fill JSON"),
+                pos_update: None,
+                pressed: None,
+                released: None,
+                prev_modifiers,
+            },
+        },
     }
 }
 
@@ -609,12 +997,25 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
             front.wake_at = None;
             (id, deadline, front.phase.clone(), front.held_button)
         };
-        let StepPlan::Send {
-            cmd,
-            pos_update,
-            pressed,
-            released,
-        } = build_step(&mut state.input, &mut phase, &mut held);
+        let (cmd, pos_update, pressed, released, prev_modifiers) =
+            match build_step(&mut state.input, &mut phase, &mut held) {
+                StepPlan::Skip => {
+                    let gesture = state.input.remove(id);
+                    state.forget_ticket(id);
+                    drop(state);
+                    if let Some(g) = gesture {
+                        g.slot.complete(Ok(()));
+                    }
+                    continue;
+                }
+                StepPlan::Send {
+                    cmd,
+                    pos_update,
+                    pressed,
+                    released,
+                    prev_modifiers,
+                } => (cmd, pos_update, pressed, released, prev_modifiers),
+            };
         if let Some(front) = state.input.queue.front_mut() {
             front.held_button = held;
             front.phase = phase.clone();
@@ -635,6 +1036,7 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
         let now = Instant::now();
         let finish_gesture = match result {
             Err(TaskError::Terminated) => {
+                state.input.modifiers = prev_modifiers;
                 let err = if now >= deadline {
                     Error::Timeout
                 } else {
@@ -642,9 +1044,15 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
                 };
                 Some(Err(err))
             }
-            Err(TaskError::Failed(msg)) => Some(Err(Error::Failed(msg))),
+            Err(TaskError::Failed(msg)) => {
+                state.input.modifiers = prev_modifiers;
+                Some(Err(Error::Failed(msg)))
+            }
             Ok(raw) => match serde_json::from_str::<EngineReply>(&raw) {
-                Err(e) => Some(Err(Error::Failed(format!("Invalid input reply: {e}")))),
+                Err(e) => {
+                    state.input.modifiers = prev_modifiers;
+                    Some(Err(Error::Failed(format!("Invalid input reply: {e}"))))
+                }
                 Ok(reply) => {
                     if reply.status == "ok"
                         && let Some((px, py)) = pos_update
@@ -652,12 +1060,13 @@ pub(super) fn advance(session: &Session, shared: &Shared) -> bool {
                         state.input.x = px;
                         state.input.y = py;
                     }
-                    if reply.status != "ok"
-                        && let Some(btn) = pressed
-                    {
-                        state.input.buttons &= !btn.mask();
-                        if let Some(g) = state.input.queue.front_mut() {
-                            g.held_button = None;
+                    if reply.status != "ok" {
+                        state.input.modifiers = prev_modifiers;
+                        if let Some(btn) = pressed {
+                            state.input.buttons &= !btn.mask();
+                            if let Some(g) = state.input.queue.front_mut() {
+                                g.held_button = None;
+                            }
                         }
                     }
                     let _ = released;
@@ -701,7 +1110,9 @@ fn apply_reply(
             )));
         }
         "missing" | "hidden" | "obscured" => match &gesture.phase {
-            GesturePhase::HoverResolve { .. } | GesturePhase::ClickResolve { .. } => {
+            GesturePhase::HoverResolve { .. }
+            | GesturePhase::ClickResolve { .. }
+            | GesturePhase::FocusResolve { .. } => {
                 gesture.wake_at = Some(poll_next());
                 return None;
             }
@@ -966,6 +1377,49 @@ fn apply_reply(
                 Some(Ok(()))
             }
         }
+        GesturePhase::MouseWheel { .. }
+        | GesturePhase::KeyDown { .. }
+        | GesturePhase::KeyUp { .. }
+        | GesturePhase::InsertText { .. } => Some(Ok(())),
+        GesturePhase::KeySequence { mut steps, delay } => {
+            let done = steps.pop_front();
+            if steps.is_empty() {
+                Some(Ok(()))
+            } else {
+                if matches!(
+                    done,
+                    Some(KeyAction::Down {
+                        pause_after: true,
+                        ..
+                    })
+                ) && !delay.is_zero()
+                {
+                    gesture.wake_at = Some((now + delay).min(deadline));
+                }
+                gesture.phase = GesturePhase::KeySequence { steps, delay };
+                None
+            }
+        }
+        GesturePhase::FocusResolve { selector, next, .. } => {
+            let Some(token) = reply.token else {
+                return Some(Err(Error::Failed(format!(
+                    "Missing geometry for selector '{selector}'"
+                ))));
+            };
+            gesture.phase = GesturePhase::FocusApply { token, next };
+            None
+        }
+        GesturePhase::FocusApply { next, .. } => match next {
+            FocusNext::Fill { .. } => Some(Ok(())),
+            FocusNext::Keys { steps, delay } => {
+                if steps.is_empty() {
+                    Some(Ok(()))
+                } else {
+                    gesture.phase = GesturePhase::KeySequence { steps, delay };
+                    None
+                }
+            }
+        },
     }
 }
 

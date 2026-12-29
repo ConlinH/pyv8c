@@ -64,7 +64,7 @@ struct Parameter {
   enum Kind : Id {
     Text, Boolean, Node, NodeOrText, Index, NullToEmpty,
     Number, Sequence, Record, Dictionary, Union, Enumeration, ArrayBuffer, View, Native,
-    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString, ArrayIndexOrText, Overloads, Overload
+    WriteBack, Callable, Serialize, Object, AnyNull, Json, ByteString, ArrayIndexOrText, Overloads, Overload, Promise
   } kind;
   enum Flag : Id { Optional = 1, Nullable = 2, Variadic = 4, SkipNull = 8, Resizable = 16, Missing = 32, ShortOverload = 64, External = 128,
                    FiniteFloat = 256, FiniteDouble = 512, Permissive = 1024, MutableView = 2048,
@@ -146,7 +146,8 @@ struct LoadStep {
     RejectTypeError,
     CompileModule,  // result.brand = module type, result.handle = opaque credentials tag
     EvaluateModule,
-    SettleImport
+    SettleImport,
+    Effect
   } kind;
   Id realm;
   std::uint64_t target;

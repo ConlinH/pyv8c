@@ -13,6 +13,9 @@ impl NodeId {
         slot: u32::MAX,
         generation: 0,
     };
+    pub fn key(self) -> u64 {
+        (u64::from(self.generation) << 32) | u64::from(self.slot)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

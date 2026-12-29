@@ -150,6 +150,8 @@ enum Message {
     #[cfg(feature = "navigation")]
     CancelLoad(OperationId),
     #[cfg(feature = "navigation")]
+    ScriptCommit(OperationId, Box<Document>, Cancel, Instant, Instant),
+    #[cfg(feature = "navigation")]
     StartPageFetch(OperationId, Box<fetch::PageFetchSpec>),
     #[cfg(feature = "navigation")]
     CancelPageFetch(OperationId),

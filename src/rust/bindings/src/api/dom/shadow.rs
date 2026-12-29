@@ -58,6 +58,7 @@ pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs
             &[Double, Double]
         }
         ("PointerEvent", "getCoalescedEvents" | "getPredictedEvents", Method) => &[],
+        ("InputEvent", "getTargetRanges", Method) => &[],
         _ => return None,
     })
 }
@@ -275,9 +276,8 @@ pub(crate) fn execute(
             session.queue_data_links();
             Some(Return::Objects(objects))
         }
-        ("PointerEvent", "getCoalescedEvents" | "getPredictedEvents", Action::Method) => {
-            Some(Return::Objects(Vec::new()))
-        }
+        ("PointerEvent", "getCoalescedEvents" | "getPredictedEvents", Action::Method)
+        | ("InputEvent", "getTargetRanges", Action::Method) => Some(Return::Objects(Vec::new())),
         _ => None,
     }
 }

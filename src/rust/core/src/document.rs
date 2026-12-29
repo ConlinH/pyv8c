@@ -2,7 +2,7 @@
 //! each node and which resources to request; no JS or engine state travels here.
 use crate::{Cancel, FetchResponse, Response, Session};
 use anyhow::{Context, Result, ensure};
-pub use pyv8c_web::dom::document::{Node, Snapshot};
+pub use pyv8c_web::dom::document::{HistoryMode, Node, Snapshot};
 use scraper::Html;
 use std::{ops::Deref, time::Instant};
 use url::Url;
@@ -55,12 +55,46 @@ impl Document {
         cancel: Cancel,
         reply: impl FnOnce(Result<Self>) + Send + 'static,
     ) -> Result<()> {
+        Self::submit_navigation(
+            session,
+            url,
+            String::new(),
+            HistoryMode::Push,
+            0,
+            deadline,
+            cancel,
+            reply,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_navigation(
+        session: &Session,
+        url: String,
+        referrer: String,
+        history_mode: HistoryMode,
+        history_target_id: u64,
+        deadline: Instant,
+        cancel: Cancel,
+        reply: impl FnOnce(Result<Self>) + Send + 'static,
+    ) -> Result<()> {
         let url = Url::parse(&url)?;
         let profile = session.clone();
         session.spawn(
             cancel,
             deadline,
-            move |client| async move { Self::load_url(&profile, client, url, None).await },
+            move |client| async move {
+                Self::load_url_with_meta(
+                    &profile,
+                    client,
+                    url,
+                    None,
+                    referrer,
+                    history_mode,
+                    history_target_id,
+                )
+                .await
+            },
             reply,
         )
     }
@@ -88,15 +122,51 @@ impl Document {
         url: Url,
         parent: Option<&Url>,
     ) -> Result<Self> {
+        Self::load_url_with_meta(
+            session,
+            client,
+            url,
+            parent,
+            String::new(),
+            HistoryMode::Push,
+            0,
+        )
+        .await
+    }
+
+    async fn load_url_with_meta(
+        session: &Session,
+        client: wreq::Client,
+        url: Url,
+        parent: Option<&Url>,
+        referrer: String,
+        history_mode: HistoryMode,
+        history_target_id: u64,
+    ) -> Result<Self> {
         if url.as_str() == "about:blank" {
             let mut tree = Snapshot::blank();
             tree.initial = false;
+            tree.referrer = referrer;
+            tree.history_mode = history_mode;
+            tree.history_target_id = history_target_id;
             return Ok(Self { tree, status: 200 });
         }
-        let response = session.get(&client, url, parent).await?.response;
+        let response = session
+            .get_with_referer(
+                &client,
+                url,
+                parent,
+                (!referrer.is_empty()).then_some(referrer.as_str()),
+            )
+            .await?
+            .response;
         let body = String::from_utf8(response.body)
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
-        Self::from_html(response.url, body, response.status).await
+        let mut doc = Self::from_html(response.url, body, response.status).await?;
+        doc.tree.referrer = referrer;
+        doc.tree.history_mode = history_mode;
+        doc.tree.history_target_id = history_target_id;
+        Ok(doc)
     }
 
     async fn from_html(url: String, body: String, status: u16) -> Result<Self> {
@@ -226,5 +296,8 @@ fn parse(source: &str) -> Result<Snapshot> {
         head: head.context("missing head element")?,
         body: body.context("missing body element")?,
         url: String::new(),
+        referrer: String::new(),
+        history_mode: HistoryMode::Push,
+        history_target_id: 0,
     })
 }

@@ -32,6 +32,7 @@ pub(crate) enum Conversion {
     ArrayIndexOrText,
     Overloads,
     Overload,
+    Promise,
 }
 
 #[repr(C)]

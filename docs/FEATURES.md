@@ -15,7 +15,7 @@ iframe 支持初始空文档、srcdoc、HTTP(S) 导航、窗口关系、窗口�
 
 跨源父子窗口可以读取 `window`、`self`、`frames`、`top`、`parent`、`length`、`closed`、`opener`，按索引或 iframe 名称访问子窗口，并通过 `postMessage` 通信。跨源 `contentDocument` 和 `frameElement` 返回 `null`。访问目标窗口的 `document`、`name` 或读取 `location.href` 会抛出 `SecurityError`。属性查询、描述符和枚举遵循独立的跨源访问规则。
 
-父窗口可用 `child.location = url`、`child.location.href = url` 或 `child.location.replace(url)` 导航后代 iframe，支持 HTTP(S)，相对地址按发起文档解析。同一活动文档的 `window.location` 和 `document.location` 指向同一对象，离线文档的 `location` 为 `null`。替换文档后，已保存的窗口代理按新来源检查权限，旧 Location 不能导航新文档。尚未实现顶层脚本导航、用户激活授权、会话历史和独立浏览器窗口管理。嵌入窗口上的 `focus()`、`blur()` 和 `close()` 不会切换系统焦点或关闭页面。
+父窗口可用 `child.location = url`、`child.location.href = url` 或 `child.location.replace(url)` 导航后代 iframe；顶层与同源窗口支持 `window.location = url`、`document.location = url`、`location.href = url`、`location.{protocol, host, hostname, port, pathname, search, hash} = ...`、`location.assign(url)`、`location.replace(url)` 与 `location.reload()`，支持 HTTP(S)、`about:blank` 及同文档片段导航，相对地址按发起文档解析，同回合多次顶层赋值按后写胜出并保留同源 `window.name` 与 `document.referrer` / HTTP `Referer`。同一活动文档的 `window.location` 和 `document.location` 指向同一对象，离线文档的 `location` 为 `null`。替换文档后，已保存的窗口代理按新来源检查权限，旧 Location 不能导航新文档。尚未实现用户激活授权和独立浏览器窗口管理。嵌入窗口上的 `focus()`、`blur()` 和 `close()` 不会切换系统焦点或关闭页面。
 
 HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实现 HTML 内联事件属性、CSS 模块（`with { type: "css" }`）、模块源阶段导入、完整 CSP/MIME/sandbox、站点隔离或完整 Window 错误事件。
 
@@ -31,13 +31,13 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 `HTMLAnchorElement` 的 `href` 与字符串转换按所属文档当前的基准 URL 解析，`getAttribute("href")` 保留属性原文。支持读取 `origin`，读写 `protocol`、`username`、`password`、`host`、`hostname`、`port`、`pathname`、`search`、`hash`。允许写入的组件会把序列化地址写回 `href`，即使序列化值没变。`mailto:` 等不透明 URL 不接受主机、端口和路径写入，也不产生对应属性变更通知。缺少 `href` 或地址无法解析时，写入组件不会创建或覆盖链接。支持 `HTMLMetaElement.content` 属性反射。
 
-`Document` 支持 `characterSet`/`charset`/`inputEncoding`、`contentType`、`compatMode`、`scrollingElement`、`domain`、`referrer`、`hidden`/`visibilityState`/`hasFocus`、`dir`、`location` 以及实时 `[SameObject]` 的 `scripts`/`forms`/`images`/`links`。`Window` 支持 `origin`、`isSecureContext`、`name`、`location` 与 `history`；`Location` 支持地址分量读取、`toString()` 和 `hash` 写入（同步更新 `document.URL`/`documentURI`/`location.href`），`History` 支持 `length`、`state` 和 `scrollRestoration`。
+`Document` 支持 `characterSet`/`charset`/`inputEncoding`、`contentType`、`compatMode`、`scrollingElement`、`domain`、`referrer`、`hidden`/`visibilityState`/`hasFocus`、`dir`、`location` 以及实时 `[SameObject]` 的 `scripts`/`forms`/`images`/`links`。`Window` 支持 `origin`、`isSecureContext`、`name`、`location` 与 `history`；`Location` 支持地址分量读取与写入、`toString()`、`assign()`、`replace()` 和 `reload()`（同文档片段变更同步派发 `popstate`、异步派发 `hashchange`），`History` 支持 `length`、`state`（结构化克隆与缓存身份）、`scrollRestoration`（按条目继承与恢复）、`pushState()`、`replaceState()`、`back()`、`forward()` 和 `go()`（含跨文档导航与状态恢复）；支持 `PopStateEvent`、`HashChangeEvent` 与 `Window`/`HTMLBodyElement`/`HTMLFrameSetElement` 上的 `onpopstate`/`onhashchange` 处理器反射。
 
 `document.all` 是可直接调用的实时 `HTMLAllCollection`。它有独立原型，`typeof document.all` 返回 `"undefined"`，布尔值为假，与 `null` 宽松相等，与 `undefined` 严格不等。直接调用和 `item()` 优先按数组索引查询，`namedItem()` 始终按名称查询。多个元素命中同一名称时，返回实时 `HTMLCollection`。查无结果时，方法返回 `null`，属性访问得到 `undefined`。
 
 `querySelectorAll()` 返回静态 NodeList；`childNodes`、`children`、`getElementsBy*` 及 `scripts`/`forms`/`images`/`links` 返回会跟随树及相关属性变化的集合；`Element.attributes` / `NamedNodeMap`、`Attr`、`Document.createAttribute*` 与 `Element.*AttributeNode*` 支持实时同步、`NonMasking` 命名属性访问、命名空间属性与归属/冲突异常（`InUseAttributeError`、`NotFoundError`、`InvalidCharacterError`）。`HTMLInputElement.files` 与 `FileList` 支持按 `type="file"` 切换失效、`[SameObject]`、索引/迭代与 `item()`。支持 `:scope`、`:target` 及常用表单状态伪类（含 `form="id"` 关联的 `:default` 和 `<form>` `:valid`/`:invalid`）。`HTMLFormElement`、`HTMLInputElement`、`HTMLTextAreaElement`、`HTMLSelectElement`、`HTMLOptionElement`、`HTMLButtonElement`、`HTMLLabelElement`、`HTMLFieldSetElement`、`HTMLOptGroupElement` 支持常用值、属性反映、`form`/`labels`/`list`/`control` 关联、`elements`/`options`/`selectedOptions`（含 `HTMLFormControlsCollection`、`HTMLOptionsCollection`、`RadioNodeList` 及表单/下拉框索引和具名访问）以及派发可取消 `reset` 事件（含 `onreset` 与重入保护）的 `form.reset()`。
 
-这些功能不包含顶层脚本 `location` 跳转、`history.pushState`/`replaceState`/`back`/`forward`/`go`、`HTMLOptionsCollection.add`/`HTMLSelectElement.add`、完整 HTML5 容错分词或全部 DOM API。
+这些功能不包含 `HTMLOptionsCollection.add`/`HTMLSelectElement.add`、完整 HTML5 容错分词或全部 DOM API。
 
 ## Shadow DOM、Custom Elements 与高级表单
 
@@ -45,11 +45,11 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 - **构造样式表**：支持 `new CSSStyleSheet(init)`、`replaceSync(text)`、`replace(text)` Promise、`@import` 规则忽略与非构造表 `NotAllowedError`，以及 `Document.adoptedStyleSheets` / `ShadowRoot.adoptedStyleSheets`（`ObservableArray<CSSStyleSheet>`，保留 Proxy 身份并实时驱动样式更新）。
 - **Custom Elements**：支持 `window.customElements` 与 scoped `new CustomElementRegistry()`、`define`/`get`/`getName`/`whenDefined`/`upgrade`、154 的 `Document`/`ShadowRoot`/`Element.customElementRegistry`、`HTMLElement` `[HTMLConstructor]` (`super()`)、`:defined` 伪类、升级时序与 `define` 属性读取顺序、构造异常捕获并上报 `window.onerror` 后回退为 `HTMLUnknownElement`，以及 `connectedCallback`/`disconnectedCallback`/`adoptedCallback`/`attributeChangedCallback` 生命周期回调（含解析期元素升级）。
 - **高级表单**：支持 `FormDataEvent`、`SubmitEvent`、`ValidityState`（全部 11 项只读标志）、`willValidate`、`validationMessage`、`setCustomValidity`、`checkValidity`、`reportValidity`（派发可取消不冒泡的 `invalid`）、`HTMLFormElement.{requestSubmit, submit}`、`new FormData(form)` 同步派发 `formdata` 事件及重入保护（`InvalidStateError`），以及 `HTMLElement.click()`（派发非受信 `PointerEvent`，支持 checkbox/radio/button/`<label>` 默认动作与 `preventDefault()` 回滚）。
-- **页面交互与 UI 事件**：支持 `UIEvent`、`FocusEvent`、`MouseEvent`（含 `getModifierState`）与 `PointerEvent`（含 `getCoalescedEvents`/`getPredictedEvents` 空快照）、常用 `on*` 处理器属性、`HTMLElement.{focus, blur}`、`Document`/`ShadowRoot.{activeElement, elementFromPoint, elementsFromPoint}`（含 `z-index` 层叠、`pointer-events: none` 继承/覆盖与 Shadow DOM 重定向）、`:hover`/`:active`/`:focus`/`:focus-within`，以及宿主 `page.hover`、`page.click` 和 `page.mouse.{move, down, up, click}`（共享指针状态、遮挡检查/`force`、`delay` 中止及跨文档取消）。
+- **页面交互与 UI 事件**：支持 `UIEvent`、`FocusEvent`、`MouseEvent`（含完整 `EventModifierInit`、`getModifierState`）、`PointerEvent`（含 `getCoalescedEvents`/`getPredictedEvents` 空快照）、`KeyboardEvent`（含 `initKeyboardEvent`、`key`/`code`/`location`/`repeat`/`isComposing`/`charCode`/`keyCode`/`which`、完整 `EventModifierInit` 与 `DOM_KEY_LOCATION_*` 常量）、`WheelEvent`（含 `deltaX`/`deltaY`/`deltaZ`/`deltaMode`、`wheelDelta*`、154 的 `momentum` 与 `DOM_DELTA_*` 常量）、`InputEvent`（含可空 `data`、`inputType`、`isComposing`、`dataTransfer` 与 `getTargetRanges()` 空快照）、常用 `on*` 处理器属性（含 `onkeydown`/`onkeyup`/`onkeypress`/`onwheel`/`onbeforeinput`）、`HTMLElement.{focus, blur}`、`Document`/`ShadowRoot.{activeElement, elementFromPoint, elementsFromPoint}`（含 `z-index` 层叠、`pointer-events: none` 继承/覆盖与 Shadow DOM 重定向）、`:hover`/`:active`/`:focus`/`:focus-within`，以及宿主 `page.hover`、`page.click`、`page.press`、`page.type`、`page.fill`、`page.mouse.{move, down, up, click, wheel}` 和 `page.keyboard.{down, up, press, type, insert_text}`（共享指针与修饰键状态、遮挡检查/`force`、`delay` 中止、`keydown`→`keypress`→`beforeinput`→`input`→`keyup`/`change` 序列、滚轮 `scroll` 及跨文档取消）。
 
 ## 事件、观察者与时间
 
-支持 EventTarget、DOM 树捕获/目标/冒泡、传播停止、默认动作取消、`Event.timeStamp`、`Event.initEvent`、`CustomEvent` / `initCustomEvent`、`ErrorEvent`（构造器、`message`/`filename`/`lineno`/`colno`/`error`/`isTrusted`）、事件属性和回调重入。派发路径在开始时确定，监听器内移动节点不改变本轮路径。MutationObserver 支持观察选项、记录队列、takeRecords、disconnect 和微任务交付。
+支持 EventTarget、DOM 树捕获/目标/冒泡、传播停止、默认动作取消、`Event.timeStamp`、`Event.initEvent`、`CustomEvent` / `initCustomEvent`、`ErrorEvent`（构造器、`message`/`filename`/`lineno`/`colno`/`error`/`isTrusted`）、`PromiseRejectionEvent`（含 `promise` Promise 化与必填校验、`reason`、`Window`/`HTMLBodyElement`/`HTMLFrameSetElement`/`WorkerGlobalScope` 上的 `onunhandledrejection`/`onrejectionhandled` 反射，以及基于 V8 回调与微任务完成钩子的真实 `unhandledrejection`/`rejectionhandled` 生命周期，覆盖 `iframe`、Worker 与顶层 `await` 不重复上报）、事件属性和回调重入。派发路径在开始时确定，监听器内移动节点不改变本轮路径。MutationObserver 支持观察选项、记录队列、takeRecords、disconnect 和微任务交付。
 
 支持 `requestAnimationFrame` / `cancelAnimationFrame`（含 Window 上的 `webkitRequestAnimationFrame` / `webkitCancelAnimationFrame` 及 `DedicatedWorkerGlobalScope` 上的 `requestAnimationFrame` / `cancelAnimationFrame`）、`ResizeObserver` / `ResizeObserverEntry` / `ResizeObserverSize`（支持 `content-box`/`border-box`/`device-pixel-content-box`、`writing-mode`、冻结数组与深度限制循环错误通知）以及 `IntersectionObserver` / `IntersectionObserverEntry`（支持 `root`/`rootMargin`/`scrollMargin`/`thresholds`/`delay`/`trackVisibility`、`takeRecords()`、滚动容器偏移与裁剪、零面积交集及同帧 `rAF -> ResizeObserver -> IntersectionObserver` 投递顺序）。
 
@@ -57,7 +57,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、`performance.now`、`timeOrigin`、`toJSON`、`mark` / `measure` / `clearMarks` / `clearMeasures` / `getEntries*`（按 `startTime` 排序并保持包装器身份、`detail` 结构化克隆与缓存）、`clearResourceTimings`、`setResourceTimingBufferSize`、`onresourcetimingbufferfull` 以及 `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure`。文档替换或关闭会清理旧文档任务与时间线。
 
-帧回调由运行时时钟驱动，不模拟显示器刷新和合成器绘制。未实现后台节流、资源与导航计时条目自动采集、`Performance.{navigation, timing, memory, eventCounts, interactionCount}` 及键盘、滚轮、触摸输入。
+帧回调由运行时时钟驱动，不模拟显示器刷新和合成器绘制。未实现后台节流、资源与导航计时条目自动采集、`Performance.{navigation, timing, memory, eventCounts, interactionCount}` 及触摸输入。
 
 ## 页面网络
 

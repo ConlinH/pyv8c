@@ -82,6 +82,7 @@ pub(crate) enum Input {
     ObjectFields(&'static [(&'static str, Input)]),
     AnyNull,
     ObservableArray(&'static Input),
+    Promise,
 }
 
 pub(crate) type Inputs = &'static [Input];

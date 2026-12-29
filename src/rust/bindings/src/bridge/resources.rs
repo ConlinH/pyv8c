@@ -36,6 +36,35 @@ impl Command {
             ..Self::default()
         }
     }
+    pub fn navigate(
+        ticket: u64,
+        flags: u32,
+        url: String,
+        referrer: String,
+        target_entry_id: u64,
+    ) -> Self {
+        Self {
+            ticket,
+            kind: abi::NAVIGATE,
+            flags,
+            url,
+            referrer,
+            source: if target_entry_id != 0 {
+                target_entry_id.to_string()
+            } else {
+                String::new()
+            },
+            ..Self::default()
+        }
+    }
+    pub fn url_sync(ticket: u64, url: String) -> Self {
+        Self {
+            ticket,
+            kind: abi::URL_SYNC,
+            url,
+            ..Self::default()
+        }
+    }
     // The sink only detaches a snapshot; it cannot start I/O or call JS while
     // this command and its session are borrowed. Body copying is at most once.
     pub unsafe fn emit(

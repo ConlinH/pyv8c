@@ -334,16 +334,50 @@ class Mouse:
             x, y, button=button, click_count=click_count, delay=delay, timeout=timeout
         )._owned_wait()
 
+    async def wheel(self, delta_x: float, delta_y: float, *, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._wheel(delta_x, delta_y, timeout=timeout)._owned_wait()
+
+
+class Keyboard:
+    def __init__(self, keyboard: sync_api.Keyboard):
+        self._native = keyboard
+
+    async def down(self, key: str, *, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._down(key, timeout=timeout)._owned_wait()
+
+    async def up(self, key: str, *, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._up(key, timeout=timeout)._owned_wait()
+
+    async def press(self, key: str, *, delay: float = 0, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._press(key, delay=delay, timeout=timeout)._owned_wait()
+
+    async def type(self, text: str, *, delay: float = 0, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._type(text, delay=delay, timeout=timeout)._owned_wait()
+
+    async def insert_text(self, text: str, *, timeout: float = 30) -> None:
+        _pyv8c.guard()
+        await self._native._insert_text(text, timeout=timeout)._owned_wait()
+
 
 class Page(_Closable[sync_api.Page]):
     def __init__(self, profile: Profile, page: sync_api.Page):
         super().__init__(page)
         self.profile = profile
         self._mouse = Mouse(page.mouse)
+        self._keyboard = Keyboard(page.keyboard)
 
     @property
     def mouse(self) -> Mouse:
         return self._mouse
+
+    @property
+    def keyboard(self) -> Keyboard:
+        return self._keyboard
 
     async def evaluate(
         self, source: str, timeout: float | None = 30, *, filename: str | None = None
@@ -400,6 +434,45 @@ class Page(_Closable[sync_api.Page]):
             force=force,
             timeout=timeout,
         )._owned_wait()
+
+    async def press(
+        self,
+        selector: str,
+        key: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._press(
+            selector, key, delay=delay, force=force, timeout=timeout
+        )._owned_wait()
+
+    async def type(
+        self,
+        selector: str,
+        text: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._type(
+            selector, text, delay=delay, force=force, timeout=timeout
+        )._owned_wait()
+
+    async def fill(
+        self,
+        selector: str,
+        value: str,
+        *,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        _pyv8c.guard()
+        await self._native._fill(selector, value, force=force, timeout=timeout)._owned_wait()
 
     async def set_trace(self, enabled: bool) -> None:
         _pyv8c.guard()

@@ -185,6 +185,66 @@ class NativePage:
         delay: float = 0,
         timeout: float = 30,
     ) -> Pending: ...
+    def mouse_wheel(self, delta_x: float, delta_y: float, timeout: float = 30) -> None: ...
+    def submit_mouse_wheel(
+        self, delta_x: float, delta_y: float, timeout: float = 30
+    ) -> Pending: ...
+    def keyboard_down(self, key: str, timeout: float = 30) -> None: ...
+    def submit_keyboard_down(self, key: str, timeout: float = 30) -> Pending: ...
+    def keyboard_up(self, key: str, timeout: float = 30) -> None: ...
+    def submit_keyboard_up(self, key: str, timeout: float = 30) -> Pending: ...
+    def keyboard_press(self, key: str, delay: float = 0, timeout: float = 30) -> None: ...
+    def submit_keyboard_press(self, key: str, delay: float = 0, timeout: float = 30) -> Pending: ...
+    def keyboard_type(self, text: str, delay: float = 0, timeout: float = 30) -> None: ...
+    def submit_keyboard_type(self, text: str, delay: float = 0, timeout: float = 30) -> Pending: ...
+    def keyboard_insert_text(self, text: str, timeout: float = 30) -> None: ...
+    def submit_keyboard_insert_text(self, text: str, timeout: float = 30) -> Pending: ...
+    def press(
+        self,
+        selector: str,
+        key: str,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None: ...
+    def submit_press(
+        self,
+        selector: str,
+        key: str,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> Pending: ...
+    def type_text(
+        self,
+        selector: str,
+        text: str,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None: ...
+    def submit_type_text(
+        self,
+        selector: str,
+        text: str,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> Pending: ...
+    def fill(
+        self,
+        selector: str,
+        value: str,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None: ...
+    def submit_fill(
+        self,
+        selector: str,
+        value: str,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> Pending: ...
     def set_content(
         self,
         html: str,

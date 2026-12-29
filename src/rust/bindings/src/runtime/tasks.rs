@@ -52,6 +52,8 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                 || load.runnable(realm)
                 || session.modules.runnable(realm)
                 || session.messages.runnable(realm)
+                || session.history.has_pending_task(realm)
+                || session.rejections.has_pending(realm)
             {
                 return 0;
             }
@@ -108,6 +110,8 @@ extern "C" fn bindings_begin_task(
                     && (load.runnable(**r)
                         || session.modules.runnable(**r)
                         || session.messages.runnable(**r)
+                        || session.history.has_pending_task(**r)
+                        || session.rejections.has_pending(**r)
                         || !t.reads.is_empty()
                         || t.resources.runnable()
                         || t.timers.deadline().is_some_and(|at| at <= now)
@@ -121,7 +125,7 @@ extern "C" fn bindings_begin_task(
         };
         session.dom.loading.last = realm;
         let start = session.timelines.get(&realm)?.next_source;
-        const SOURCES: u8 = 7;
+        const SOURCES: u8 = 9;
         for offset in 0..SOURCES {
             let source = (start + offset) % SOURCES;
             let t = session.timelines.get_mut(&realm)?;
@@ -178,6 +182,19 @@ extern "C" fn bindings_begin_task(
                         .frames
                         .begin_frame(now, timestamp);
                     selected.frame = true;
+                }
+                7 => {
+                    let Some(task_id) = crate::api::window::history::take_task(session, realm)
+                    else {
+                        continue;
+                    };
+                    *output = DataReply::effect_task(task_id);
+                }
+                8 => {
+                    let Some((id, handled)) = session.rejections.take_task(realm) else {
+                        continue;
+                    };
+                    *output = DataReply::rejection_task(id, handled);
                 }
                 _ => {
                     let Some(id) = crate::api::events::take_due(session, realm) else {

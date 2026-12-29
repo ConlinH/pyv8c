@@ -14,6 +14,7 @@ pub(super) struct Mount {
     pub parent: Realm,
     pub node: NodeId,
     pub snapshot: Snapshot,
+    pub history_mode: pyv8c_web::dom::document::HistoryMode,
 }
 impl Loading {
     pub(crate) fn child(&self, node: NodeId) -> Option<&Child> {
@@ -88,29 +89,35 @@ impl Session {
         &mut self,
         caller: Realm,
         target: Realm,
+        target_doc_node: NodeId,
         input: &str,
+        mode: pyv8c_web::dom::document::HistoryMode,
     ) -> Option<Output> {
+        use pyv8c_web::dom::document::HistoryMode;
+        use pyv8c_web::runtime::history::SessionHistory;
         let load = &self.dom.loading;
         let (Some(from), Some(to)) = (load.documents.get(&caller), load.documents.get(&target))
         else {
             return Some(Output::default());
         };
-        // A cross-origin child cannot redirect its ancestors. Only navigate
-        // live descendants, never a new occupant of a stale Location.
-        let mut ancestor = target;
-        while ancestor != caller {
-            let Some((parent, _)) = load.documents.get(&ancestor).and_then(|d| d.parent) else {
-                return self.output(denied());
-            };
-            ancestor = parent;
+        if to.node != target_doc_node {
+            return Some(Output::default());
         }
-        let Some((parent, node)) = to.parent else {
-            return self.output(Value::Throw(DomException::new(
-                "Top-level script navigation is unavailable".into(),
-                "NotSupportedError".into(),
-            )));
-        };
-        if !load.frames.get(&node).is_some_and(|f| f.active == target) {
+        // A cross-origin child cannot redirect its ancestors. Only navigate
+        // same-origin windows or live descendants, never a stale Location.
+        if !load.same_origin(caller, target) {
+            let mut ancestor = target;
+            while ancestor != caller {
+                let Some((parent, _)) = load.documents.get(&ancestor).and_then(|d| d.parent) else {
+                    return self.output(denied());
+                };
+                ancestor = parent;
+            }
+        }
+        let parent_frame = to.parent;
+        if let Some((_, node)) = parent_frame
+            && !load.frames.get(&node).is_some_and(|f| f.active == target)
+        {
             return Some(Output::default());
         }
         let Ok(url) = resolve(input, Some(&self.dom.tree.base_uri(from.node))) else {
@@ -119,11 +126,214 @@ impl Session {
                 "SyntaxError".into(),
             )));
         };
-        if !matches!(url.scheme(), "http" | "https") {
+        let old_url = self.dom.tree.document_url(to.node).unwrap_or("").to_owned();
+        let resolved_str: String = url.clone().into();
+        if SessionHistory::same_document_fragment(&old_url, &resolved_str) {
+            let hash_changed =
+                SessionHistory::fragment_of(&old_url) != SessionHistory::fragment_of(&resolved_str);
+            let replace =
+                mode == HistoryMode::Replace || !load.completely_loaded(target) || !hash_changed;
+            self.commit_fragment_navigation(
+                target,
+                target_doc_node,
+                old_url,
+                resolved_str,
+                replace,
+                hash_changed,
+            );
+            return Some(Output::default());
+        }
+        if !matches!(url.scheme(), "http" | "https") && resolved_str != "about:blank" {
             return self.output(denied());
         }
-        self.request_frame(parent, node, url.into(), None, from.referrer.clone(), false);
+        let effective_mode = if mode == HistoryMode::Push && !load.completely_loaded(target) {
+            HistoryMode::Replace
+        } else {
+            mode
+        };
+        let from_url = self
+            .dom
+            .tree
+            .document_url(from.node)
+            .unwrap_or("")
+            .to_owned();
+        let referrer = if from.origin == "null" {
+            String::new()
+        } else {
+            SessionHistory::effective_referrer(&from_url, &resolved_str)
+        };
+        if let Some((parent, node)) = parent_frame {
+            self.request_frame(
+                parent,
+                node,
+                resolved_str,
+                None,
+                referrer,
+                false,
+                effective_mode,
+            );
+        } else {
+            self.request_top_navigation(resolved_str, referrer, effective_mode, 0);
+        }
         Some(Output::default())
+    }
+    pub(crate) fn navigate_hash(
+        &mut self,
+        realm: Realm,
+        doc_node: NodeId,
+        value: &str,
+    ) -> Option<Output> {
+        use pyv8c_web::runtime::history::SessionHistory;
+        if self.dom.loading.document_node(realm) != Some(doc_node) {
+            return self.output(Value::Undefined);
+        }
+        let Some(old_url) = self.dom.location_url(realm).map(str::to_owned) else {
+            return self.output(Value::Undefined);
+        };
+        let Some((new_url, changed)) = SessionHistory::set_location_hash(&old_url, value) else {
+            return self.output(Value::Undefined);
+        };
+        if !changed {
+            return self.output(Value::Undefined);
+        }
+        let replace = !self.dom.loading.completely_loaded(realm);
+        self.commit_fragment_navigation(realm, doc_node, old_url, new_url, replace, true);
+        self.output(Value::Undefined)
+    }
+    pub(crate) fn reload_location(&mut self, realm: Realm, doc_node: NodeId) -> Option<Output> {
+        use pyv8c_web::dom::document::HistoryMode;
+        use pyv8c_web::runtime::history::SessionHistory;
+        let load = &self.dom.loading;
+        if load.document_node(realm) != Some(doc_node) {
+            return self.output(Value::Undefined);
+        }
+        let url = self
+            .dom
+            .tree
+            .document_url(doc_node)
+            .unwrap_or("")
+            .to_owned();
+        let origin = load.serialized_origin(realm).unwrap_or("null");
+        let referrer = if origin == "null" {
+            String::new()
+        } else {
+            SessionHistory::effective_referrer(&url, &url)
+        };
+        if let Some((parent, node)) = load.parent(realm) {
+            self.request_frame(
+                parent,
+                node,
+                url,
+                None,
+                referrer,
+                false,
+                HistoryMode::Reload,
+            );
+        } else {
+            self.request_top_navigation(url, referrer, HistoryMode::Reload, 0);
+        }
+        self.output(Value::Undefined)
+    }
+    fn commit_fragment_navigation(
+        &mut self,
+        realm: Realm,
+        doc_node: NodeId,
+        old_url: String,
+        new_url: String,
+        replace: bool,
+        hash_changed: bool,
+    ) {
+        use crate::api::window::history::HistoryTask;
+        use pyv8c_web::runtime::history::EntryTarget;
+        let Some((doc_id, entry_id)) = self.dom.loading.document_history(realm) else {
+            return;
+        };
+        let parent = self.dom.loading.parent(realm);
+        let is_top = parent.is_none();
+        let target = match parent {
+            None => EntryTarget::Top,
+            Some((_, node)) => EntryTarget::Frame(node.key()),
+        };
+        let _ = self.dom.tree.set_document_url(doc_node, new_url.clone());
+        let new_entry_id = if replace && self.history.inner.entry(entry_id).is_none() {
+            let scroll = self
+                .history
+                .frame_local
+                .get(&doc_id)
+                .map_or("auto", |e| e.2);
+            self.history.frame_local.insert(doc_id, (None, 0, scroll));
+            entry_id
+        } else {
+            self.history.inner.fragment_navigate(
+                target,
+                doc_id,
+                entry_id,
+                new_url.clone(),
+                !replace,
+            )
+        };
+        self.dom.loading.set_history_entry_id(realm, new_entry_id);
+        if is_top {
+            let ticket = self.allocate_id();
+            self.dom
+                .loading
+                .outgoing
+                .push(crate::bridge::resources::Command::url_sync(
+                    ticket,
+                    new_url.clone(),
+                ));
+        }
+        self.queue_popstate_sync(realm, doc_node);
+        if hash_changed {
+            self.history.tasks.push_back(HistoryTask::HashChange {
+                realm,
+                old_url,
+                new_url,
+            });
+        }
+    }
+    pub(crate) fn request_top_navigation(
+        &mut self,
+        url: String,
+        referrer: String,
+        mode: pyv8c_web::dom::document::HistoryMode,
+        target_entry_id: u64,
+    ) {
+        use pyv8c_web::dom::document::HistoryMode;
+        if let Some(old) = self.history.pending_top_nav.take() {
+            if let Some(pos) = self
+                .dom
+                .loading
+                .outgoing
+                .iter()
+                .position(|c| c.ticket == old && c.kind == crate::resource_abi::NAVIGATE)
+            {
+                self.dom.loading.outgoing.remove(pos);
+            } else {
+                self.dom
+                    .loading
+                    .outgoing
+                    .push(crate::bridge::resources::Command::cancel(old));
+            }
+        }
+        let ticket = self.allocate_id();
+        self.history.pending_top_nav = Some(ticket);
+        let flags = match mode {
+            HistoryMode::Push => crate::resource_abi::NAV_PUSH,
+            HistoryMode::Replace => crate::resource_abi::NAV_REPLACE,
+            HistoryMode::Reload => crate::resource_abi::NAV_RELOAD,
+            HistoryMode::Traverse => crate::resource_abi::NAV_TRAVERSE,
+        };
+        self.dom
+            .loading
+            .outgoing
+            .push(crate::bridge::resources::Command::navigate(
+                ticket,
+                flags,
+                url,
+                referrer,
+                target_entry_id,
+            ));
     }
     pub(super) fn prepare_frame(&mut self, realm: Realm, node: NodeId, run: &mut Run) {
         let reporter = Reporter::for_session(self);
@@ -155,6 +365,7 @@ impl Session {
                     parent: realm,
                     node,
                     snapshot: Snapshot::blank(),
+                    history_mode: pyv8c_web::dom::document::HistoryMode::Replace,
                 },
                 0,
             ));
@@ -187,6 +398,11 @@ impl Session {
             run.push(Operation::Dispatch(realm, node, c"load"));
             return;
         }
+        let mode = if initial {
+            pyv8c_web::dom::document::HistoryMode::Replace
+        } else {
+            pyv8c_web::dom::document::HistoryMode::Push
+        };
         self.request_frame(
             realm,
             node,
@@ -194,9 +410,11 @@ impl Session {
             srcdoc.map(str::to_owned),
             doc.referrer.clone(),
             initial,
+            mode,
         );
     }
-    fn request_frame(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request_frame(
         &mut self,
         realm: Realm,
         node: NodeId,
@@ -204,6 +422,7 @@ impl Session {
         srcdoc: Option<String>,
         referrer: String,
         initial: bool,
+        history_mode: pyv8c_web::dom::document::HistoryMode,
     ) {
         let reporter = Reporter::for_session(self);
         let id = self.allocate_id();
@@ -229,7 +448,8 @@ impl Session {
             referrer,
         );
         command.source = srcdoc.unwrap_or_default();
-        load.requests.insert(id, (realm, Destination::Frame(node)));
+        load.requests
+            .insert(id, (realm, Destination::Frame(node, history_mode)));
         load.outgoing.push(command);
     }
 }

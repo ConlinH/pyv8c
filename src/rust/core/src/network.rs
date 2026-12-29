@@ -304,9 +304,24 @@ impl Session {
         url: Url,
         document: Option<&Url>,
     ) -> Result<FetchResponse> {
+        self.get_with_referer(client, url, document, None).await
+    }
+
+    pub(crate) async fn get_with_referer(
+        &self,
+        client: &Client,
+        url: Url,
+        document: Option<&Url>,
+        referer: Option<&str>,
+    ) -> Result<FetchResponse> {
+        let mut headers = Vec::new();
+        if let Some(referer) = referer.filter(|r| !r.is_empty()) {
+            headers.push(("referer".into(), referer.to_owned()));
+        }
         let request = Request {
             url: url.into(),
             method: "GET".into(),
+            headers,
             ..Default::default()
         };
         self.fetch(client, request, document, None).await

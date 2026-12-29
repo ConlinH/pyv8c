@@ -134,6 +134,8 @@ enum Kind {
     FrozenNumbers,
     FrozenObjects,
     Callback,
+    EffectTask,
+    RejectionTask,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -177,6 +179,21 @@ impl DataReply {
     pub(crate) fn deadline(handle: u64) -> Self {
         Self {
             kind: Kind::Deadline,
+            handle,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn effect_task(handle: u64) -> Self {
+        Self {
+            kind: Kind::EffectTask,
+            handle,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn rejection_task(handle: u64, handled: bool) -> Self {
+        Self {
+            kind: Kind::RejectionTask,
+            brand: u32::from(handled),
             handle,
             ..Default::default()
         }

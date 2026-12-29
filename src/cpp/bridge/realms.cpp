@@ -175,6 +175,12 @@ Result State::RunLoad(Id origin, bool nested) {
       case LoadStep::Dispatch:
         ok = DispatchTrusted(*this, step.target, step.data, !nested);
         break;
+      case LoadStep::Effect: {
+        Effect out{};
+        ok = bindings_effect_task(session, step.target, &out) &&
+             (out.kind != Effect::Commands || RunCommands(*this, out, !nested));
+        break;
+      }
       default:
         throw std::logic_error("Invalid load instruction kind");
     }

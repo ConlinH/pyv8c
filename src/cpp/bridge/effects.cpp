@@ -1,4 +1,5 @@
 #include "bridge/data.h"
+#include "bridge/clone.h"
 #include "bridge/effects.h"
 #include "bridge/observers.h"
 #include "bridge/state.h"
@@ -169,6 +170,7 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
   }
   Local<Value> any_val;
   Local<Value> seq_val;
+  Local<Value> promise_val;
   Id mask = 1;
   for (const auto& field : std::span(state.view.parameters + spec.first, spec.count)) {
     Local<Value> item = v8::Undefined(vm);
@@ -181,8 +183,29 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
     } else if (field.kind == Parameter::AnyNull) {
       any_val = (field.flags & Parameter::Missing) ? item
                 : (item->IsUndefined() ? Local<Value>(v8::Null(vm)) : item);
+    } else if (field.kind == Parameter::Promise) {
+      if (item->IsUndefined() && !(field.flags & Parameter::Optional)) {
+        TypeError(vm, "Missing required dictionary member");
+        return false;
+      }
+      if (item->IsPromise()) {
+        promise_val = item;
+      } else {
+        Local<v8::Promise::Resolver> resolver;
+        if (!v8::Promise::Resolver::New(ctx).ToLocal(&resolver)) return false;
+        if (!resolver->Resolve(ctx, item).FromMaybe(false)) return false;
+        promise_val = resolver->GetPromise();
+      }
     } else if (field.kind == Parameter::Text) {
-      if (item->IsUndefined() && field.reserved_field != absent) item = state.Text(field.reserved_field);
+      if ((field.flags & Parameter::Nullable) && item->IsNullOrUndefined()) {
+        values.push_back(UINT64_MAX);
+        if (mask) mask <<= 1;
+        continue;
+      }
+      if (item->IsUndefined()) {
+        if (field.reserved_field != absent) item = state.Text(field.reserved_field);
+        else if (field.flags & Parameter::Optional) item = String::Empty(vm);
+      }
       Local<String> str;
       if (!item->ToString(ctx).ToLocal(&str)) return false;
       const auto offset = text.size();
@@ -230,7 +253,10 @@ bool Options(State& state, Local<Value> value, const Slot& spec, EffectArgs& arg
     }
     if (mask) mask <<= 1;
   }
-  if (!seq_val.IsEmpty()) {
+  if (!promise_val.IsEmpty()) {
+    Local<Value> slots[]{promise_val, any_val.IsEmpty() ? Local<Value>(v8::Undefined(vm)) : any_val};
+    retained = v8::Array::New(vm, slots, 2);
+  } else if (!seq_val.IsEmpty()) {
     Local<Value> slots[]{any_val.IsEmpty() ? Local<Value>(v8::Null(vm)) : any_val, seq_val};
     retained = v8::Array::New(vm, slots, 2);
   } else if (!any_val.IsEmpty()) {
@@ -385,7 +411,8 @@ bool Commands(State& state, const Effect& out, Local<Value> argument, bool top_l
       if (auto obj = state.Lookup(step.value); !obj.IsEmpty()) keep.push_back(obj);
     }
     if (auto obj = state.Lookup(step.object); !obj.IsEmpty()) keep.push_back(obj);
-    if (step.op == EffectCommand::CopyValue || step.op == EffectCommand::Link) {
+    if (step.op == EffectCommand::CopyValue || step.op == EffectCommand::Link ||
+        step.op == EffectCommand::StoreSerialized) {
       if (auto obj = state.Lookup(step.value); !obj.IsEmpty()) keep.push_back(obj);
     }
   }
@@ -441,6 +468,31 @@ bool Commands(State& state, const Effect& out, Local<Value> argument, bool top_l
         object->SetInternalField(1, payload);
         break;
       }
+      case EffectCommand::StoreSerialized: {
+        const std::uint8_t* bytes = nullptr;
+        std::size_t len = 0;
+        std::uint64_t token = 0;
+        if (!bindings_serialized_payload(state.session, step.object, &bytes, &len, &token))
+          return false;
+        Local<Value> payload;
+        if (!len) {
+          payload = v8::Null(vm);
+        } else if (!CloneDecode(state, ctx, {bytes, len}).ToLocal(&payload)) {
+          return false;
+        }
+        if (object->InternalFieldCount() < 2) return false;
+        object->SetInternalField(1, payload);
+        if (step.value && token && step.name) {
+          auto holder = Target(state, step.value);
+          if (!holder.IsEmpty()) {
+            Local<Value> pair[]{v8::BigInt::NewFromUnsigned(vm, token), payload};
+            auto key = v8::Private::ForApi(vm, StringKey(vm, step.name));
+            if (!holder->SetPrivate(ctx, key, v8::Array::New(vm, pair, 2)).FromMaybe(false))
+              return false;
+          }
+        }
+        break;
+      }
       case EffectCommand::Release: {
         auto map = Callbacks(ctx, object);
         auto id = v8::BigInt::NewFromUnsigned(vm, step.value);
@@ -494,6 +546,134 @@ bool DeliverDeadline(State& state, std::uint64_t id) {
   Effect out{};
   return table->Get(ctx, key).ToLocal(&held) && held->IsObject() && table->Delete(ctx, key).FromMaybe(false) &&
          bindings_deadline(state.session, id, &out) && Commands(state, out, {}, true);
+}
+
+bool DeliverEffect(State& state, std::uint64_t id) {
+  Effect out{};
+  return bindings_effect_task(state.session, id, &out) &&
+         (out.kind != Effect::Commands || Commands(state, out, {}, true));
+}
+
+namespace {
+Local<Map> RejectionMap(State& state, Local<Context> ctx, bool create) {
+  auto value = ctx->GetEmbedderData(state.RejectionKey());
+  if (value->IsMap()) return value.As<Map>();
+  if (!create) return {};
+  auto map = Map::New(state.vm);
+  ctx->SetEmbedderData(state.RejectionKey(), map);
+  return map;
+}
+}  // namespace
+
+void OnPromiseReject(v8::PromiseRejectMessage message) {
+  auto* vm = v8::Isolate::GetCurrent();
+  if (!vm || vm->IsExecutionTerminating()) return;
+  auto promise = message.GetPromise();
+  if (promise.IsEmpty()) return;
+  Local<Context> ctx;
+  if (!promise->GetCreationContext().ToLocal(&ctx)) ctx = vm->GetCurrentContext();
+  if (ctx.IsEmpty() || ctx->GetNumberOfEmbedderDataFields() <= State::kState ||
+      !ctx->GetEmbedderData(State::kState)->IsExternal())
+    return;
+  auto* state = static_cast<State*>(
+      ctx->GetEmbedderData(State::kState).As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+  if (!state || ctx->GetNumberOfEmbedderDataFields() <= state->RejectionKey()) return;
+  auto realm_val = ctx->GetEmbedderData(state->RealmKey());
+  if (!realm_val->IsUint32()) return;
+  const Id realm = realm_val.As<v8::Uint32>()->Value();
+  if (state->FindContext(realm) != ctx) return;
+  v8::Context::Scope scope(ctx);
+  auto priv_key = Key(vm, "pyv8c.rejection");
+  const auto event = message.GetEvent();
+  if (event == v8::kPromiseRejectWithNoHandler) {
+    Local<Value> existing;
+    if (promise->GetPrivate(ctx, priv_key).ToLocal(&existing) && existing->IsArray()) return;
+    const auto id = bindings_promise_rejected(state->session, realm);
+    if (!id) return;
+    Local<Value> reason = message.GetValue();
+    if (reason.IsEmpty()) reason = v8::Undefined(vm);
+    Local<Value> pair[]{v8::BigInt::NewFromUnsigned(vm, id), reason};
+    if (!promise->SetPrivate(ctx, priv_key, v8::Array::New(vm, pair, 2)).FromMaybe(false)) return;
+    auto map = RejectionMap(*state, ctx, true);
+    (void)map->Set(ctx, v8::BigInt::NewFromUnsigned(vm, id), promise);
+  } else if (event == v8::kPromiseHandlerAddedAfterReject) {
+    Local<Value> existing;
+    if (!promise->GetPrivate(ctx, priv_key).ToLocal(&existing) || !existing->IsArray()) return;
+    auto pair = existing.As<v8::Array>();
+    if (pair->Length() < 2) return;
+    Local<Value> id_val;
+    if (!pair->Get(ctx, 0).ToLocal(&id_val) || !id_val->IsBigInt()) return;
+    const auto id = id_val.As<v8::BigInt>()->Uint64Value();
+    const bool keep_pinned = bindings_promise_handled(state->session, realm, id);
+    if (keep_pinned) {
+      auto map = RejectionMap(*state, ctx, true);
+      (void)map->Set(ctx, v8::BigInt::NewFromUnsigned(vm, id), promise);
+    } else {
+      (void)promise->DeletePrivate(ctx, priv_key);
+      if (auto map = RejectionMap(*state, ctx, false); !map.IsEmpty())
+        (void)map->Delete(ctx, v8::BigInt::NewFromUnsigned(vm, id));
+    }
+  }
+}
+
+void OnMicrotasksCompleted(v8::Isolate* vm, void* data) {
+  if (!vm || vm->IsExecutionTerminating() || !data) return;
+  bindings_microtasks_completed(static_cast<State*>(data)->session);
+}
+
+bool DeliverRejection(State& state, Local<Context> ctx, std::uint64_t id, bool handled) {
+  auto* vm = state.vm;
+  auto map = RejectionMap(state, ctx, false);
+  if (map.IsEmpty()) return true;
+  auto key = v8::BigInt::NewFromUnsigned(vm, id);
+  Local<Value> val;
+  if (!map->Get(ctx, key).ToLocal(&val)) return true;
+  (void)map->Delete(ctx, key);
+  if (!val->IsPromise()) return true;
+  auto promise = val.As<v8::Promise>();
+  auto priv_key = Key(vm, "pyv8c.rejection");
+  Local<Value> meta;
+  Local<Value> reason = v8::Undefined(vm);
+  if (promise->GetPrivate(ctx, priv_key).ToLocal(&meta) && meta->IsArray()) {
+    Local<Value> r;
+    if (meta.As<v8::Array>()->Get(ctx, 1).ToLocal(&r)) reason = r;
+  }
+  const Id realm = state.RealmId(ctx);
+  if (!handled) {
+    if (promise->HasHandler()) {
+      (void)promise->DeletePrivate(ctx, priv_key);
+      bindings_finish_rejection(state.session, realm, id, true);
+      return true;
+    }
+    Id brand = 0;
+    std::uint64_t ev_handle = 0;
+    if (!bindings_begin_rejection_event(state.session, realm, false, &brand, &ev_handle))
+      return true;
+    auto ev = state.Wrap(ctx, brand, ev_handle);
+    if (ev.IsEmpty() || ev->InternalFieldCount() < 2) {
+      bindings_finish_rejection(state.session, realm, id, true);
+      return !vm->IsExecutionTerminating();
+    }
+    Local<Value> slots[]{promise, reason};
+    ev->SetInternalField(1, v8::Array::New(vm, slots, 2));
+    DispatchNativeEvent(state, GlobalId(state, ctx), ev, true);
+    if (vm->IsExecutionTerminating()) return false;
+    const bool now_handled = promise->HasHandler();
+    if (now_handled) (void)promise->DeletePrivate(ctx, priv_key);
+    bindings_finish_rejection(state.session, realm, id, now_handled);
+    return true;
+  }
+  (void)promise->DeletePrivate(ctx, priv_key);
+  Id brand = 0;
+  std::uint64_t ev_handle = 0;
+  if (!bindings_begin_rejection_event(state.session, realm, true, &brand, &ev_handle))
+    return true;
+  auto ev = state.Wrap(ctx, brand, ev_handle);
+  if (ev.IsEmpty() || ev->InternalFieldCount() < 2) return !vm->IsExecutionTerminating();
+  Local<Value> slots[]{promise, reason};
+  ev->SetInternalField(1, v8::Array::New(vm, slots, 2));
+  DispatchNativeEvent(state, GlobalId(state, ctx), ev, true);
+  return !vm->IsExecutionTerminating();
 }
 
 bool DispatchTrusted(State& state, std::uint64_t id, const char* name, bool top_level) {
@@ -720,6 +900,18 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
             args.present |= mask;
             if (item->BooleanValue(vm)) args.bits |= mask;
           }
+        } else if (field.kind == Parameter::Number) {
+          double number = 0;
+          if (item->IsUndefined()) {
+            if (field.reserved_field != absent) {
+              item = state.Text(field.reserved_field);
+            } else if (field.flags & Parameter::Optional) {
+              inputs.push_back(std::bit_cast<std::uint64_t>(0.0));
+              continue;
+            }
+          }
+          if (!item->NumberValue(ctx).To(&number)) return;
+          inputs.push_back(std::bit_cast<std::uint64_t>(number));
         } else if (field.kind == Parameter::AnyNull) {
           any_val = (field.flags & Parameter::Missing) ? item
                     : (item->IsUndefined() ? Local<Value>(v8::Null(vm)) : item);
@@ -764,7 +956,9 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
   Effect output{};
   if (!bindings_effect(state.session, slot, &args, &output)) return TypeError(vm, "Invalid argument");
   if (output.refresh && !RetainRelated(state, receiver, args.receiver)) return;
-  if (output.related && output.kind != Effect::Bind && !Edge(state, receiver, output.related, output.release)) return;
+  if (output.related && output.kind != Effect::Bind && output.kind != Effect::Handler &&
+      output.kind != Effect::SetHandler && !Edge(state, receiver, output.related, output.release))
+    return;
   switch (output.kind) {
     case Effect::Commands:
       if (!Commands(state, output, info[0], false)) {
@@ -782,7 +976,9 @@ void ExecuteEffect(State& state, Id slot, const Info& info) {
     case Effect::Handler:
     case Effect::SetHandler: {
       if (!output.value) return info.GetReturnValue().SetNull();
-      auto map = Callbacks(ctx, receiver);
+      auto holder = output.related ? Target(state, output.related) : receiver;
+      if (holder.IsEmpty()) return info.GetReturnValue().SetNull();
+      auto map = Callbacks(ctx, holder);
       if (map.IsEmpty()) return;
       auto key = v8::BigInt::NewFromUnsigned(vm, output.value);
       if (output.kind == Effect::Handler) {

@@ -52,6 +52,9 @@ impl Session {
         self.input.retire(realm);
         self.custom_elements.retire(realm, &mut self.objects);
         self.observers.retire(realm);
+        self.effects.retire_realm(realm);
+        self.rejections.retire(realm);
+        self.history_retire_realm(realm);
         self.modules.retire(realm, &mut self.dom.loading.outgoing);
         let load = &mut self.dom.loading;
         if let Some(mut t) = self.timelines.remove(&realm)

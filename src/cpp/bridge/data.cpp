@@ -109,6 +109,8 @@ static void InvokeData(State& state, Id index, const Info& info) {
       ApplyActions(state, out, false);
       return;
     case DataReply::Deadline: throw std::logic_error("Unexpected timer result");
+    case DataReply::EffectTask: throw std::logic_error("Unexpected effect task result");
+    case DataReply::RejectionTask: throw std::logic_error("Unexpected rejection task result");
     case DataReply::ExternalBytes:
       state.AccountExternal(out.size);
       if (out.related) RetainRelated(state, info.This(), out.related);

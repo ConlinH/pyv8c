@@ -24,7 +24,7 @@ with _dll_context:
         Transport,
     )
     from .operation import OperationHandle
-    from .sync_api import Browser, Mouse, Page, Profile, _shutdown
+    from .sync_api import Browser, Keyboard, Mouse, Page, Profile, _shutdown
     from .trace import TraceConfig, TraceReader, TraceReport
     from .web_api_overrides import WebAPIOverrides
 
@@ -36,6 +36,7 @@ __all__ = [
     "Profile",
     "Page",
     "Mouse",
+    "Keyboard",
     "NativeError",
     "WebAPIOverrides",
     "Cookie",

@@ -91,6 +91,18 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
                 .kind,
             DATA
         );
+        assert_eq!(
+            worker.slots
+                [worker.interfaces[worker.classes["PromiseRejectionEvent"] as usize].slot as usize]
+                .kind,
+            CALLBACK
+        );
+        for key in ["onunhandledrejection", "onrejectionhandled"] {
+            assert_eq!(
+                worker.slots[worker_member("WorkerGlobalScope", key).slot as usize].kind,
+                CALLBACK
+            );
+        }
         let plan = link(&package, Realm::Window)?;
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         for call in plan.calls.iter().chain(&worker.calls) {
@@ -310,11 +322,111 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             ("IntersectionObserverEntry", "isVisible", DATA),
             ("IntersectionObserverEntry", "intersectionRatio", DATA),
             ("IntersectionObserverEntry", "target", DATA),
+            ("History", "length", DATA),
+            ("History", "state", DATA),
+            ("History", "scrollRestoration", SERVICE),
+            ("History", "pushState", DATA),
+            ("History", "replaceState", DATA),
+            ("History", "back", DATA),
+            ("History", "forward", DATA),
+            ("History", "go", DATA),
+            ("Location", "href", SERVICE),
+            ("Location", "protocol", SERVICE),
+            ("Location", "host", SERVICE),
+            ("Location", "hostname", SERVICE),
+            ("Location", "port", SERVICE),
+            ("Location", "pathname", SERVICE),
+            ("Location", "search", SERVICE),
+            ("Location", "hash", SERVICE),
+            ("Location", "assign", SERVICE),
+            ("Location", "replace", SERVICE),
+            ("Location", "reload", SERVICE),
+            ("PopStateEvent", "state", CALLBACK),
+            ("PopStateEvent", "hasUAVisualTransition", CALLBACK),
+            ("PopStateEvent", "isTrusted", CALLBACK),
+            ("HashChangeEvent", "oldURL", CALLBACK),
+            ("HashChangeEvent", "newURL", CALLBACK),
+            ("HashChangeEvent", "isTrusted", CALLBACK),
+            ("Window", "onpopstate", CALLBACK),
+            ("Window", "onhashchange", CALLBACK),
+            ("HTMLBodyElement", "onpopstate", CALLBACK),
+            ("HTMLBodyElement", "onhashchange", CALLBACK),
+            ("HTMLFrameSetElement", "onpopstate", CALLBACK),
+            ("HTMLFrameSetElement", "onhashchange", CALLBACK),
+            ("KeyboardEvent", "key", CALLBACK),
+            ("KeyboardEvent", "code", CALLBACK),
+            ("KeyboardEvent", "location", CALLBACK),
+            ("KeyboardEvent", "repeat", CALLBACK),
+            ("KeyboardEvent", "isComposing", CALLBACK),
+            ("KeyboardEvent", "charCode", CALLBACK),
+            ("KeyboardEvent", "keyCode", CALLBACK),
+            ("KeyboardEvent", "ctrlKey", CALLBACK),
+            ("KeyboardEvent", "shiftKey", CALLBACK),
+            ("KeyboardEvent", "altKey", CALLBACK),
+            ("KeyboardEvent", "metaKey", CALLBACK),
+            ("KeyboardEvent", "getModifierState", CALLBACK),
+            ("KeyboardEvent", "initKeyboardEvent", CALLBACK),
+            ("WheelEvent", "deltaX", CALLBACK),
+            ("WheelEvent", "deltaY", CALLBACK),
+            ("WheelEvent", "deltaZ", CALLBACK),
+            ("WheelEvent", "deltaMode", CALLBACK),
+            ("WheelEvent", "wheelDelta", CALLBACK),
+            ("WheelEvent", "wheelDeltaX", CALLBACK),
+            ("WheelEvent", "wheelDeltaY", CALLBACK),
+            ("InputEvent", "data", CALLBACK),
+            ("InputEvent", "inputType", CALLBACK),
+            ("InputEvent", "isComposing", CALLBACK),
+            ("InputEvent", "dataTransfer", CALLBACK),
+            ("InputEvent", "getTargetRanges", DATA),
+            ("PromiseRejectionEvent", "promise", CALLBACK),
+            ("PromiseRejectionEvent", "reason", CALLBACK),
+            ("PromiseRejectionEvent", "isTrusted", CALLBACK),
+            ("Window", "onkeydown", CALLBACK),
+            ("Window", "onkeyup", CALLBACK),
+            ("Window", "onkeypress", CALLBACK),
+            ("Window", "onwheel", CALLBACK),
+            ("Window", "onbeforeinput", CALLBACK),
+            ("Window", "onunhandledrejection", CALLBACK),
+            ("Window", "onrejectionhandled", CALLBACK),
+            ("HTMLElement", "onkeydown", CALLBACK),
+            ("HTMLElement", "onkeyup", CALLBACK),
+            ("HTMLElement", "onkeypress", CALLBACK),
+            ("HTMLElement", "onwheel", CALLBACK),
+            ("HTMLElement", "onbeforeinput", CALLBACK),
+            ("Document", "onkeydown", CALLBACK),
+            ("Document", "onkeyup", CALLBACK),
+            ("Document", "onkeypress", CALLBACK),
+            ("Document", "onwheel", CALLBACK),
+            ("Document", "onbeforeinput", CALLBACK),
+            ("HTMLBodyElement", "onunhandledrejection", CALLBACK),
+            ("HTMLBodyElement", "onrejectionhandled", CALLBACK),
+            ("HTMLFrameSetElement", "onunhandledrejection", CALLBACK),
+            ("HTMLFrameSetElement", "onrejectionhandled", CALLBACK),
         ] {
             assert_eq!(
                 plan.slots[member(iface, key).slot as usize].kind,
                 expected,
                 "{iface}.{key}"
+            );
+        }
+        let wheel_ty = interface("WheelEvent");
+        let has_momentum = plan.members
+            [wheel_ty.first as usize..(wheel_ty.first + wheel_ty.count) as usize]
+            .iter()
+            .any(|m| name(m.name) == "momentum");
+        assert_eq!(has_momentum, version == "154.0.8030.0");
+        for iface_name in [
+            "PopStateEvent",
+            "HashChangeEvent",
+            "KeyboardEvent",
+            "WheelEvent",
+            "InputEvent",
+            "PromiseRejectionEvent",
+        ] {
+            assert_eq!(
+                plan.slots[interface(iface_name).slot as usize].kind,
+                CALLBACK,
+                "{iface_name}.constructor"
             );
         }
         assert_eq!(

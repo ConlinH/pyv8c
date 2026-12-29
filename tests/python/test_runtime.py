@@ -2204,7 +2204,7 @@ def test_wapi1_dom_window_location_and_history():
                     base + "/page?a=1#updated",
                     base + "/page?a=1#updated",
                 ]
-                assert result["histLen"] == 1 and result["histState"] is None
+                assert result["histLen"] == 2 and result["histState"] is None
                 assert result["scrollDefault"] == "auto"
                 assert result["scrollManual"] == "manual"
                 assert result["scrollInvalid"] == ["none", "manual"]
@@ -5276,7 +5276,10 @@ def test_es_modules_and_dynamic_import():
             else:
                 self.send_error(404)
 
-    cross_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CrossHandler)
+    class _HTTPServer(http.server.ThreadingHTTPServer):
+        request_queue_size = 128
+
+    cross_server = _HTTPServer(("127.0.0.1", 0), CrossHandler)
     cross_base = f"http://localhost:{cross_server.server_port}"
     threading.Thread(target=cross_server.serve_forever, daemon=True).start()
 
@@ -5466,7 +5469,7 @@ for (const id of ['s_syn','s_404','s_mime','s_run','s_link','s_bare','s_tlarej']
             self.end_headers()
             self.wfile.write(body)
 
-    main_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MainHandler)
+    main_server = _HTTPServer(("127.0.0.1", 0), MainHandler)
     base = f"http://127.0.0.1:{main_server.server_port}"
     threading.Thread(target=main_server.serve_forever, daemon=True).start()
 
@@ -6134,5 +6137,600 @@ def test_frame_retirement_and_close():
                 await page.evaluate(
                     "requestAnimationFrame(() => {}); new ResizeObserver(() => {}).observe(document.getElementById('box'));"
                 )
+
+    asyncio.run(run_async())
+
+
+def test_history_and_top_level_script_navigation():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    requests_seen: list[tuple[str, str]] = []
+    req_lock = threading.Lock()
+    slow_entered = threading.Event()
+    slow_release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path
+            ref = self.headers.get("Referer", "")
+            with req_lock:
+                requests_seen.append((path, ref))
+            if path == "/slow":
+                slow_entered.set()
+                slow_release.wait(5)
+                body = b"slow-done"
+                ctype = "text/plain"
+            elif path.startswith("/frame"):
+                body = (
+                    f"<!doctype html><html><body><p>{path}</p>"
+                    f"<script>window.__path={json.dumps(path)};window.__httpRef={json.dumps(ref)};</script>"
+                    f"</body></html>"
+                ).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            else:
+                body = (
+                    f"<!doctype html><html><head><title>Page {path}</title></head><body>"
+                    f"<script>"
+                    f"window.__path={json.dumps(path)};"
+                    f"window.__httpRef={json.dumps(ref)};"
+                    f"window.__seq=Math.random();"
+                    f"window.__events=[];"
+                    f"window.addEventListener('popstate',e=>window.__events.push({{"
+                    f"t:'popstate',state:e.state,eq:e.state===history.state,href:location.href,"
+                    f"isTrusted:e.isTrusted,bubbles:e.bubbles,cancelable:e.cancelable,composed:e.composed"
+                    f"}}));"
+                    f"window.addEventListener('hashchange',e=>window.__events.push({{"
+                    f"t:'hashchange',oldURL:e.oldURL,newURL:e.newURL,"
+                    f"isTrusted:e.isTrusted,bubbles:e.bubbles,cancelable:e.cancelable,composed:e.composed"
+                    f"}}));"
+                    f"</script>"
+                    f"<iframe id='f' src='/frame1'></iframe>"
+                    f"</body></html>"
+                ).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def wait_nav(page, expr, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if page.evaluate_json(f"Boolean({expr})"):
+                    remaining = max(0.1, deadline - time.monotonic())
+                    page.wait_for_load_state("load", timeout=remaining)
+                    return
+            except NativeError as exc:
+                if getattr(exc, "status", None) != 11:
+                    raise
+            time.sleep(0.02)
+        raise AssertionError(f"Timed out waiting for navigation condition: {expr}")
+
+    async def async_wait_nav(page, expr, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if await page.evaluate_json(f"Boolean({expr})"):
+                    remaining = max(0.1, deadline - time.monotonic())
+                    await page.wait_for_load_state("load", timeout=remaining)
+                    return
+            except NativeError as exc:
+                if getattr(exc, "status", None) != 11:
+                    raise
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"Timed out waiting for navigation condition: {expr}")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with Browser() as browser:
+                with browser.new_page() as page:
+                    # 1. Constructors, body handler reflection, pushState/replaceState, errors
+                    assert (
+                        page.goto(base + "/page1?q=1#init", timeout=10) == base + "/page1?q=1#init"
+                    )
+                    res = page.evaluate_json(
+                        """
+                        (() => {
+                            const obj = { nested: [1, 2] };
+                            const p = new PopStateEvent("popstate", { state: obj, hasUAVisualTransition: true });
+                            obj.nested.push(3);
+                            const h = new HashChangeEvent("hashchange", { oldURL: "http://a", newURL: "http://b" });
+                            const h0 = new HashChangeEvent("hashchange");
+                            const fn = () => {};
+                            document.body.onpopstate = fn;
+                            const reflected = window.onpopstate === fn;
+                            window.onpopstate = null;
+                            const cleared = document.body.onpopstate === null;
+                            const orig = { a: [1] };
+                            history.pushState(orig, "", "/pushed?x=2#h1");
+                            orig.a.push(2);
+                            const s1 = history.state;
+                            const s2 = history.state;
+                            const pushSnap = [history.length, location.href, document.URL, s1.a.length, s1 === s2];
+                            const errs = {};
+                            for (const [k, f] of [
+                                ["fn", () => history.pushState(() => {}, "")],
+                                ["sym", () => history.pushState(Symbol("x"), "")],
+                                ["cross", () => history.pushState({}, "", "https://example.com/a")],
+                                ["port", () => history.pushState({}, "", "http://127.0.0.1:1/a")],
+                                ["bad", () => history.pushState({}, "", "http://[bad")],
+                            ]) {
+                                try { f(); errs[k] = "ok"; } catch (e) { errs[k] = e.name; }
+                            }
+                            history.pushState(undefined, "", "#h2");
+                            const undefState = history.state === undefined;
+                            history.replaceState({ r: 1 }, "", null);
+                            return {
+                                ctor: [p.state === obj, p.state.nested.length, p.hasUAVisualTransition, h.oldURL, h.newURL, h0.oldURL, h0.newURL],
+                                reflect: [reflected, cleared],
+                                push: pushSnap,
+                                errs,
+                                undefState,
+                                repNull: [history.length, location.href, history.state],
+                            };
+                        })()
+                        """
+                    )
+                    assert res["ctor"] == [True, 3, True, "http://a", "http://b", "", ""]
+                    assert res["reflect"] == [True, True]
+                    assert res["push"] == [
+                        2,
+                        base + "/pushed?x=2#h1",
+                        base + "/pushed?x=2#h1",
+                        1,
+                        True,
+                    ]
+                    assert res["errs"] == {
+                        "fn": "DataCloneError",
+                        "sym": "DataCloneError",
+                        "cross": "SecurityError",
+                        "port": "SecurityError",
+                        "bad": "SecurityError",
+                    }
+                    assert res["undefState"] is True
+                    assert res["repNull"] == [3, base + "/pushed?x=2#h2", {"r": 1}]
+                    assert page.url == base + "/pushed?x=2#h2"
+
+                    # 2. Same-document fragment nav + back/forward/go + scrollRestoration
+                    frag = page.evaluate_json(
+                        """
+                        (() => {
+                            window.__events.length = 0;
+                            history.scrollRestoration = "manual";
+                            history.replaceState({ k: 0 }, "", "/page1#s0");
+                            window.__s0 = history.state;
+                            history.pushState({ k: 1 }, "", "/page1#s1");
+                            const srInherited = history.scrollRestoration;
+                            history.scrollRestoration = "auto";
+                            history.pushState({ k: 2 }, "", "/page1#s2");
+                            const lenPush = history.length;
+                            location.hash = "s3";
+                            const syncHash = [location.hash, history.length - lenPush, [...window.__events]];
+                            location.hash = "s3";
+                            const sameHashLen = history.length;
+                            location.replace("#s4");
+                            const repLen = history.length;
+                            history.go(-2);
+                            return { srInherited, lenPush, syncHash, sameHashLen, repLen };
+                        })()
+                        """
+                    )
+                    assert frag["srInherited"] == "manual"
+                    assert frag["syncHash"][0] == "#s3"
+                    assert frag["syncHash"][1] == 1
+                    assert (
+                        len(frag["syncHash"][2]) == 1 and frag["syncHash"][2][0]["t"] == "popstate"
+                    )
+                    assert frag["sameHashLen"] == frag["repLen"]
+                    page.wait_for("location.hash === '#s1'", timeout=5)
+                    after_go = page.evaluate_json(
+                        "({hash: location.hash, state: history.state, sr: history.scrollRestoration, events: window.__events})"
+                    )
+                    assert after_go["hash"] == "#s1"
+                    assert after_go["state"] == {"k": 1}
+                    assert after_go["sr"] == "auto"
+                    types = [e["t"] for e in after_go["events"]]
+                    assert "popstate" in types and "hashchange" in types
+                    pop_idx = next(
+                        i
+                        for i, e in enumerate(after_go["events"])
+                        if e["t"] == "popstate" and e["state"] == {"k": 1}
+                    )
+                    assert after_go["events"][pop_idx]["eq"] is True
+                    assert after_go["events"][pop_idx + 1]["t"] == "hashchange"
+
+                # 3. Cross-document top-level script navigation, last-wins, cancel old timer/fetch, history.back/forward
+                with browser.new_page() as page:
+                    page.goto(base + "/doc1", timeout=10)
+                    page.evaluate(
+                        """
+                        window.name = "persist-name";
+                        history.replaceState({ doc: 1 }, "");
+                        window.__oldTimer = false;
+                        setTimeout(() => { window.__oldTimer = true; fetch("/old-timer-fired").catch(() => {}); }, 150);
+                        fetch("/slow").catch(() => {});
+                        """
+                    )
+                    assert slow_entered.wait(5)
+                    page.evaluate(
+                        """
+                        location.href = "/stale-ignored";
+                        location.href = "/doc2?via=href";
+                        """
+                    )
+                    wait_nav(page, "window.__path === '/doc2?via=href'", timeout=5)
+                    time.sleep(0.25)
+                    d2 = page.evaluate_json(
+                        "({href: location.href, len: history.length, state: history.state, name: window.name, ref: document.referrer, httpRef: window.__httpRef, oldTimer: window.__oldTimer === true})"
+                    )
+                    assert d2["href"] == base + "/doc2?via=href"
+                    assert d2["len"] == 2
+                    assert d2["state"] is None
+                    assert d2["name"] == "persist-name"
+                    assert d2["ref"] == base + "/doc1"
+                    assert d2["httpRef"] == base + "/doc1"
+                    assert d2["oldTimer"] is False
+                    assert page.url == base + "/doc2?via=href"
+                    with req_lock:
+                        assert not any(p == "/stale-ignored" for p, _ in requests_seen)
+                        assert not any(p == "/old-timer-fired" for p, _ in requests_seen)
+
+                    page.evaluate("location.replace('/doc2?via=replace')")
+                    wait_nav(page, "window.__path === '/doc2?via=replace'", timeout=5)
+                    assert page.evaluate_json("history.length") == 2
+                    assert page.evaluate_json("document.referrer") == base + "/doc2?via=href"
+
+                    page.evaluate(
+                        "history.replaceState({ keep: 42 }, ''); window.__prevSeq = window.__seq; location.reload();"
+                    )
+                    wait_nav(page, "window.__prevSeq === undefined", timeout=5)
+                    assert page.evaluate_json(
+                        "[history.length, history.state, document.referrer]"
+                    ) == [
+                        2,
+                        {"keep": 42},
+                        base + "/doc2?via=replace",
+                    ]
+
+                    page.evaluate("history.back()")
+                    wait_nav(page, "window.__path === '/doc1'", timeout=5)
+                    assert page.evaluate_json("[history.length, history.state, window.name]") == [
+                        2,
+                        {"doc": 1},
+                        "persist-name",
+                    ]
+
+                    page.evaluate("history.forward()")
+                    wait_nav(page, "window.__path === '/doc2?via=replace'", timeout=5)
+                    assert page.evaluate_json("history.state") == {"keep": 42}
+
+                    # window.location, document.location, location.search, location.pathname, history.go(0)
+                    page.evaluate("window.location = '/wloc?a=1'")
+                    wait_nav(page, "window.__path === '/wloc?a=1'", timeout=5)
+                    page.evaluate("document.location = '/dloc?a=1'")
+                    wait_nav(page, "window.__path === '/dloc?a=1'", timeout=5)
+                    page.evaluate("location.search = '?b=2'")
+                    wait_nav(page, "window.__path === '/dloc?b=2'", timeout=5)
+                    page.evaluate("location.pathname = '/ploc'")
+                    wait_nav(page, "window.__path === '/ploc?b=2'", timeout=5)
+                    page.evaluate("location.assign('/aloc')")
+                    wait_nav(page, "window.__path === '/aloc'", timeout=5)
+                    prev_len = page.evaluate_json("history.length")
+                    page.evaluate("window.__marker = 1; history.go(0);")
+                    wait_nav(page, "window.__marker === undefined", timeout=5)
+                    assert page.evaluate_json("history.length") == prev_len
+        finally:
+            slow_release.set()
+            server.shutdown()
+            thread.join()
+
+    # Async verification
+    async def run_async():
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                async with AsyncBrowser() as browser:
+                    async with await browser.new_profile() as profile:
+                        page = await profile.new_page()
+                        await page.goto(base + "/async1", timeout=10)
+                        await page.evaluate(
+                            "history.replaceState({ a: 1 }, ''); location.href = '/async2';"
+                        )
+                        await async_wait_nav(page, "window.__path === '/async2'", timeout=5)
+                        assert await page.evaluate_json("document.referrer") == base + "/async1"
+                        await page.evaluate("history.back()")
+                        await async_wait_nav(page, "window.__path === '/async1'", timeout=5)
+                        assert await page.evaluate_json("history.state") == {"a": 1}
+            finally:
+                slow_release.set()
+                server.shutdown()
+                thread.join()
+
+    asyncio.run(run_async())
+
+
+def test_keyboard_wheel_input_and_promise_rejection():
+    html = """<!doctype html><html><head><style>
+      body { margin: 0; }
+      input, textarea, button { display: block; width: 120px; height: 24px; }
+      #sc { position: absolute; left: 300px; top: 0; width: 100px; height: 100px; overflow: auto; }
+      #modBox { position: absolute; left: 10px; top: 250px; width: 40px; height: 40px; }
+    </style></head><body>
+      <input id="inp" value="ab" maxlength="10">
+      <input id="ro" readonly value="keep">
+      <input id="dis" disabled value="nope">
+      <textarea id="ta">hi</textarea>
+      <button id="btn">ok</button>
+      <input id="chk" type="checkbox">
+      <form id="frm"><input id="fi" value="v"><button id="sub" type="submit">go</button></form>
+      <div id="sc"><div style="width:400px;height:400px"></div></div>
+      <div id="modBox"></div>
+    </body></html>"""
+
+    # Sync verification: constructors, host keyboard/wheel/fill/press/type, modifiers, rejection lifecycle
+    with Browser() as browser:
+        with browser.new_profile() as profile:
+            page = profile.new_page()
+            page.set_content(html, url="http://input.test/main")
+
+            # Parameter validation
+            for fn in (
+                lambda: page.keyboard.down(""),
+                lambda: page.keyboard.up(""),
+                lambda: page.keyboard.press(""),
+                lambda: page.keyboard.press("a", delay=-1),
+                lambda: page.mouse.wheel(float("nan"), 10),
+                lambda: page.press("#inp", ""),
+            ):
+                with pytest.raises(ValueError):
+                    fn()
+
+            # Web API constructors & reflection
+            ctor_res = page.evaluate_json("""
+                (() => {
+                    const k0 = new KeyboardEvent("keydown");
+                    const k1 = new KeyboardEvent("keydown", {
+                        key: "a", code: "KeyA", location: 1, ctrlKey: true, shiftKey: true,
+                        metaKey: true, repeat: true, isComposing: true, keyCode: 65, charCode: 97,
+                        modifierCapsLock: true, modifierAltGraph: true,
+                        modifierNumLock: true, modifierScrollLock: true, modifierFn: true, modifierSymbol: true,
+                    });
+                    const w = new WheelEvent("wheel", { deltaX: 50, deltaY: -80, deltaZ: 2, deltaMode: 1 });
+                    const i0 = new InputEvent("input");
+                    const i1 = new InputEvent("beforeinput", { data: "x", inputType: "insertText", isComposing: true });
+                    const pOk = Promise.resolve(1);
+                    const pr = new PromiseRejectionEvent("unhandledrejection", { promise: pOk, reason: "r" });
+                    const prErrs = [];
+                    for (const f of [
+                        () => new PromiseRejectionEvent("x"),
+                        () => new PromiseRejectionEvent("x", {}),
+                        () => new PromiseRejectionEvent("x", { promise: undefined }),
+                    ]) {
+                        try { f(); prErrs.push("ok"); } catch (e) { prErrs.push(e.name); }
+                    }
+                    const fn = () => {};
+                    document.body.onunhandledrejection = fn;
+                    const refU = window.onunhandledrejection === fn;
+                    window.onunhandledrejection = null;
+                    const clrU = document.body.onunhandledrejection === null;
+                    document.body.onrejectionhandled = fn;
+                    const refH = window.onrejectionhandled === fn;
+                    window.onrejectionhandled = null;
+                    const clrH = document.body.onrejectionhandled === null;
+                    return {
+                        k0: [k0.key, k0.code, k0.location, k0.keyCode, k0.charCode, k0.which, k0.isTrusted],
+                        k1: [k1.key, k1.code, k1.location, k1.keyCode, k1.charCode, k1.which, k1.getModifierState("CapsLock"), k1.getModifierState("AltGraph"), k1.getModifierState("NumLock"), k1.getModifierState("ScrollLock"), k1.getModifierState("Fn"), k1.getModifierState("Symbol")],
+                        w: [w.deltaX, w.deltaY, w.deltaZ, w.deltaMode, w.wheelDelta, w.wheelDeltaX, w.wheelDeltaY, w.momentum],
+                        i: [i0.data, i0.inputType, i0.isComposing, i0.getTargetRanges().length, i1.data, i1.inputType, i1.isComposing],
+                        pr: [pr.promise === pOk, pr.reason, pr.isTrusted, prErrs],
+                        bodyReflect: [refU, clrU, refH, clrH],
+                    };
+                })()
+            """)
+            assert ctor_res["k0"] == ["", "", 0, 0, 0, 0, False]
+            assert ctor_res["k1"] == [
+                "a",
+                "KeyA",
+                1,
+                65,
+                97,
+                65,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+            ]
+            assert ctor_res["w"] == [50, -80, 2, 1, -80, 50, -80, False]
+            assert ctor_res["i"] == [None, "", False, 0, "x", "insertText", True]
+            assert ctor_res["pr"] == [True, "r", False, ["TypeError", "TypeError", "TypeError"]]
+            assert ctor_res["bodyReflect"] == [True, True, True, True]
+
+            # Host keyboard type / press / chord / Backspace / Enter / Space / Fill / modifiers shared with click
+            page.evaluate("""
+                window.__klog = [];
+                window.__clicks = 0;
+                window.__submits = 0;
+                window.__changes = [];
+                const inp = document.getElementById("inp");
+                for (const t of ["keydown", "keypress", "beforeinput", "input", "keyup", "change"]) {
+                    inp.addEventListener(t, e => window.__klog.push([t, e.key ?? null, e.code ?? null, e.data ?? null, e.inputType ?? null, e.isTrusted, inp.value]));
+                }
+                inp.addEventListener("keydown", e => { if (e.key === "x") e.preventDefault(); });
+                inp.addEventListener("beforeinput", e => { if (e.data === "y") e.preventDefault(); });
+                document.getElementById("btn").addEventListener("click", () => { window.__clicks++; });
+                document.getElementById("frm").addEventListener("submit", e => { e.preventDefault(); window.__submits++; });
+                document.getElementById("inp").addEventListener("change", () => window.__changes.push(document.getElementById("inp").value));
+                window.__modClick = null;
+                document.getElementById("modBox").addEventListener("click", e => { window.__modClick = [e.shiftKey, e.ctrlKey]; });
+            """)
+            page.type("#inp", "c")
+            page.press("#inp", "Backspace")
+            page.press("#inp", "Shift+KeyD")
+            page.press("#inp", "x")
+            page.press("#inp", "y")
+            page.keyboard.insert_text("!")
+            page.press("#ta", "Enter")
+            page.press("#btn", "Enter")
+            page.press("#chk", "Space")
+            page.press("#fi", "Enter")
+            page.keyboard.down("Shift")
+            page.keyboard.down("Control")
+            page.click("#modBox")
+            page.keyboard.up("Control")
+            page.keyboard.up("Shift")
+            page.fill("#inp", "filled")
+            with pytest.raises(NativeError):
+                page.fill("#ro", "bad")
+            with pytest.raises(NativeError):
+                page.fill("#dis", "bad")
+
+            # Wheel scroll & scroll event & preventDefault
+            page.evaluate("""
+                window.__scrolls = 0;
+                window.__wheelLog = [];
+                const sc = document.getElementById("sc");
+                sc.addEventListener("wheel", e => {
+                    window.__wheelLog.push([e.deltaX, e.deltaY, e.wheelDeltaX, e.wheelDeltaY, e.isTrusted]);
+                    if (e.deltaY < 0) e.preventDefault();
+                });
+                sc.addEventListener("scroll", () => { window.__scrolls++; });
+            """)
+            page.mouse.move(320, 20)
+            page.mouse.wheel(30, 50)
+            page.mouse.wheel(0, -10)
+
+            state = page.evaluate_json("""
+                ({
+                    inp: document.getElementById("inp").value,
+                    ta: document.getElementById("ta").value,
+                    chk: document.getElementById("chk").checked,
+                    clicks: window.__clicks,
+                    submits: window.__submits,
+                    changes: window.__changes,
+                    modClick: window.__modClick,
+                    scrollTop: document.getElementById("sc").scrollTop,
+                    scrollLeft: document.getElementById("sc").scrollLeft,
+                    scrolls: window.__scrolls,
+                    wheelLog: window.__wheelLog,
+                    klog: window.__klog,
+                })
+            """)
+            assert state["inp"] == "filled"
+            assert state["ta"] == "hi\n"
+            assert state["chk"] is True
+            assert state["clicks"] == 1
+            assert state["submits"] == 1
+            assert "abD!" in state["changes"] and "filled" in state["changes"]
+            assert state["modClick"] == [True, True]
+            assert state["scrollLeft"] == 30 and state["scrollTop"] == 50
+            assert state["scrolls"] == 1
+            assert state["wheelLog"] == [[30, 50, -90, -150, True], [0, -10, 0, 30, True]]
+            # Verify preventDefault on keydown('x') & beforeinput('y') stopped mutation
+            assert any(e[0] == "input" and e[6] == "abD!" for e in state["klog"])
+            assert not any(e[0] == "input" and e[3] in ("x", "y") for e in state["klog"])
+
+            # Promise rejection lifecycle: immediate, microtask, unhandled + handled, catch-inside, iframe, worker, TLA
+            page.evaluate("""
+                window.__rlog = [];
+                window.addEventListener("unhandledrejection", e => {
+                    window.__rlog.push(["u", e.reason, e.cancelable, e.isTrusted]);
+                    if (e.reason === "inside") e.promise.catch(() => {});
+                });
+                window.addEventListener("rejectionhandled", e => {
+                    window.__rlog.push(["h", e.reason, e.cancelable, e.isTrusted]);
+                });
+                Promise.reject("imm").catch(() => {});
+                const pm = Promise.reject("micro");
+                queueMicrotask(() => pm.catch(() => {}));
+                window.__pLater = Promise.reject("later");
+                Promise.reject("inside");
+            """)
+            page.wait_for("window.__rlog.length >= 2", timeout=5)
+            page.evaluate("window.__pLater.catch(() => {});")
+            page.wait_for("window.__rlog.length === 3", timeout=5)
+            assert page.evaluate_json("window.__rlog") == [
+                ["u", "later", True, True],
+                ["u", "inside", True, True],
+                ["h", "later", False, True],
+            ]
+
+            # Top-level await rejection should not double-fire unhandledrejection
+            page.set_content(
+                """<!doctype html><html><body>
+                <iframe id="f" srcdoc="<script>window.__u=[];window.addEventListener(&quot;unhandledrejection&quot;,e=>window.__u.push(e.reason));Promise.reject(&quot;in-frame&quot;);</script>"></iframe>
+                <script>
+                  window.__topU = [];
+                  window.__topE = [];
+                  window.addEventListener("unhandledrejection", e => window.__topU.push(e.reason));
+                  window.addEventListener("error", e => window.__topE.push(String(e.error)));
+                </script>
+                <script type="module">await Promise.reject("tla-err");</script>
+                </body></html>""",
+                url="http://input.test/tla",
+            )
+            page.wait_for("document.getElementById('f').contentWindow.__u?.length === 1", timeout=5)
+            time.sleep(0.05)
+            tla_res = page.evaluate_json(
+                "({topU: window.__topU, topE: window.__topE, frameU: document.getElementById('f').contentWindow.__u})"
+            )
+            assert tla_res["topU"] == []
+            assert tla_res["topE"] == ["tla-err"]
+            assert tla_res["frameU"] == ["in-frame"]
+
+            # Worker unhandledrejection + rejectionhandled
+            page.evaluate("""
+                window.__wRes = null;
+                const code = `
+                  const log = [];
+                  self.addEventListener("unhandledrejection", e => log.push(["u", e.reason, e.cancelable, e.isTrusted]));
+                  self.addEventListener("rejectionhandled", e => log.push(["h", e.reason, e.cancelable, e.isTrusted]));
+                  const p = Promise.reject("w-err");
+                  setTimeout(() => { p.catch(() => {}); setTimeout(() => postMessage(log), 20); }, 20);
+                `;
+                const w = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+                w.onmessage = e => { w.terminate(); window.__wRes = e.data; };
+            """)
+            page.wait_for("window.__wRes !== null", timeout=5)
+            assert page.evaluate_json("window.__wRes") == [
+                ["u", "w-err", True, True],
+                ["h", "w-err", False, True],
+            ]
+
+            # Navigation cancels pending rejection task cleanly
+            page.evaluate("Promise.reject('stale-nav');")
+            page.set_content(
+                "<!doctype html><html><body>fresh</body></html>", url="http://input.test/fresh"
+            )
+            assert page.evaluate_json("document.body.textContent") == "fresh"
+
+    # Async host API verification
+    async def run_async():
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile() as profile:
+                page = await profile.new_page()
+                await page.set_content(html, url="http://input.test/async")
+                await page.fill("#inp", "a")
+                await page.type("#inp", "b")
+                await page.press("#inp", "Shift+KeyC")
+                await page.keyboard.insert_text("!")
+                await page.mouse.move(320, 20)
+                await page.mouse.wheel(10, 25)
+                res = await page.evaluate_json(
+                    "[document.getElementById('inp').value, document.getElementById('sc').scrollLeft, document.getElementById('sc').scrollTop]"
+                )
+                assert res == ["abC!", 10, 25]
 
     asyncio.run(run_async())

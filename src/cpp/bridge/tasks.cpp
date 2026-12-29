@@ -353,6 +353,10 @@ Result Bindings::RunTask(Realm& realm) {
     ok = bridge::DeliverDeadline(*state_, payload.handle);
   } else if (payload.kind == bridge::DataReply::Callback) {
     ok = bridge::InvokeCallback(*state_, ctx, task.resolver, payload);
+  } else if (payload.kind == bridge::DataReply::EffectTask) {
+    ok = bridge::DeliverEffect(*state_, payload.handle);
+  } else if (payload.kind == bridge::DataReply::RejectionTask) {
+    ok = bridge::DeliverRejection(*state_, ctx, payload.handle, payload.brand != 0);
   } else if (task.resolver) {
     ok = bridge::Settle(*state_, ctx, task.resolver, payload);
   } else {

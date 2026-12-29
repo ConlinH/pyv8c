@@ -231,5 +231,6 @@ pub(crate) fn continue_step(
                 Some(session.effects.store_commands(cmds))
             }
         }
+        other => super::keyboard::continue_keyboard(session, other, accepted),
     }
 }

@@ -7,6 +7,10 @@
 #include <chrono>
 #include <thread>
 #include "effects.h"
+#include <engine_resources.h>
+
+extern "C" bool bindings_resources(pyv8c::bridge::Session*, std::uint32_t,
+                                   void (*)(void*, const EngineResourceCommand*), void*) noexcept;
 
 namespace {
 void Check(pyv8c::Realm& realm, std::string_view source, std::string_view expected="true") {
@@ -511,6 +515,115 @@ int main(int argc, char** argv) {
       })())JS");
     }
     TestInterruptedFrame(a, bindings, engine.isolate());
+    {
+      Check(a, R"JS((() => {
+        const p0 = new PopStateEvent('popstate');
+        const obj = { k: 1 };
+        const p1 = new PopStateEvent('popstate', { state: obj, bubbles: true, cancelable: true, hasUAVisualTransition: true });
+        const h0 = new HashChangeEvent('hashchange');
+        const h1 = new HashChangeEvent('hashchange', { oldURL: 'http://a', newURL: 'http://b', bubbles: true });
+        if (p0.state !== null || p0.hasUAVisualTransition !== false || p1.state !== obj || !p1.bubbles || !p1.hasUAVisualTransition) return false;
+        if (h0.oldURL !== '' || h0.newURL !== '' || h1.oldURL !== 'http://a' || h1.newURL !== 'http://b' || !h1.bubbles) return false;
+        const fn = () => {};
+        document.body.onpopstate = fn;
+        const reflected = window.onpopstate === fn;
+        window.onpopstate = null;
+        if (!reflected || document.body.onpopstate !== null) return false;
+        window.__hLog = [];
+        window.addEventListener('popstate', e => window.__hLog.push('pop:' + JSON.stringify(e.state) + ':' + (e.state === history.state) + ':' + location.hash));
+        window.addEventListener('hashchange', e => window.__hLog.push('hash:' + e.oldURL.split('#')[1] + '->' + e.newURL.split('#')[1]));
+        history.pushState({ n: 1 }, '', '#one');
+        history.pushState({ n: 2 }, '', '#two');
+        if (history.length !== 3 || history.state !== history.state || history.state.n !== 2) return false;
+        history.back();
+        if (location.hash !== '#two') return false;
+        location.hash = 'three';
+        if (window.__hLog.length !== 1 || window.__hLog[0] !== 'pop:null:true:#three') return false;
+        return true;
+      })())JS");
+      std::vector<std::string> synced_urls;
+      for (int i = 0; i < 16; ++i) {
+        auto wait = bindings.TaskWait(a);
+        if (wait == UINT64_MAX - 1) {
+          bindings_resources(
+              bindings.session(), a.id(),
+              [](void* data, const EngineResourceCommand* cmd) {
+                if (cmd && cmd->kind == 8) {
+                  static_cast<std::vector<std::string>*>(data)->emplace_back(
+                      reinterpret_cast<const char*>(cmd->url.data), cmd->url.len);
+                }
+              },
+              &synced_urls);
+          continue;
+        }
+        if (wait == 0) {
+          auto res = bindings.RunTask(a);
+          if (res.status != pyv8c::Result::Ok) throw std::runtime_error("history task failed: " + res.text);
+        } else {
+          break;
+        }
+      }
+      if (synced_urls.size() != 4 || !synced_urls.back().ends_with("#two"))
+        throw std::runtime_error("unexpected synced URLs count=" + std::to_string(synced_urls.size()));
+      Check(a, "window.__hLog.length === 4 && window.__hLog[1] === 'pop:{\"n\":2}:true:#two' && window.__hLog[2] === 'hash:three->two' && window.__hLog[3] === 'hash:two->three'");
+    }
+    // KeyboardEvent, WheelEvent, InputEvent, PromiseRejectionEvent & rejection lifecycle.
+    {
+      Check(a, R"JS((() => {
+        const k = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', location: 1, ctrlKey: true, shiftKey: true, keyCode: 65, charCode: 97, modifierCapsLock: true, repeat: true, isComposing: true });
+        if (k.key !== 'a' || k.code !== 'KeyA' || k.location !== 1 || !k.ctrlKey || !k.shiftKey || !k.repeat || !k.isComposing || k.keyCode !== 65 || k.charCode !== 97 || k.which !== 65 || !k.getModifierState('CapsLock')) return false;
+        const ki = new KeyboardEvent('keydown');
+        ki.initKeyboardEvent('keyup', true, true, window, 'U+0041', 2, true, false, true, false);
+        if (ki.type !== 'keyup' || !ki.bubbles || !ki.cancelable || ki.view !== window || ki.location !== 2 || !ki.ctrlKey || !ki.shiftKey) return false;
+        const w = new WheelEvent('wheel', { deltaX: 50, deltaY: -80, deltaZ: 2, deltaMode: 1 });
+        if (w.deltaX !== 50 || w.deltaY !== -80 || w.deltaZ !== 2 || w.deltaMode !== 1 || w.wheelDeltaX !== 50 || w.wheelDeltaY !== -80 || w.wheelDelta !== -80) return false;
+        const i0 = new InputEvent('input');
+        const i1 = new InputEvent('beforeinput', { data: 'x', inputType: 'insertText', isComposing: true });
+        if (i0.data !== null || i0.inputType !== '' || i0.isComposing !== false || i0.getTargetRanges().length !== 0) return false;
+        if (i1.data !== 'x' || i1.inputType !== 'insertText' || !i1.isComposing) return false;
+        const pOk = Promise.resolve(1);
+        const pr = new PromiseRejectionEvent('unhandledrejection', { promise: pOk, reason: 'r' });
+        if (pr.promise !== pOk || pr.reason !== 'r' || pr.isTrusted !== false) return false;
+        window.__prLog = [];
+        window.__prPrev = null;
+        window.addEventListener('unhandledrejection', e => {
+          window.__prLog.push('u:' + e.reason + ':' + e.cancelable + ':' + e.isTrusted);
+          if (e.reason === 'catch-inside') e.promise.catch(() => {});
+        });
+        window.addEventListener('rejectionhandled', e => {
+          window.__prLog.push('h:' + e.reason + ':' + e.cancelable + ':' + e.isTrusted);
+        });
+        window.onunhandledrejection = e => {
+          if (e.reason === 'ret-false') return false;
+        };
+        window.addEventListener('unhandledrejection', e => {
+          if (e.reason === 'ret-false') window.__prPrev = e.defaultPrevented;
+        });
+        Promise.reject('imm').catch(() => {});
+        const pm = Promise.reject('micro');
+        queueMicrotask(() => pm.catch(() => {}));
+        window.__pLater = Promise.reject('later');
+        Promise.reject('catch-inside');
+        Promise.reject('ret-false');
+        return true;
+      })())JS");
+      auto drain_tasks = [&]() {
+        for (int i = 0; i < 16; ++i) {
+          auto wait = bindings.TaskWait(a);
+          if (wait == 0) {
+            auto res = bindings.RunTask(a);
+            if (res.status != pyv8c::Result::Ok) throw std::runtime_error("rejection task failed: " + res.text);
+          } else {
+            break;
+          }
+        }
+      };
+      drain_tasks();
+      Check(a, "window.__prPrev === true && window.__prLog.join(',') === 'u:later:true:true,u:catch-inside:true:true,u:ret-false:true:true'");
+      Check(a, "window.__pLater.catch(() => {}), true");
+      drain_tasks();
+      Check(a, "window.__prLog.length === 4 && window.__prLog[3] === 'h:later:false:true'");
+    }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

@@ -2,6 +2,7 @@ use crate::api::dom::Invocation;
 use crate::runtime::objects::Cleanup;
 pub(crate) mod environment;
 pub(crate) mod frames;
+pub(crate) mod history;
 pub(crate) mod location;
 
 pub(crate) fn dom_signature(
@@ -67,6 +68,12 @@ impl crate::runtime::session::Session {
         if key == "name" {
             if action == Action::Set {
                 let value = args.first()?.text()?.to_owned();
+                if self.dom.loading.parent(window).is_none()
+                    && let Some(origin) = self.dom.loading.serialized_origin(window)
+                {
+                    let origin = origin.to_owned();
+                    self.history.set_top_window_name(&origin, value.clone());
+                }
                 self.dom.loading.set_window_name(window, value);
                 return self.output(Value::Undefined);
             }

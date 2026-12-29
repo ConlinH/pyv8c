@@ -13,6 +13,19 @@ pub struct Node {
     pub text: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryMode {
+    #[default]
+    Push,
+    Replace,
+    Reload,
+    Traverse,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Only the initial empty document is installed without a navigation.
@@ -23,6 +36,12 @@ pub struct Snapshot {
     pub head: u32,
     pub body: u32,
     pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub referrer: String,
+    #[serde(default)]
+    pub history_mode: HistoryMode,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub history_target_id: u64,
 }
 
 impl Node {
@@ -62,6 +81,9 @@ impl Snapshot {
             head: 2,
             body: 3,
             url: "about:blank".into(),
+            referrer: String::new(),
+            history_mode: HistoryMode::Push,
+            history_target_id: 0,
         }
     }
 

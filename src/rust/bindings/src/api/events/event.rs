@@ -111,6 +111,36 @@ pub(super) fn invoke(
                 ev.submitter = values.first().copied().unwrap_or(0);
             }
             obj
+        } else if owner == "PopStateEvent" {
+            pyv8c_web::runtime::events::pop_state_event(
+                text,
+                flag(0),
+                flag(1),
+                flag(2),
+                time_stamp,
+                flag(3),
+            )
+        } else if owner == "HashChangeEvent" {
+            let [new_url_span, old_url_span] = values else {
+                return None;
+            };
+            let slice_from = |span: u64| -> Option<&[u16]> {
+                let off = (span >> 32) as usize;
+                let len = (span & 0xffff_ffff) as usize;
+                text.get(off..off.checked_add(len)?)
+            };
+            let new_url = slice_from(*new_url_span)?.to_vec();
+            let old_url = slice_from(*old_url_span)?.to_vec();
+            let event_type = text.get(..(*new_url_span >> 32) as usize)?;
+            pyv8c_web::runtime::events::hash_change_event(
+                event_type,
+                flag(0),
+                flag(1),
+                flag(2),
+                time_stamp,
+                old_url,
+                new_url,
+            )
         } else if owner == "UIEvent" {
             let [detail_bits, view_handle] = values else {
                 return None;
@@ -211,6 +241,18 @@ pub(super) fn invoke(
             } else {
                 0
             };
+            let modifiers = |base_bit: u32| pyv8c_web::runtime::events::ModifierState {
+                alt_key: flag(base_bit),
+                ctrl_key: flag(base_bit + 1),
+                meta_key: flag(base_bit + 2),
+                alt_graph: flag(base_bit + 3),
+                caps_lock: flag(base_bit + 4),
+                fn_key: flag(base_bit + 5),
+                num_lock: flag(base_bit + 6),
+                scroll_lock: flag(base_bit + 7),
+                symbol: flag(base_bit + 8),
+                shift_key: flag(base_bit + 9),
+            };
             let mut obj = pyv8c_web::runtime::events::mouse_event(
                 text,
                 flag(0),
@@ -234,10 +276,7 @@ pub(super) fn invoke(
                     movement_y: to_i32(*movement_y_bits),
                     button,
                     buttons: to_u16(*buttons_bits),
-                    alt_key: flag(5),
-                    ctrl_key: flag(6),
-                    meta_key: flag(7),
-                    shift_key: flag(8),
+                    modifiers: modifiers(5),
                 },
                 *related_target,
             );
@@ -306,6 +345,18 @@ pub(super) fn invoke(
             } else {
                 0
             };
+            let modifiers = |base_bit: u32| pyv8c_web::runtime::events::ModifierState {
+                alt_key: flag(base_bit),
+                ctrl_key: flag(base_bit + 1),
+                meta_key: flag(base_bit + 2),
+                alt_graph: flag(base_bit + 3),
+                caps_lock: flag(base_bit + 4),
+                fn_key: flag(base_bit + 5),
+                num_lock: flag(base_bit + 6),
+                scroll_lock: flag(base_bit + 7),
+                symbol: flag(base_bit + 8),
+                shift_key: flag(base_bit + 9),
+            };
             let mut obj = pyv8c_web::runtime::events::pointer_event(
                 event_type,
                 flag(0),
@@ -329,10 +380,7 @@ pub(super) fn invoke(
                     movement_y: to_i32(*movement_y_bits),
                     button,
                     buttons: to_u16(*buttons_bits),
-                    alt_key: flag(5),
-                    ctrl_key: flag(6),
-                    meta_key: flag(7),
-                    shift_key: flag(8),
+                    modifiers: modifiers(5),
                 },
                 pyv8c_web::runtime::events::PointerInfo {
                     pointer_id: to_i32(*pointer_id_bits),
@@ -344,12 +392,275 @@ pub(super) fn invoke(
                     tilt_y: to_i32(*tilt_y_bits),
                     twist: to_i32(*twist_bits),
                     pointer_type,
-                    is_primary: flag(19),
+                    is_primary: flag(25),
                 },
                 *related_target,
             );
             pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
             obj
+        } else if owner == "KeyboardEvent" {
+            let [
+                detail_bits,
+                view_handle,
+                char_code_bits,
+                code_span,
+                key_span,
+                key_code_bits,
+                location_bits,
+            ] = values
+            else {
+                return None;
+            };
+            let to_i32 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
+                } else {
+                    0
+                }
+            };
+            let to_u32 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(4_294_967_296.0) as u32
+                } else {
+                    0
+                }
+            };
+            let slice_from = |span: u64| -> Option<&[u16]> {
+                let off = (span >> 32) as usize;
+                let len = (span & 0xffff_ffff) as usize;
+                text.get(off..off.checked_add(len)?)
+            };
+            let event_type = text.get(..(*code_span >> 32) as usize)?;
+            let code = slice_from(*code_span)?.to_vec();
+            let key_text = slice_from(*key_span)?.to_vec();
+            let key_code_u32 = to_u32(*key_code_bits);
+            let char_code_u32 = to_u32(*char_code_bits);
+            let modifiers = pyv8c_web::runtime::events::ModifierState {
+                alt_key: flag(5),
+                ctrl_key: flag(6),
+                meta_key: flag(7),
+                alt_graph: flag(8),
+                caps_lock: flag(9),
+                fn_key: flag(10),
+                num_lock: flag(11),
+                scroll_lock: flag(12),
+                symbol: flag(13),
+                shift_key: flag(14),
+            };
+            let mut obj = pyv8c_web::runtime::events::keyboard_event(
+                event_type,
+                flag(0),
+                flag(1),
+                flag(2),
+                pyv8c_web::runtime::events::UiInfo {
+                    view: *view_handle,
+                    detail: to_i32(*detail_bits),
+                    which: key_code_u32,
+                },
+                pyv8c_web::runtime::events::KeyboardInfo {
+                    key: key_text,
+                    code,
+                    location: to_u32(*location_bits),
+                    repeat: flag(21),
+                    is_composing: flag(17),
+                    char_code: char_code_u32 as i32,
+                    key_code: key_code_u32 as i32,
+                    modifiers,
+                },
+            );
+            pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
+            obj
+        } else if owner == "WheelEvent" {
+            let [
+                detail_bits,
+                view_handle,
+                button_bits,
+                buttons_bits,
+                client_x_bits,
+                client_y_bits,
+                movement_x_bits,
+                movement_y_bits,
+                related_target,
+                screen_x_bits,
+                screen_y_bits,
+                delta_mode_bits,
+                delta_x_bits,
+                delta_y_bits,
+                delta_z_bits,
+                wheel_delta_x_bits,
+                wheel_delta_y_bits,
+            ] = values
+            else {
+                return None;
+            };
+            let to_i32 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
+                } else {
+                    0
+                }
+            };
+            let to_u32 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(4_294_967_296.0) as u32
+                } else {
+                    0
+                }
+            };
+            let to_i16 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(65_536.0) as u16 as i16
+                } else {
+                    0
+                }
+            };
+            let to_u16 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(65_536.0) as u16
+                } else {
+                    0
+                }
+            };
+            let client_x = f64::from_bits(*client_x_bits);
+            let client_y = f64::from_bits(*client_y_bits);
+            let delta_x = f64::from_bits(*delta_x_bits);
+            let delta_y = f64::from_bits(*delta_y_bits);
+            let raw_wdx = to_i32(*wheel_delta_x_bits);
+            let raw_wdy = to_i32(*wheel_delta_y_bits);
+            let wheel_delta_x = if raw_wdx != 0 {
+                raw_wdx
+            } else {
+                delta_x.trunc() as i32
+            };
+            let wheel_delta_y = if raw_wdy != 0 {
+                raw_wdy
+            } else {
+                delta_y.trunc() as i32
+            };
+            let button = to_i16(*button_bits);
+            let which = if button >= 0 {
+                (i32::from(button) + 1) as u32
+            } else {
+                0
+            };
+            let modifiers = pyv8c_web::runtime::events::ModifierState {
+                alt_key: flag(5),
+                ctrl_key: flag(6),
+                meta_key: flag(7),
+                alt_graph: flag(8),
+                caps_lock: flag(9),
+                fn_key: flag(10),
+                num_lock: flag(11),
+                scroll_lock: flag(12),
+                symbol: flag(13),
+                shift_key: flag(14),
+            };
+            let mut obj = pyv8c_web::runtime::events::wheel_event(
+                text,
+                flag(0),
+                flag(1),
+                flag(2),
+                pyv8c_web::runtime::events::UiInfo {
+                    view: *view_handle,
+                    detail: to_i32(*detail_bits),
+                    which,
+                },
+                pyv8c_web::runtime::events::MouseInfo {
+                    client_x,
+                    client_y,
+                    screen_x: f64::from_bits(*screen_x_bits),
+                    screen_y: f64::from_bits(*screen_y_bits),
+                    page_x: client_x,
+                    page_y: client_y,
+                    offset_x: client_x,
+                    offset_y: client_y,
+                    movement_x: to_i32(*movement_x_bits),
+                    movement_y: to_i32(*movement_y_bits),
+                    button,
+                    buttons: to_u16(*buttons_bits),
+                    modifiers,
+                },
+                pyv8c_web::runtime::events::WheelInfo {
+                    delta_x,
+                    delta_y,
+                    delta_z: f64::from_bits(*delta_z_bits),
+                    delta_mode: to_u32(*delta_mode_bits),
+                    wheel_delta_x,
+                    wheel_delta_y,
+                    momentum: flag(28),
+                },
+                *related_target,
+            );
+            pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
+            obj
+        } else if owner == "InputEvent" {
+            let [
+                detail_bits,
+                view_handle,
+                data_span,
+                data_transfer,
+                input_type_span,
+            ] = values
+            else {
+                return None;
+            };
+            let to_i32 = |bits: u64| {
+                let n = f64::from_bits(bits);
+                if n.is_finite() {
+                    n.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
+                } else {
+                    0
+                }
+            };
+            let type_end = if *data_span != u64::MAX {
+                (*data_span >> 32) as usize
+            } else {
+                (*input_type_span >> 32) as usize
+            };
+            let event_type = text.get(..type_end)?;
+            let data = if *data_span == u64::MAX {
+                None
+            } else {
+                let off = (*data_span >> 32) as usize;
+                let len = (*data_span & 0xffff_ffff) as usize;
+                Some(text.get(off..off.checked_add(len)?)?.to_vec())
+            };
+            let it_off = (*input_type_span >> 32) as usize;
+            let it_len = (*input_type_span & 0xffff_ffff) as usize;
+            let input_type = text.get(it_off..it_off.checked_add(it_len)?)?.to_vec();
+            let mut obj = pyv8c_web::runtime::events::input_event(
+                event_type,
+                flag(0),
+                flag(1),
+                flag(2),
+                pyv8c_web::runtime::events::UiInfo {
+                    view: *view_handle,
+                    detail: to_i32(*detail_bits),
+                    which: 0,
+                },
+                pyv8c_web::runtime::events::InputInfo {
+                    data,
+                    input_type,
+                    is_composing: flag(8),
+                    data_transfer: *data_transfer,
+                },
+            );
+            pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
+            obj
+        } else if owner == "PromiseRejectionEvent" {
+            pyv8c_web::runtime::events::promise_rejection_event(
+                text,
+                flag(0),
+                flag(1),
+                flag(2),
+                time_stamp,
+            )
         } else {
             let mut obj = pyv8c_web::runtime::events::event(
                 text,
@@ -430,6 +741,34 @@ pub(super) fn invoke(
         );
         return Some(Output::new(Kind::StoreDetail, 0));
     }
+    if owner == "KeyboardEvent" && key == "initKeyboardEvent" {
+        let [type_span, view_handle, _key_id_span, location_bits] = values else {
+            return None;
+        };
+        let off = (*type_span >> 32) as usize;
+        let len = (*type_span & 0xffff_ffff) as usize;
+        let event_type = text.get(off..off.checked_add(len)?)?;
+        let loc_n = f64::from_bits(*location_bits);
+        let location = if loc_n.is_finite() {
+            loc_n.trunc().rem_euclid(4_294_967_296.0) as u32
+        } else {
+            0
+        };
+        let event = session.objects.get_mut(&receiver)?;
+        let _ = pyv8c_web::runtime::events::init_keyboard_event(
+            event,
+            event_type,
+            flag(1),
+            flag(2),
+            *view_handle,
+            location,
+            flag(6),
+            flag(7),
+            flag(8),
+            flag(9),
+        );
+        return Some(Output::default());
+    }
     if key == "pointerType" {
         let s = session
             .objects
@@ -470,7 +809,12 @@ pub(super) fn invoke(
                 Output::new(Kind::Detail, 0)
             }
         }
-        "error" | "formData" => Output::new(Kind::Detail, 0),
+        "error" | "formData" | "state" => Output::new(Kind::Detail, 0),
+        "hasUAVisualTransition" => {
+            Output::boolean(state.pop_state.as_ref()?.has_ua_visual_transition)
+        }
+        "oldURL" => Output::slice(Kind::Text, &state.hash_change.as_ref()?.old_url),
+        "newURL" => Output::slice(Kind::Text, &state.hash_change.as_ref()?.new_url),
         "view" => Output::new(Kind::Reference, state.ui.as_ref()?.view),
         "which" => Output::new(Kind::Integer, state.ui.as_ref()?.which.into()),
         "relatedTarget" => Output::new(Kind::Reference, state.related_target),
@@ -495,16 +839,87 @@ pub(super) fn invoke(
             f64::from(state.mouse.as_ref()?.button).to_bits(),
         ),
         "buttons" => Output::new(Kind::Integer, state.mouse.as_ref()?.buttons.into()),
-        "ctrlKey" => Output::boolean(state.mouse.as_ref()?.ctrl_key),
-        "shiftKey" => Output::boolean(state.mouse.as_ref()?.shift_key),
-        "altKey" => Output::boolean(state.mouse.as_ref()?.alt_key),
-        "metaKey" => Output::boolean(state.mouse.as_ref()?.meta_key),
-        "getModifierState" => Output::boolean(
+        "ctrlKey" => Output::boolean(
             state
                 .mouse
-                .as_ref()?
-                .modifier_state(&String::from_utf16_lossy(text)),
+                .as_ref()
+                .map(|m| m.modifiers.ctrl_key)
+                .or_else(|| state.keyboard.as_ref().map(|k| k.modifiers.ctrl_key))?,
         ),
+        "shiftKey" => Output::boolean(
+            state
+                .mouse
+                .as_ref()
+                .map(|m| m.modifiers.shift_key)
+                .or_else(|| state.keyboard.as_ref().map(|k| k.modifiers.shift_key))?,
+        ),
+        "altKey" => Output::boolean(
+            state
+                .mouse
+                .as_ref()
+                .map(|m| m.modifiers.alt_key)
+                .or_else(|| state.keyboard.as_ref().map(|k| k.modifiers.alt_key))?,
+        ),
+        "metaKey" => Output::boolean(
+            state
+                .mouse
+                .as_ref()
+                .map(|m| m.modifiers.meta_key)
+                .or_else(|| state.keyboard.as_ref().map(|k| k.modifiers.meta_key))?,
+        ),
+        "getModifierState" => {
+            let key_name = String::from_utf16_lossy(text);
+            let active = state
+                .mouse
+                .as_ref()
+                .map(|m| m.modifier_state(&key_name))
+                .or_else(|| state.keyboard.as_ref().map(|k| k.modifiers.get(&key_name)))?;
+            Output::boolean(active)
+        }
+        "key" => Output::slice(Kind::Text, &state.keyboard.as_ref()?.key),
+        "code" => Output::slice(Kind::Text, &state.keyboard.as_ref()?.code),
+        "location" => Output::new(Kind::Integer, state.keyboard.as_ref()?.location.into()),
+        "repeat" => Output::boolean(state.keyboard.as_ref()?.repeat),
+        "charCode" => Output::new(
+            Kind::Number,
+            f64::from(state.keyboard.as_ref()?.char_code).to_bits(),
+        ),
+        "keyCode" => Output::new(
+            Kind::Number,
+            f64::from(state.keyboard.as_ref()?.key_code).to_bits(),
+        ),
+        "isComposing" => Output::boolean(
+            state
+                .keyboard
+                .as_ref()
+                .map(|k| k.is_composing)
+                .or_else(|| state.input.as_ref().map(|i| i.is_composing))?,
+        ),
+        "deltaX" => Output::new(Kind::Number, state.wheel.as_ref()?.delta_x.to_bits()),
+        "deltaY" => Output::new(Kind::Number, state.wheel.as_ref()?.delta_y.to_bits()),
+        "deltaZ" => Output::new(Kind::Number, state.wheel.as_ref()?.delta_z.to_bits()),
+        "deltaMode" => Output::new(Kind::Integer, state.wheel.as_ref()?.delta_mode.into()),
+        "wheelDelta" => Output::new(
+            Kind::Number,
+            f64::from(state.wheel.as_ref()?.wheel_delta()).to_bits(),
+        ),
+        "wheelDeltaX" => Output::new(
+            Kind::Number,
+            f64::from(state.wheel.as_ref()?.wheel_delta_x).to_bits(),
+        ),
+        "wheelDeltaY" => Output::new(
+            Kind::Number,
+            f64::from(state.wheel.as_ref()?.wheel_delta_y).to_bits(),
+        ),
+        "momentum" => Output::boolean(state.wheel.as_ref()?.momentum),
+        "data" => match state.input.as_ref()?.data.as_deref() {
+            Some(s) => Output::slice(Kind::Text, s),
+            None => Output::new(Kind::Reference, 0),
+        },
+        "inputType" => Output::slice(Kind::Text, &state.input.as_ref()?.input_type),
+        "dataTransfer" => Output::new(Kind::Reference, state.input.as_ref()?.data_transfer),
+        "promise" => Output::new(Kind::DetailSlot, 0),
+        "reason" => Output::new(Kind::DetailSlot, 1),
         "pointerId" => Output::new(
             Kind::Number,
             f64::from(state.pointer.as_ref()?.pointer_id).to_bits(),

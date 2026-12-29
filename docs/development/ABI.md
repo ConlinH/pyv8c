@@ -8,8 +8,8 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 | --- | --- | --- |
 | 公开 SDK（16） | [host_abi.h](../../src/abi/host_abi.h)、[resource_abi.h](../../src/abi/resource_abi.h) | Browser、Profile、Page、操作票据、请求视图和回调 |
 | Host 与 Engine（`0x4e520017`） | [host.h](../../src/abi/host.h)、[engine_resources.h](../../src/abi/engine_resources.h) | 会话、执行、导航、调度与资源交接 |
-| 绑定计划（19） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约 |
-| 引擎内数据与动作 | [data.h](../../src/abi/data.h)、[effects.h](../../src/abi/effects.h) | 转换输入、包装结果、执行回调和帧动作 |
+| 绑定计划（19） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约（含 `Parameter::Promise`、`LoadStep::Effect`、`Positional` `Number` 转换） |
+| 引擎内数据与动作 | [data.h](../../src/abi/data.h)、[effects.h](../../src/abi/effects.h) | 转换输入、包装结果、执行回调、帧动作、宏任务效果与 Promise 拒绝钩子 |
 | 引擎内 Trace | [trace.h](../../src/abi/trace.h) | 过滤掩码和同步借用的调用快照 |
 
 字段、枚举和偏移以头文件及对应的 Rust 声明为准。两侧用编译断言和测试核对大小、对齐与关键字段位置。
@@ -38,7 +38,7 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 - **绑定计划**：Window 与 DedicatedWorker 选择不同的全局接口表。`Interface` 的构造槽与实例调用槽 `call_slot` 分离。Service、Data 和 Effect 通过起点和数量引用同一份只读参数表；最低实参数、缓存位置、返回契约分别存放。参数表描述重载、数值限制、字典转换和视图读写。
 - **身份与回调**：同时声明 SameObject 和 Promise 时，接收者私有槽保存 Promise。一次性回调的参数和任务票据由 Rust 决定。V8 在目标 Context 保存函数，调用前取出，未执行的随 Context 释放。
 - **数据转换**：`DataArg::Missing` 的载荷 1 表示显式 `undefined`，与省略实参区分。`DataReply` 指定返回形状和存储。`Objects` 的 `related` 非零时逐项保活关联对象；`Bytes` 按 `brand` 选择视图。可观察数组的写入由 Rust 校验，返回拒绝、异常或提交后的长度。
-- **事件与帧**：Rust 决定任务、事件路径、监听顺序和检查点。`Effect::handler` 的 0、1、2 分别表示普通监听器、常规处理器、五参数错误处理器。未捕获异常按 `defaultPrevented` 决定是否转发给父执行体。`FrameStep` 的观察记录由独立的 `DataReply` 持有至本步结束；成功包装后移交身份，提前退出只释放未消费的新对象。帧结束时回报完成状态。
+- **事件与帧**：Rust 决定任务、事件路径、监听顺序和检查点。`Effect::handler` 的 0、1、2 分别表示普通监听器、常规处理器、五参数错误处理器。未捕获异常按 `defaultPrevented` 决定是否转发给父执行体。`FrameStep` 的观察记录由独立的 `DataReply` 持有至本步结束；成功包装后移交身份，提前退出只释放未消费的新对象。帧结束时回报完成状态。`DataReply::EffectTask` 与 `EffectCommand::StoreSerialized`（`bindings_effect_task` / `bindings_serialized_payload`）支持宏任务效果派发与结构化克隆载荷写回；`DataReply::RejectionTask` 与 5 个通用 Promise 拒绝钩子（`bindings_promise_rejected` / `bindings_promise_handled` / `bindings_microtasks_completed` / `bindings_begin_rejection_event` / `bindings_finish_rejection`）在每 Context `RejectionKey()` Map 中固定活 Promise 句柄并在派发或 Realm 退役时释放。
 - **自定义元素**：`ServiceReply.reactions` 通知执行反应队列。Rust 通过 `ReactionStep` 下发属性名、读取条件、实参和同步事件动作，嵌套回调用独立批次。C++ 不维护成员路由。
 
 ## 内存和线程
@@ -81,7 +81,7 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 - `nr_engine_commit` 只安装文档快照。`bindings_begin_task` 选择目标 Realm 和任务，加载任务通过 `bindings_begin_load` / `bindings_load_step` / `bindings_end_load` 分步执行。独立的执行编号隔离嵌套调用。`LoadStep` 中源码、文件名和 DOM 关联只借用到下一次重入前，V8 在执行前完成转换。子 Context 挂载直接消费 Rust 预留的快照。`nr_engine_cancel_load` 中止本轮加载并清理对应脚本引用。
 - `nr_engine_resources` 通过同步 sink 借出 `EngineResourceCommand`：请求类型、票据、字符串跨度、header 表和正文跨度；取消使用独立类型。sink 只分离普通数据，借用结束后才提交网络，不能重入引擎。
 - `nr_engine_resource_complete` 在 owner 上借入 `EngineResourceResponse`。元数据仅在调用期间有效；正文使用 `EngineBuffer` 的不可变数据地址、长度、不透明 owner 和释放函数。Fetch/XHR 接收方通过清空输入的 buffer 取得所有权；失败、过期票据或无需保留的文档资源由调用方释放。保留的 Blob、切片和 clone 共享该快照，最后一次释放只调用分配 DLL 的释放函数。可写 JS ArrayBuffer 仍复制，不能直接共享可写内存。两个资源入口都不执行 JS。
-- Engine 资源线协议定义在 `src/abi/engine_resources.h` 和 `engine_resources.rs`。Bytes/Header/Command/Buffer/Response 分别为 16/32/192/32/112 字节；Rust 镜像由两侧直接包含同一源文件。View 生命周期和释放函数构成契约，不传 Rust Vec/Arc 布局。
+- Engine 资源线协议定义在 `src/abi/engine_resources.h` 和 `engine_resources.rs`。Bytes/Header/Command/Buffer/Response 分别为 16/32/192/32/112 字节；Rust 镜像由两侧直接包含同一源文件。新增 `NAVIGATE = 7`（`flags` 编码 `NAV_PUSH`/`NAV_REPLACE`/`NAV_RELOAD`/`NAV_TRAVERSE`，`url`/`referrer` 与 `source` 携带目标历史条目 ID）与 `URL_SYNC = 8`（同文档 URL 变更同步至 `State.url`）。View 生命周期和释放函数构成契约，不传 Rust Vec/Arc 布局。
 - `nr_engine_profile_create` 登记同步 Cookie 读写回调（`ReadCookies` 与 `WriteCookies`）。宿主通过共享引用保证不透明 Cookie 表地址在引擎会话销毁前有效；引擎不解引用该地址。读取按 URL 返回脚本可见 UTF-8 数据，宿主在调用输出 sink 前释放表锁，sink 只在本次调用中复制数据；写入同步借用 `(url, line)` UTF-8 跨度，由宿主按脚本规则（拦截 `HttpOnly` 与控制字符、按可信来源处理 `Secure`）更新 Cookie 表并在解锁后记录诊断日志。两者均不得调用 JS/Python 或触发 loader。
 
 ## 模块加载与求值

@@ -8,11 +8,12 @@ use crate::{
 };
 use pyv8c_web::{
     dom::tree::NodeId,
-    runtime::events::{MouseInfo, PointerInfo, UiInfo},
+    runtime::events::{ModifierState, MouseInfo, PointerInfo, UiInfo},
+    runtime::keys::KeySpec,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     slice,
@@ -27,6 +28,8 @@ struct RealmInput {
     last_target_token: Option<u64>,
     down_target_token: HashMap<i16, u64>,
     down_canceled: HashMap<i16, bool>,
+    pressed_keys: HashSet<String>,
+    dirty_value_token: Option<u64>,
 }
 
 #[derive(Default)]
@@ -37,6 +40,16 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn retire(&mut self, realm: u32) {
         self.realms.remove(&realm);
+    }
+
+    pub(crate) fn take_dirty_if(&mut self, realm: u32, token: u64) -> bool {
+        if let Some(st) = self.realms.get_mut(&realm)
+            && st.dirty_value_token == Some(token)
+        {
+            st.dirty_value_token = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -68,10 +81,7 @@ impl EventMeta {
             movement_y: self.movement_y,
             button: self.button,
             buttons: self.buttons,
-            alt_key: self.modifiers & 1 != 0,
-            ctrl_key: self.modifiers & 2 != 0,
-            meta_key: self.modifiers & 4 != 0,
-            shift_key: self.modifiers & 8 != 0,
+            modifiers: ModifierState::from_mask(self.modifiers),
         }
     }
 
@@ -123,6 +133,37 @@ pub(crate) enum InputCont {
         up_token: Option<u64>,
         down_token: Option<u64>,
     },
+    KeyDown {
+        realm: u32,
+        target_token: u64,
+        spec: KeySpec,
+        explicit_text: Option<String>,
+        modifiers: u8,
+    },
+    KeyPress {
+        realm: u32,
+        target_token: u64,
+        spec: KeySpec,
+        explicit_text: Option<String>,
+    },
+    BeforeInput {
+        realm: u32,
+        target_token: u64,
+        input_type: String,
+        data: Option<String>,
+        edit_kind: keyboard::PendingEdit,
+    },
+    KeyUp {
+        realm: u32,
+        target_token: u64,
+        code: String,
+    },
+    Wheel {
+        realm: u32,
+        target_token: u64,
+        delta_x: f64,
+        delta_y: f64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -172,6 +213,36 @@ enum Request {
         expected_token: Option<u64>,
         #[serde(default)]
         force: bool,
+    },
+    KeyDown {
+        key: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        modifiers: u8,
+    },
+    KeyUp {
+        key: String,
+        #[serde(default)]
+        modifiers: u8,
+    },
+    InsertText {
+        text: String,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        #[serde(default)]
+        modifiers: u8,
+    },
+    Focus {
+        expected_token: u64,
+    },
+    FocusAndFill {
+        expected_token: u64,
+        value: String,
     },
 }
 
@@ -254,6 +325,7 @@ fn node_label(session: &Session, node: NodeId) -> String {
 }
 
 mod continuation;
+mod keyboard;
 mod pointer;
 pub(crate) use continuation::continue_step;
 use pointer::*;
@@ -626,6 +698,33 @@ fn execute_input(session: &mut Session, realm: u32, raw: &str) -> Result<(Reply,
             };
             Ok((Reply::ok(), out))
         }
+        Request::KeyDown {
+            key,
+            text,
+            modifiers,
+        } => keyboard::handle_key_down(session, realm, doc, view, ts, key, text, modifiers),
+        Request::KeyUp { key, modifiers } => {
+            keyboard::handle_key_up(session, realm, doc, view, ts, key, modifiers)
+        }
+        Request::InsertText { text } => {
+            keyboard::handle_insert_text(session, realm, doc, view, ts, text)
+        }
+        Request::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            modifiers,
+        } => keyboard::handle_wheel(
+            session, realm, doc, view, ts, viewport, x, y, delta_x, delta_y, modifiers,
+        ),
+        Request::Focus { expected_token } => {
+            keyboard::handle_focus(session, realm, doc, expected_token)
+        }
+        Request::FocusAndFill {
+            expected_token,
+            value,
+        } => keyboard::handle_focus_and_fill(session, realm, doc, view, ts, expected_token, value),
     }
 }
 

@@ -110,7 +110,7 @@ void State::ClearRealmHandles(v8::Local<v8::Context> ctx) noexcept {
   const auto id = RealmId(ctx);
   contexts.erase(id);
   realm_modules.erase(id);
-  for (auto key : {LoadKey(), TimerKey(), ResolverKey(), FrameKey()})
+  for (auto key : {LoadKey(), TimerKey(), ResolverKey(), FrameKey(), RejectionKey()})
     ctx->SetEmbedderData(key, v8::Undefined(vm));
 }
 
@@ -127,10 +127,16 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
     throw std::runtime_error("Invalid IDL plan ABI");
   }
   RegisterModuleCallbacks(*this);
+  vm->SetPromiseRejectCallback(OnPromiseReject);
 }
 State::~State() {
   if (tracks_external) vm->RemoveGCEpilogueCallback(AfterGc, this);
   if (reported_bytes) external.Decrease(vm, reported_bytes);
+  vm->SetPromiseRejectCallback(nullptr);
+  if (microtask_queue) {
+    microtask_queue->RemoveMicrotasksCompletedCallback(OnMicrotasksCompleted, this);
+    microtask_queue = nullptr;
+  }
   realm_modules.clear();
   UnregisterModuleCallbacks(*this);
   contexts.clear();

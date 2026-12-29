@@ -552,6 +552,57 @@ class Mouse:
             self._page._page.submit_mouse_click(x, y, button, click_count, delay, timeout),
         )
 
+    def wheel(self, delta_x: float, delta_y: float, *, timeout: float = 30) -> None:
+        self._page._page.mouse_wheel(delta_x, delta_y, timeout)
+
+    def _wheel(
+        self, delta_x: float, delta_y: float, *, timeout: float = 30
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_mouse_wheel(delta_x, delta_y, timeout)
+        )
+
+
+class Keyboard:
+    def __init__(self, page: Page):
+        self._page = page
+
+    def down(self, key: str, *, timeout: float = 30) -> None:
+        self._page._page.keyboard_down(key, timeout)
+
+    def _down(self, key: str, *, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(self._page, self._page._page.submit_keyboard_down(key, timeout))
+
+    def up(self, key: str, *, timeout: float = 30) -> None:
+        self._page._page.keyboard_up(key, timeout)
+
+    def _up(self, key: str, *, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(self._page, self._page._page.submit_keyboard_up(key, timeout))
+
+    def press(self, key: str, *, delay: float = 0, timeout: float = 30) -> None:
+        self._page._page.keyboard_press(key, delay, timeout)
+
+    def _press(self, key: str, *, delay: float = 0, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_keyboard_press(key, delay, timeout)
+        )
+
+    def type(self, text: str, *, delay: float = 0, timeout: float = 30) -> None:
+        self._page._page.keyboard_type(text, delay, timeout)
+
+    def _type(self, text: str, *, delay: float = 0, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_keyboard_type(text, delay, timeout)
+        )
+
+    def insert_text(self, text: str, *, timeout: float = 30) -> None:
+        self._page._page.keyboard_insert_text(text, timeout)
+
+    def _insert_text(self, text: str, *, timeout: float = 30) -> OperationHandle[None]:
+        return OperationHandle(
+            self._page, self._page._page.submit_keyboard_insert_text(text, timeout)
+        )
+
 
 class Page:
     def __init__(self, profile: Profile, *, trace: bool | TraceConfig | None = None):
@@ -569,12 +620,17 @@ class Page:
         )
         self._state = _State.OPEN
         self._mouse = Mouse(self)
+        self._keyboard = Keyboard(self)
         self._lock = threading.RLock()
         self._closing = threading.Lock()
 
     @property
     def mouse(self) -> Mouse:
         return self._mouse
+
+    @property
+    def keyboard(self) -> Keyboard:
+        return self._keyboard
 
     @property
     def closed(self) -> bool:
@@ -722,6 +778,79 @@ class Page:
         return OperationHandle(
             self,
             self._page.submit_click(selector, button, click_count, delay, force, timeout),
+        )
+
+    def press(
+        self,
+        selector: str,
+        key: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        self._page.press(selector, key, delay, force, timeout)
+
+    def _press(
+        self,
+        selector: str,
+        key: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self,
+            self._page.submit_press(selector, key, delay, force, timeout),
+        )
+
+    def type(
+        self,
+        selector: str,
+        text: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        self._page.type_text(selector, text, delay, force, timeout)
+
+    def _type(
+        self,
+        selector: str,
+        text: str,
+        *,
+        delay: float = 0,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self,
+            self._page.submit_type_text(selector, text, delay, force, timeout),
+        )
+
+    def fill(
+        self,
+        selector: str,
+        value: str,
+        *,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> None:
+        self._page.fill(selector, value, force, timeout)
+
+    def _fill(
+        self,
+        selector: str,
+        value: str,
+        *,
+        force: bool = False,
+        timeout: float = 30,
+    ) -> OperationHandle[None]:
+        return OperationHandle(
+            self,
+            self._page.submit_fill(selector, value, force, timeout),
         )
 
     def submit(

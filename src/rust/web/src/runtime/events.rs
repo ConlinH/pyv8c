@@ -40,6 +40,48 @@ pub struct UiInfo {
     pub which: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModifierState {
+    pub ctrl_key: bool,
+    pub shift_key: bool,
+    pub alt_key: bool,
+    pub meta_key: bool,
+    pub alt_graph: bool,
+    pub caps_lock: bool,
+    pub fn_key: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
+    pub symbol: bool,
+}
+
+impl ModifierState {
+    pub fn from_mask(mask: u8) -> Self {
+        Self {
+            alt_key: mask & 1 != 0,
+            ctrl_key: mask & 2 != 0,
+            meta_key: mask & 4 != 0,
+            shift_key: mask & 8 != 0,
+            ..Self::default()
+        }
+    }
+
+    pub fn get(&self, key: &str) -> bool {
+        match key {
+            "Alt" => self.alt_key,
+            "Control" => self.ctrl_key,
+            "Meta" => self.meta_key,
+            "Shift" => self.shift_key,
+            "AltGraph" => self.alt_graph,
+            "CapsLock" => self.caps_lock,
+            "Fn" => self.fn_key,
+            "NumLock" => self.num_lock,
+            "ScrollLock" => self.scroll_lock,
+            "Symbol" => self.symbol,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct MouseInfo {
     pub client_x: f64,
@@ -54,22 +96,54 @@ pub struct MouseInfo {
     pub movement_y: i32,
     pub button: i16,
     pub buttons: u16,
-    pub ctrl_key: bool,
-    pub shift_key: bool,
-    pub alt_key: bool,
-    pub meta_key: bool,
+    pub modifiers: ModifierState,
 }
 
 impl MouseInfo {
     pub fn modifier_state(&self, key: &str) -> bool {
-        match key {
-            "Alt" => self.alt_key,
-            "Control" => self.ctrl_key,
-            "Meta" => self.meta_key,
-            "Shift" => self.shift_key,
-            _ => false,
+        self.modifiers.get(key)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct KeyboardInfo {
+    pub key: Vec<u16>,
+    pub code: Vec<u16>,
+    pub location: u32,
+    pub repeat: bool,
+    pub is_composing: bool,
+    pub char_code: i32,
+    pub key_code: i32,
+    pub modifiers: ModifierState,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct WheelInfo {
+    pub delta_x: f64,
+    pub delta_y: f64,
+    pub delta_z: f64,
+    pub delta_mode: u32,
+    pub wheel_delta_x: i32,
+    pub wheel_delta_y: i32,
+    pub momentum: bool,
+}
+
+impl WheelInfo {
+    pub fn wheel_delta(&self) -> i32 {
+        if self.wheel_delta_y != 0 {
+            self.wheel_delta_y
+        } else {
+            self.wheel_delta_x
         }
     }
+}
+
+#[derive(Clone, Default)]
+pub struct InputInfo {
+    pub data: Option<Vec<u16>>,
+    pub input_type: Vec<u16>,
+    pub is_composing: bool,
+    pub data_transfer: u64,
 }
 
 #[derive(Clone, Default)]
@@ -86,12 +160,28 @@ pub struct PointerInfo {
     pub is_primary: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct PopStateInfo {
+    pub has_ua_visual_transition: bool,
+}
+
+#[derive(Clone)]
+pub struct HashChangeInfo {
+    pub old_url: Vec<u16>,
+    pub new_url: Vec<u16>,
+}
+
 pub struct Event {
     pub progress: Option<Progress>,
     pub error: Option<ErrorInfo>,
     pub ui: Option<UiInfo>,
     pub mouse: Option<MouseInfo>,
     pub pointer: Option<PointerInfo>,
+    pub keyboard: Option<KeyboardInfo>,
+    pub wheel: Option<WheelInfo>,
+    pub input: Option<InputInfo>,
+    pub pop_state: Option<PopStateInfo>,
+    pub hash_change: Option<HashChangeInfo>,
     pub related_target: u64,
     pub synthetic_click: bool,
     pub time_stamp: f64,
@@ -275,6 +365,179 @@ pub fn pointer_event(
     obj
 }
 
+pub fn pop_state_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    time_stamp: f64,
+    has_ua_visual_transition: bool,
+) -> Object {
+    let mut obj = event_type(
+        "PopStateEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.time_stamp = time_stamp;
+        state.pop_state = Some(PopStateInfo {
+            has_ua_visual_transition,
+        });
+    }
+    obj
+}
+
+pub fn hash_change_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    time_stamp: f64,
+    old_url: Vec<u16>,
+    new_url: Vec<u16>,
+) -> Object {
+    let mut obj = event_type(
+        "HashChangeEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.time_stamp = time_stamp;
+        state.hash_change = Some(HashChangeInfo { old_url, new_url });
+    }
+    obj
+}
+
+pub fn keyboard_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    ui: UiInfo,
+    keyboard: KeyboardInfo,
+) -> Object {
+    let mut obj = event_type(
+        "KeyboardEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.ui = Some(ui);
+        state.keyboard = Some(keyboard);
+    }
+    obj
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn wheel_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    ui: UiInfo,
+    mouse: MouseInfo,
+    wheel: WheelInfo,
+    related_target: u64,
+) -> Object {
+    let mut obj = event_type(
+        "WheelEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.ui = Some(ui);
+        state.mouse = Some(mouse);
+        state.wheel = Some(wheel);
+        state.related_target = related_target;
+    }
+    obj
+}
+
+pub fn input_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    ui: UiInfo,
+    input: InputInfo,
+) -> Object {
+    let mut obj = event_type(
+        "InputEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.ui = Some(ui);
+        state.input = Some(input);
+    }
+    obj
+}
+
+pub fn promise_rejection_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    time_stamp: f64,
+) -> Object {
+    let mut obj = event_type(
+        "PromiseRejectionEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.time_stamp = time_stamp;
+    }
+    obj
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn init_keyboard_event(
+    event: &mut Object,
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    view: u64,
+    location: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+) -> bool {
+    if !init_event(event, kind, bubbles, cancelable) {
+        return false;
+    }
+    let Some(state) = event.borrow::<Event>("Event") else {
+        return false;
+    };
+    state.ui.get_or_insert_default().view = view;
+    let kb = state.keyboard.get_or_insert_default();
+    kb.location = location;
+    kb.modifiers.ctrl_key = ctrl;
+    kb.modifiers.alt_key = alt;
+    kb.modifiers.shift_key = shift;
+    kb.modifiers.meta_key = meta;
+    true
+}
+
 pub fn set_time_stamp(event: &mut Object, time_stamp: f64) {
     if let Some(state) = event.borrow::<Event>("Event") {
         state.time_stamp = time_stamp;
@@ -316,6 +579,11 @@ fn event_type(
             ui: None,
             mouse: None,
             pointer: None,
+            keyboard: None,
+            wheel: None,
+            input: None,
+            pop_state: None,
+            hash_change: None,
             related_target: 0,
             synthetic_click: false,
             time_stamp: 0.0,
@@ -752,5 +1020,89 @@ impl Dispatch {
         event.stopped = false;
         event.passive = false;
         !event.default_prevented
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_state_wheel_delta_and_init_keyboard_event() {
+        let mods = ModifierState {
+            ctrl_key: true,
+            caps_lock: true,
+            alt_graph: true,
+            fn_key: true,
+            num_lock: true,
+            scroll_lock: true,
+            symbol: true,
+            ..Default::default()
+        };
+        assert!(mods.get("Control"));
+        assert!(mods.get("CapsLock"));
+        assert!(mods.get("AltGraph"));
+        assert!(mods.get("Fn"));
+        assert!(mods.get("NumLock"));
+        assert!(mods.get("ScrollLock"));
+        assert!(mods.get("Symbol"));
+        assert!(!mods.get("Shift"));
+        assert!(!mods.get("Unknown"));
+
+        let w = WheelInfo {
+            delta_x: 50.0,
+            delta_y: -80.0,
+            wheel_delta_x: 50,
+            wheel_delta_y: -80,
+            ..Default::default()
+        };
+        assert_eq!(w.wheel_delta(), -80);
+        let wx = WheelInfo {
+            wheel_delta_x: 50,
+            ..Default::default()
+        };
+        assert_eq!(wx.wheel_delta(), 50);
+
+        let mut kb = keyboard_event(
+            &"keydown".encode_utf16().collect::<Vec<_>>(),
+            false,
+            false,
+            false,
+            UiInfo::default(),
+            KeyboardInfo {
+                key: "a".encode_utf16().collect(),
+                code: "KeyA".encode_utf16().collect(),
+                key_code: 65,
+                ..Default::default()
+            },
+        );
+        assert!(init_keyboard_event(
+            &mut kb,
+            &"keyup".encode_utf16().collect::<Vec<_>>(),
+            true,
+            true,
+            99,
+            2,
+            true,
+            true,
+            true,
+            true,
+        ));
+        let st = state(&kb).unwrap();
+        assert_eq!(st.kind, "keyup".encode_utf16().collect::<Vec<_>>());
+        assert!(st.bubbles && st.cancelable);
+        assert_eq!(st.ui.unwrap().view, 99);
+        assert_eq!(st.keyboard.as_ref().unwrap().location, 2);
+        assert!(st.keyboard.as_ref().unwrap().modifiers.meta_key);
+
+        let mut pr = promise_rejection_event(
+            &"unhandledrejection".encode_utf16().collect::<Vec<_>>(),
+            false,
+            true,
+            false,
+            12.5,
+        );
+        assert_eq!(pr.interface(), "PromiseRejectionEvent");
+        assert_eq!(state_mut(&mut pr).unwrap().time_stamp, 12.5);
     }
 }

@@ -10,7 +10,13 @@ pub(crate) fn dom_signature(
         ("Window" | "Document", "location", Action::Get) => Some(&[]),
         ("Window" | "Document", "location", Action::Set)
         | ("Location", "href", Action::Set)
+        | (
+            "Location",
+            "protocol" | "host" | "hostname" | "port" | "pathname" | "search",
+            Action::Set,
+        )
         | ("Location", "replace" | "assign", Action::Method) => Some(&[Param::UsvString]),
+        ("Location", "reload", Action::Method) => Some(&[]),
         (
             "WorkerLocation" | "Location",
             "origin" | "protocol" | "host" | "hostname" | "port" | "pathname" | "search" | "hash"
@@ -19,7 +25,7 @@ pub(crate) fn dom_signature(
         )
         | ("WorkerLocation" | "Location", "toString", Action::Method) => Some(&[]),
         ("Location", "hash", Action::Set) => Some(&[Param::UsvString]),
-        ("History", "length" | "state" | "scrollRestoration", Action::Get) => Some(&[]),
+        ("History", "scrollRestoration", Action::Get) => Some(&[]),
         ("History", "scrollRestoration", Action::Set) => Some(&[Param::Enum("ScrollRestoration")]),
         _ => None,
     }
@@ -52,29 +58,79 @@ impl crate::runtime::session::Session {
             } else {
                 window
             };
-            return if action == Action::Set {
-                self.navigate_location(caller, realm, args.first()?.text()?)
-            } else {
-                self.location(realm)
-            };
+            if action == Action::Set {
+                let caller = if caller == 0 { window } else { caller };
+                let Some(doc_node) = self.dom.loading.document_node(realm) else {
+                    return self.output(Value::Undefined);
+                };
+                return self.navigate_location(
+                    caller,
+                    realm,
+                    doc_node,
+                    args.first()?.text()?,
+                    pyv8c_web::dom::document::HistoryMode::Push,
+                );
+            }
+            return self.location(realm);
         }
         if interface == "Location" {
             let (realm, doc_node) = self.objects.get(&receiver)?.location_target()?;
             if action == Action::Set && key == "hash" {
-                if self.dom.loading.document_node(realm) == Some(doc_node)
-                    && let Some(url) = self.dom.location_url(realm)
-                {
-                    let mut address =
-                        pyv8c_web::primitives::values::Address::parse(url, None).ok()?;
-                    let value = args.first()?.text()?;
-                    address.write("hash", value, None).ok()?;
-                    let updated = String::from_utf16_lossy(&address.read("href")?);
-                    self.dom.tree.set_document_url(doc_node, updated)?;
+                return self.navigate_hash(realm, doc_node, args.first()?.text()?);
+            }
+            if action == Action::Method && key == "reload" {
+                return self.reload_location(realm, doc_node);
+            }
+            if action == Action::Set
+                && matches!(
+                    key,
+                    "protocol" | "host" | "hostname" | "port" | "pathname" | "search"
+                )
+            {
+                if self.dom.loading.document_node(realm) != Some(doc_node) {
+                    return self.output(Value::Undefined);
                 }
-                return self.output(Value::Undefined);
+                let Some(current) = self.dom.location_url(realm).map(str::to_owned) else {
+                    return self.output(Value::Undefined);
+                };
+                let value = args.first()?.text()?;
+                let updated =
+                    match pyv8c_web::runtime::history::SessionHistory::set_location_component(
+                        &current, key, value,
+                    ) {
+                        Ok(url) => url,
+                        Err(_) => {
+                            return self.output(Value::Throw(
+                                pyv8c_web::primitives::exception::DomException::new(
+                                    "Invalid URL component".into(),
+                                    "SyntaxError".into(),
+                                ),
+                            ));
+                        }
+                    };
+                let caller = if caller == 0 { realm } else { caller };
+                return self.navigate_location(
+                    caller,
+                    realm,
+                    doc_node,
+                    &updated,
+                    pyv8c_web::dom::document::HistoryMode::Push,
+                );
             }
             if action == Action::Set || matches!(key, "replace" | "assign") {
-                return self.navigate_location(caller, realm, args.first()?.text()?);
+                let caller = if caller == 0 { realm } else { caller };
+                let mode = if key == "replace" {
+                    pyv8c_web::dom::document::HistoryMode::Replace
+                } else {
+                    pyv8c_web::dom::document::HistoryMode::Push
+                };
+                return self.navigate_location(
+                    caller,
+                    realm,
+                    doc_node,
+                    args.first()?.text()?,
+                    mode,
+                );
             }
             let Some(url) = self
                 .dom
@@ -104,15 +160,13 @@ impl crate::runtime::session::Session {
         if interface == "History" {
             let doc = *self.dom.graph.histories.get(&receiver)?;
             let value = match (key, action) {
-                ("length", Action::Get) => Value::Number(1.0),
-                ("state", Action::Get) => Value::Null,
                 ("scrollRestoration", Action::Get) => {
-                    Value::Text(self.dom.loading.scroll_restoration(doc).into())
+                    Value::Text(self.history_scroll_restoration(doc).into())
                 }
                 ("scrollRestoration", Action::Set) => {
                     match args.first()?.text()? {
-                        "auto" => self.dom.loading.set_scroll_restoration(doc, "auto"),
-                        "manual" => self.dom.loading.set_scroll_restoration(doc, "manual"),
+                        "auto" => self.set_history_scroll_restoration(doc, "auto"),
+                        "manual" => self.set_history_scroll_restoration(doc, "manual"),
                         _ => {}
                     }
                     Value::Undefined

@@ -3,6 +3,7 @@ use super::{Session, abi, c_void, nr_engine_resource_complete, nr_engine_resourc
 pub(crate) struct Resource {
     pub ticket: u64,
     pub kind: u32,
+    pub flags: u32,
     pub inline: bool,
     pub url: String,
     pub method: String,
@@ -74,6 +75,7 @@ impl Session {
                 Some(Resource {
                     ticket: c.ticket,
                     kind: c.kind,
+                    flags: c.flags,
                     inline: c.flags & abi::INLINE != 0,
                     url: text(c.url)?,
                     method: text(c.method)?,

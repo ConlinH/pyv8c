@@ -620,8 +620,325 @@ impl NativePage {
             .map_err(operation_error)?;
         Ok(Pending(Kind::Ready(op)))
     }
-    #[cfg(feature = "navigation")]
-    #[pyo3(signature=(html, url="about:blank", timeout=30.0, wait_until="load"))]
+    #[pyo3(signature=(delta_x, delta_y, timeout=30.0))]
+    fn mouse_wheel(
+        &self,
+        py: Python<'_>,
+        delta_x: f64,
+        delta_y: f64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::MouseWheel {
+            delta_x: finite_coord(delta_x, "delta_x")?,
+            delta_y: finite_coord(delta_y, "delta_y")?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(delta_x, delta_y, timeout=30.0))]
+    fn submit_mouse_wheel(
+        &self,
+        py: Python<'_>,
+        delta_x: f64,
+        delta_y: f64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::MouseWheel {
+            delta_x: finite_coord(delta_x, "delta_x")?,
+            delta_y: finite_coord(delta_y, "delta_y")?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(key, timeout=30.0))]
+    fn keyboard_down(&self, py: Python<'_>, key: String, timeout: f64) -> PyResult<()> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyDown { key };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(key, timeout=30.0))]
+    fn submit_keyboard_down(&self, py: Python<'_>, key: String, timeout: f64) -> PyResult<Pending> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyDown { key };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(key, timeout=30.0))]
+    fn keyboard_up(&self, py: Python<'_>, key: String, timeout: f64) -> PyResult<()> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyUp { key };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(key, timeout=30.0))]
+    fn submit_keyboard_up(&self, py: Python<'_>, key: String, timeout: f64) -> PyResult<Pending> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyUp { key };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(key, delay=0.0, timeout=30.0))]
+    fn keyboard_press(
+        &self,
+        py: Python<'_>,
+        key: String,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyPress {
+            key,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(key, delay=0.0, timeout=30.0))]
+    fn submit_keyboard_press(
+        &self,
+        py: Python<'_>,
+        key: String,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::KeyPress {
+            key,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(text, delay=0.0, timeout=30.0))]
+    fn keyboard_type(
+        &self,
+        py: Python<'_>,
+        text: String,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::KeyType {
+            text,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(text, delay=0.0, timeout=30.0))]
+    fn submit_keyboard_type(
+        &self,
+        py: Python<'_>,
+        text: String,
+        delay: f64,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::KeyType {
+            text,
+            delay: delay_duration(delay)?,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(text, timeout=30.0))]
+    fn keyboard_insert_text(&self, py: Python<'_>, text: String, timeout: f64) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::InsertText { text };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(text, timeout=30.0))]
+    fn submit_keyboard_insert_text(
+        &self,
+        py: Python<'_>,
+        text: String,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::InsertText { text };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, key, delay=0.0, force=false, timeout=30.0))]
+    fn press(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        key: String,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::PressSelector {
+            selector,
+            key,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, key, delay=0.0, force=false, timeout=30.0))]
+    fn submit_press(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        key: String,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        if key.is_empty() {
+            return Err(PyValueError::new_err("key must not be empty"));
+        }
+        let spec = host::InputSpec::PressSelector {
+            selector,
+            key,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, text, delay=0.0, force=false, timeout=30.0))]
+    fn type_text(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        text: String,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::TypeSelector {
+            selector,
+            text,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, text, delay=0.0, force=false, timeout=30.0))]
+    fn submit_type_text(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        text: String,
+        delay: f64,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::TypeSelector {
+            selector,
+            text,
+            delay: delay_duration(delay)?,
+            force,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
+    #[pyo3(signature=(selector, value, force=false, timeout=30.0))]
+    fn fill(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        value: String,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<()> {
+        guard()?;
+        let spec = host::InputSpec::Fill {
+            selector,
+            value,
+            force,
+        };
+        let end = deadline(timeout)?;
+        py.detach(|| self.owner().input(spec, end))
+            .map_err(operation_error)
+    }
+    #[pyo3(signature=(selector, value, force=false, timeout=30.0))]
+    fn submit_fill(
+        &self,
+        py: Python<'_>,
+        selector: String,
+        value: String,
+        force: bool,
+        timeout: f64,
+    ) -> PyResult<Pending> {
+        guard()?;
+        let spec = host::InputSpec::Fill {
+            selector,
+            value,
+            force,
+        };
+        let end = deadline(timeout)?;
+        let op = py
+            .detach(|| self.owner().submit_input(spec, end))
+            .map_err(operation_error)?;
+        Ok(Pending(Kind::Ready(op)))
+    }
     fn set_content(
         &self,
         py: Python<'_>,

@@ -26,7 +26,7 @@ use arena::{Arena, Document, LiveNode};
 pub use arena::{CustomElementState, NodeId, NsAttr, ShadowMode, SlotAssignment};
 pub use collection::{Collection, Filter};
 pub use create::is_valid_custom_element_name;
-pub use forms::{FormSubmitError, Validity};
+pub use forms::{FormSubmitError, TextEdit, Validity};
 pub use parser::Parser;
 pub use records::{Mutation, MutationKind};
 pub use resources::ResourceChange;
@@ -1087,6 +1087,51 @@ impl Tree {
             let doc = self[node].document;
             self.clear_layout(doc);
         }
+    }
+    pub fn wheel_scroll(
+        &mut self,
+        target: NodeId,
+        viewport: Option<style::Viewport>,
+        delta_x: f64,
+        delta_y: f64,
+    ) -> Option<NodeId> {
+        if !self.contains_id(target) || !self.connected(target) {
+            return None;
+        }
+        let dx = if delta_x.is_finite() { delta_x } else { 0.0 };
+        let dy = if delta_y.is_finite() { delta_y } else { 0.0 };
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
+        for node in self.shadow_including_ancestors(target) {
+            if self[node].kind != 1 {
+                continue;
+            }
+            let max_x = self.max_scroll(node, viewport, false);
+            let max_y = self.max_scroll(node, viewport, true);
+            if max_x <= 0.0 && max_y <= 0.0 {
+                continue;
+            }
+            let (cur_x, cur_y) = self
+                .scroll_offsets
+                .get(&node)
+                .copied()
+                .unwrap_or((0.0, 0.0));
+            let next_x = (cur_x + dx).clamp(0.0, max_x);
+            let next_y = (cur_y + dy).clamp(0.0, max_y);
+            let moved_x = dx != 0.0 && next_x != cur_x;
+            let moved_y = dy != 0.0 && next_y != cur_y;
+            if moved_x || moved_y {
+                if moved_x {
+                    self.set_scroll_offset(node, viewport, false, next_x);
+                }
+                if moved_y {
+                    self.set_scroll_offset(node, viewport, true, next_y);
+                }
+                return Some(node);
+            }
+        }
+        None
     }
     fn max_scroll(
         &mut self,

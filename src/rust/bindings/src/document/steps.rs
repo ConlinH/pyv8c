@@ -24,6 +24,7 @@ pub(super) enum Operation {
     DomContentLoaded(Realm),
     Load(Realm),
     Finish(Realm),
+    Effect(Realm, u64),
 }
 #[derive(Default)]
 pub(super) struct Run {
@@ -52,6 +53,7 @@ enum Action {
     CompileModule,
     EvaluateModule,
     SettleImport,
+    Effect,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -165,7 +167,7 @@ impl Session {
         let dom = &mut self.dom;
         let waiting = dom.loading.waiting(realm);
         let doc = dom.loading.documents.get_mut(&realm)?;
-        if let Some((frame, id, result)) = doc.commits.pop_front() {
+        if let Some((frame, id, result, history_mode)) = doc.commits.pop_front() {
             if let Some(child) = dom
                 .loading
                 .frames
@@ -180,6 +182,7 @@ impl Session {
                             parent: realm,
                             node: frame,
                             snapshot,
+                            history_mode,
                         },
                         old,
                     ));
@@ -465,6 +468,12 @@ impl Session {
                         run.push(Dispatch(parent, node, c"load"));
                     }
                 }
+                Effect(realm, task_id) => {
+                    return Some(Step {
+                        target: task_id,
+                        ..Step::new(Action::Effect, realm)
+                    });
+                }
             }
         }
         Some(Step::default())
@@ -482,6 +491,14 @@ extern "C" fn bindings_begin_load(s: &mut Session, origin: Realm, nested: bool) 
                     .drain(..)
                     .rev()
                     .map(|change| Operation::Discover(change, false)),
+            );
+            run.todo.extend(
+                s.dom
+                    .loading
+                    .sync_effects
+                    .drain(..)
+                    .rev()
+                    .map(|(r, id)| Operation::Effect(r, id)),
             );
         } else {
             run.push(Operation::Pump(origin));

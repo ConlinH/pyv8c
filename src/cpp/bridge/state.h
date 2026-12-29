@@ -91,6 +91,8 @@ struct State {
   int LoadKey() const { return RealmKey() + 5; }
   int ObserverKey() const { return RealmKey() + 3; }
   int FrameKey() const { return RealmKey() + 6; }
+  int RejectionKey() const { return RealmKey() + 7; }
+  v8::MicrotaskQueue* microtask_queue = nullptr;
   bool EnsureBrand(v8::Local<v8::Context>, Id);
   bool GlobalReceiver(const Slot&, v8::Local<v8::Object>, v8::Local<v8::Context>&) const;
   void Service(Id, const Info&);

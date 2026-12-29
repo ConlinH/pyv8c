@@ -1,6 +1,7 @@
 //! Effect adapters own no V8 values: callbacks and wrapper associations stay in V8.
 use crate::runtime::objects::Cleanup;
 pub(crate) mod abort;
+pub(crate) mod rejections;
 use crate::bridge::commands::{self, Command, Op};
 use crate::diagnostics::{Reporter, runtime_log};
 
@@ -26,6 +27,9 @@ pub(crate) struct Effects {
     pub(crate) clicking: HashSet<pyv8c_web::dom::tree::NodeId>,
     pub(crate) constructing_form: HashSet<pyv8c_web::dom::tree::NodeId>,
     continuations: HashMap<u64, Continuation>,
+    tasks: HashMap<u64, (u32, Vec<Command>)>,
+    serialized_payloads: HashMap<u64, (Option<Vec<u8>>, u64)>,
+    payload_buf: Vec<u8>,
     text_buf: Vec<u16>,
 }
 
@@ -75,7 +79,20 @@ impl Effects {
         self.pending_commands.remove(&id);
         self.dispatches.remove(&id);
         self.pending_resets.remove(&id);
+        self.serialized_payloads.remove(&id);
         self.signals.release(id);
+    }
+    pub(crate) fn queue_task(&mut self, realm: u32, cmds: Vec<Command>) -> u64 {
+        self.next_cont = self.next_cont.wrapping_add(1).max(1);
+        let id = self.next_cont;
+        self.tasks.insert(id, (realm, cmds));
+        id
+    }
+    pub(crate) fn set_serialized_payload(&mut self, obj: u64, bytes: Option<Vec<u8>>, token: u64) {
+        self.serialized_payloads.insert(obj, (bytes, token));
+    }
+    pub(crate) fn retire_realm(&mut self, realm: u32) {
+        self.tasks.retain(|_, (owner, _)| *owner != realm);
     }
     pub(crate) fn alloc_cont(&mut self, cont: Continuation) -> u64 {
         self.next_cont = self.next_cont.wrapping_add(1).max(1);
@@ -168,11 +185,50 @@ pub(crate) fn begin(
         ),
         Effect::Handler => {
             let name = key.strip_prefix("on")?;
-            let output = target::handler(session, receiver, name, call.action, args.present != 0);
-            if name == "message" && args.present != 0 {
-                session.messages.start(receiver);
+            let (target_handle, forwarded) =
+                if matches!(owner, "HTMLBodyElement" | "HTMLFrameSetElement")
+                    && matches!(
+                        name,
+                        "popstate" | "hashchange" | "unhandledrejection" | "rejectionhandled"
+                    )
+                {
+                    let Some(node) = session.dom.node_id(receiver) else {
+                        return Some(if call.action == Action::Get {
+                            Output::new(Kind::Handler, 0)
+                        } else {
+                            Output::default()
+                        });
+                    };
+                    let doc = session.dom.tree.document(node);
+                    let Some(realm) = session.dom.loading.owner(doc) else {
+                        return Some(if call.action == Action::Get {
+                            Output::new(Kind::Handler, 0)
+                        } else {
+                            Output::default()
+                        });
+                    };
+                    let Some((window_handle, _)) =
+                        session.timelines.get(&realm).and_then(|t| t.window)
+                    else {
+                        return Some(if call.action == Action::Get {
+                            Output::new(Kind::Handler, 0)
+                        } else {
+                            Output::default()
+                        });
+                    };
+                    (window_handle, window_handle)
+                } else {
+                    (receiver, 0)
+                };
+            let mut output =
+                target::handler(session, target_handle, name, call.action, args.present != 0)?;
+            if forwarded != 0 {
+                output.related = forwarded;
             }
-            output
+            if name == "message" && args.present != 0 {
+                session.messages.start(target_handle);
+            }
+            Some(output)
         }
         Effect::Registry => session.custom_elements_effect(
             owner,
@@ -192,6 +248,45 @@ pub(crate) fn begin(
         // HTMLElement super construction has its own engine continuation.
         Effect::Super => None,
     }
+}
+#[unsafe(no_mangle)]
+extern "C" fn bindings_effect_task(session: &mut Session, id: u64, out: *mut Output) -> bool {
+    reply(out, || {
+        let (_, cmds) = session.effects.tasks.remove(&id)?;
+        Some(session.effects.store_commands(cmds))
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bindings_serialized_payload(
+    session: &mut Session,
+    object: u64,
+    bytes: *mut *const u8,
+    len: *mut usize,
+    token: *mut u64,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some((opt_bytes, tok)) = session.effects.serialized_payloads.remove(&object) else {
+            return false;
+        };
+        if bytes.is_null() || len.is_null() || token.is_null() {
+            return false;
+        }
+        session.effects.payload_buf.clear();
+        if let Some(data) = opt_bytes {
+            session.effects.payload_buf = data;
+        }
+        unsafe {
+            *bytes = if session.effects.payload_buf.is_empty() {
+                std::ptr::null()
+            } else {
+                session.effects.payload_buf.as_ptr()
+            };
+            *len = session.effects.payload_buf.len();
+            *token = tok;
+        }
+        true
+    }))
+    .unwrap_or(false)
 }
 #[unsafe(no_mangle)]
 extern "C" fn bindings_effect_continue(

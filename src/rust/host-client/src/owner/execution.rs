@@ -137,6 +137,16 @@ pub(super) fn run(
             }
             break;
         };
+        if ran_script
+            && matches!(session.task_wait(), TaskWait::Resources)
+            && !resources::drain(session, shared, settings)
+        {
+            State::stop(shared);
+            if let Some(waiting) = waiting {
+                waiting.complete(Err(Error::Closed));
+            }
+            break;
+        }
         if let Some(waiting) = waiting {
             shared.lock().unwrap().forget_ticket(job.id);
             waiting.complete(if job.deadline.is_some_and(|end| end <= Instant::now()) {
@@ -285,6 +295,43 @@ pub(super) fn next_job(
                 {
                     State::stop(shared);
                     return None;
+                }
+                continue;
+            }
+            #[cfg(feature = "navigation")]
+            Message::ScriptCommit(id, document, cancel, started, deadline) => {
+                let state = shared.lock().unwrap();
+                state.pending.as_ref()?;
+                if !state.current(id) {
+                    continue;
+                }
+                let (outcome, state) = execute(shared, state, session, id, || {
+                    Load::commit(
+                        session,
+                        id,
+                        *document,
+                        &cancel,
+                        started,
+                        deadline,
+                        LoadState::Load,
+                    )
+                });
+                drop(state);
+                match outcome {
+                    Ok(Ok((meta, load))) => {
+                        let (_, keep) =
+                            State::committed(shared, meta, LoadState::Commit, Some(load), Some(id));
+                        if !keep {
+                            session.cancel_load();
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        State::abort(shared, id, error);
+                    }
+                    Err(_) => {
+                        State::stop(shared);
+                        return None;
+                    }
                 }
                 continue;
             }
@@ -442,8 +489,8 @@ pub(super) fn run_task(
     let loading: Option<(OperationId, Instant)> = None;
     let (id, deadline, watch) = if let Some((id, deadline)) = loading {
         // Never start JS after cancellation, even when the wakeup is queued
-        // behind a delivery. Reuse goto's original watchdog through load.
-        if !state.jobs.contains_key(&id) {
+        // behind a delivery. Reuse goto's or script navigation's active ticket.
+        if !state.current(id) {
             return true;
         }
         if Instant::now() >= deadline {

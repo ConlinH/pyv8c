@@ -25,6 +25,7 @@ pub(crate) struct Loading {
     frames: HashMap<NodeId, Child>,
     mounting: Option<Mount>,
     changes: Vec<ResourceChange>,
+    pub(crate) sync_effects: VecDeque<(Realm, u64)>,
     runs: HashMap<u64, Run>,
     pub(crate) outgoing: Vec<crate::bridge::resources::Command>,
     requests: HashMap<Ticket, (Realm, Destination)>,
@@ -33,7 +34,7 @@ pub(crate) struct Loading {
 enum Destination {
     Script(String),
     Style(NodeId),
-    Frame(NodeId),
+    Frame(NodeId, pyv8c_web::dom::document::HistoryMode),
 }
 enum Phase {
     Parsing(Parser),
@@ -52,14 +53,22 @@ struct Document {
     token: Realm,
     origin: String,
     referrer: String,
+    document_referrer: String,
+    document_id: u64,
+    history_entry_id: u64,
+    completely_loaded: bool,
     window_name: String,
-    scroll_restoration: &'static str,
     allow_scripts: bool,
     phase: Phase,
     scripts: Scripts,
     stylesheets: Stylesheets,
     current: Vec<NodeId>,
-    commits: VecDeque<(NodeId, Ticket, Option<Snapshot>)>,
+    commits: VecDeque<(
+        NodeId,
+        Ticket,
+        Option<Snapshot>,
+        pyv8c_web::dom::document::HistoryMode,
+    )>,
     notify_dom_content_loaded: bool,
     notify: bool,
 }
@@ -88,6 +97,7 @@ impl Document {
             return false;
         }
         self.phase = Phase::Idle;
+        self.completely_loaded = true;
         self.notify = self.parent.is_none();
         true
     }
@@ -114,18 +124,30 @@ impl DomState {
     }
     pub(crate) fn collect_resources(&mut self) -> bool {
         self.loading.changes = self.tree.take_resource_changes();
-        !self.loading.changes.is_empty()
+        !self.loading.changes.is_empty() || !self.loading.sync_effects.is_empty()
     }
-    pub(crate) fn mount(&mut self, realm: Realm, snapshot: Option<Snapshot>) -> Option<NodeId> {
-        let (snapshot, parent) = if let Some(snapshot) = snapshot {
-            (snapshot, None)
+    pub(crate) fn mount(
+        &mut self,
+        realm: Realm,
+        snapshot: Option<Snapshot>,
+        history: &mut crate::api::window::history::State,
+    ) -> Option<NodeId> {
+        let (snapshot, parent, frame_history_mode) = if let Some(snapshot) = snapshot {
+            (snapshot, None, None)
         } else {
             let mount = self.loading.mounting.take()?;
-            (mount.snapshot, Some((mount.parent, mount.node)))
+            (
+                mount.snapshot,
+                Some((mount.parent, mount.node)),
+                Some(mount.history_mode),
+            )
         };
         let url = snapshot.url.clone();
         let mut origin = resolve(&url, None).ok()?.origin().ascii_serialization();
         let mut referrer = url.clone();
+        let doc_referrer = snapshot.referrer.clone();
+        let history_mode = snapshot.history_mode;
+        let history_target_id = snapshot.history_target_id;
         let mut root = realm;
         let mut allow_scripts = true;
         let mut inherited = None;
@@ -162,6 +184,42 @@ impl DomState {
                 .map_or(realm, |d| d.token)
         };
         let initial = snapshot.initial;
+        let (document_id, history_entry_id, window_name) = if let Some((_, frame)) = parent {
+            let push =
+                !initial && frame_history_mode == Some(pyv8c_web::dom::document::HistoryMode::Push);
+            let (doc_id, entry_id) =
+                history
+                    .inner
+                    .commit_frame(frame.key(), url.clone(), doc_referrer.clone(), push);
+            (doc_id, entry_id, String::new())
+        } else {
+            history.pending_top_nav = None;
+            let (doc_id, entry_id) = if initial {
+                history.top_window_name = (String::new(), String::new());
+                history.inner.reset_initial_blank(url.clone())
+            } else {
+                history.inner.commit_top(
+                    url.clone(),
+                    doc_referrer.clone(),
+                    history_mode,
+                    history_target_id,
+                )
+            };
+            let wname = if !initial && origin != "null" && history.top_window_name.0 == origin {
+                history.top_window_name.1.clone()
+            } else {
+                history.top_window_name = (
+                    if origin == "null" {
+                        String::new()
+                    } else {
+                        origin.clone()
+                    },
+                    String::new(),
+                );
+                String::new()
+            };
+            (doc_id, entry_id, wname)
+        };
         let (node, phase) = if initial {
             let node = self.tree.mount(snapshot);
             self.tree.ready(node, 2)?;
@@ -194,8 +252,11 @@ impl DomState {
                 token,
                 origin,
                 referrer,
-                window_name: String::new(),
-                scroll_restoration: "auto",
+                document_referrer: doc_referrer,
+                document_id,
+                history_entry_id,
+                completely_loaded: initial,
+                window_name,
                 allow_scripts,
                 phase,
                 scripts: Default::default(),
@@ -228,6 +289,26 @@ impl Loading {
     }
     pub(crate) fn document_node(&self, realm: Realm) -> Option<NodeId> {
         self.documents.get(&realm).map(|d| d.node)
+    }
+    pub(crate) fn document_history(&self, realm: Realm) -> Option<(u64, u64)> {
+        let d = self.documents.get(&realm)?;
+        Some((d.document_id, d.history_entry_id))
+    }
+    pub(crate) fn set_history_entry_id(&mut self, realm: Realm, entry_id: u64) {
+        if let Some(d) = self.documents.get_mut(&realm) {
+            d.history_entry_id = entry_id;
+        }
+    }
+    pub(crate) fn completely_loaded(&self, realm: Realm) -> bool {
+        self.documents
+            .get(&realm)
+            .is_some_and(|d| d.completely_loaded)
+    }
+    pub(crate) fn frame_by_key(&self, frame_key: u64) -> Option<(NodeId, Realm)> {
+        self.frames
+            .iter()
+            .find(|(node, _)| node.key() == frame_key)
+            .map(|(&node, child)| (node, child.parent))
     }
     pub(crate) fn token(&self, realm: Realm) -> Option<u32> {
         self.documents.get(&realm).map(|d| d.token)
@@ -284,18 +365,6 @@ impl Loading {
             doc.window_name = name;
         }
     }
-    pub(crate) fn scroll_restoration(&self, doc: NodeId) -> &'static str {
-        self.owner(doc)
-            .and_then(|realm| self.documents.get(&realm))
-            .map_or("auto", |d| d.scroll_restoration)
-    }
-    pub(crate) fn set_scroll_restoration(&mut self, doc: NodeId, mode: &'static str) {
-        if let Some(realm) = self.owner(doc)
-            && let Some(entry) = self.documents.get_mut(&realm)
-        {
-            entry.scroll_restoration = mode;
-        }
-    }
     pub(crate) fn document_domain(&self, tree: &pyv8c_web::dom::tree::Tree, doc: NodeId) -> String {
         let Some(realm) = self.owner(doc) else {
             return tree.document_inherited_domain(doc).to_owned();
@@ -316,9 +385,15 @@ impl Loading {
         let Some(realm) = self.owner(doc) else {
             return String::new();
         };
-        let Some((parent, _)) = self.documents.get(&realm).and_then(|d| d.parent) else {
+        let Some(entry) = self.documents.get(&realm) else {
             return String::new();
         };
+        let Some((parent, _)) = entry.parent else {
+            return entry.document_referrer.clone();
+        };
+        if !entry.document_referrer.is_empty() {
+            return entry.document_referrer.clone();
+        }
         let Some(pdoc) = self.documents.get(&parent) else {
             return String::new();
         };
@@ -405,6 +480,7 @@ impl Loading {
             return;
         };
         tree.clear_layout(doc.node);
+        self.sync_effects.retain(|(r, _)| *r != realm);
         if let Some((_, frame)) = doc.parent {
             self.stop_requests(realm);
             if self
@@ -454,11 +530,12 @@ impl Loading {
                     doc.scripts.complete(ticket, source);
                 }
             }
-            Destination::Frame(node) => {
+            Destination::Frame(node, history_mode) => {
                 let snapshot = response
                     .and_then(|_| serde_json::from_slice::<Snapshot>(body).ok())
                     .filter(Snapshot::is_valid);
-                doc.commits.push_back((node, ticket, snapshot));
+                doc.commits
+                    .push_back((node, ticket, snapshot, history_mode));
             }
         }
         true
@@ -525,7 +602,7 @@ unsafe extern "C" fn bindings_mount(
             s.dom.graph.links.clear();
             let id = s
                 .dom
-                .mount(realm, snapshot)
+                .mount(realm, snapshot, &mut s.history)
                 .ok_or(Failure::Contract("document mount"))?;
             crate::diagnostics::runtime_log!(Reporter::for_session(s), 1, "document.mounted", {"realm":realm,"document":format!("{id:?}"),"iframe":child});
             *out = s.expose(id).ok_or(Failure::Contract("document wrapper"))?;

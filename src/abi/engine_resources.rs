@@ -51,7 +51,13 @@ pub const STYLE: u32 = 3;
 pub const FRAME: u32 = 4;
 pub const SRCDOC: u32 = 5;
 pub const WORKER: u32 = 6;
+pub const NAVIGATE: u32 = 7;
+pub const URL_SYNC: u32 = 8;
 pub const INLINE: u32 = 1;
+pub const NAV_PUSH: u32 = 0;
+pub const NAV_REPLACE: u32 = 1;
+pub const NAV_RELOAD: u32 = 2;
+pub const NAV_TRAVERSE: u32 = 3;
 
 #[repr(C)]
 #[derive(Default)]

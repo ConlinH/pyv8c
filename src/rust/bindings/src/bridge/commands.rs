@@ -16,6 +16,7 @@ pub(crate) enum Op {
     Unsubscribe,
     DispatchEvent,
     Continue,
+    StoreSerialized,
 }
 #[repr(C)]
 pub(crate) struct Command {
@@ -69,6 +70,19 @@ pub(crate) fn continue_cmd(token: u64) -> Command {
         object: 0,
         value: token,
         name: std::ptr::null(),
+    }
+}
+pub(crate) fn store_serialized_cmd(
+    object: u64,
+    cache_holder: u64,
+    cache_key: *const std::ffi::c_char,
+) -> Command {
+    Command {
+        op: Op::StoreSerialized,
+        destination: 0,
+        object,
+        value: cache_holder,
+        name: cache_key,
     }
 }
 impl Command {
