@@ -18,6 +18,8 @@ python -m tools.idl.audit --archive idls/154.0.8030.0.zip --output build/runtime
 
 ## 生成定义包
 
+尚未生成 Blink 绑定时，先按[上游构建指南](../upstream/README.md)执行 `python -m tools.upstream chromium`，再使用它输出的提取命令。下面的无参命令适用于已备好 `out/Idl154Fresh` 的源码树。
+
 ```powershell
 python -m tools.idl.build
 python -m tools.idl.build --check

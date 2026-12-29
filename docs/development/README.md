@@ -5,6 +5,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [架构与职责边界](ARCHITECTURE.md) | 数据流、状态所有权、调度、生命周期和不能越过的边界 |
+| [准备 V8 与 Chromium](../../tools/upstream/README.md) | 获取上游源码、构建 V8 SDK、生成 Blink 绑定及检查已有产物 |
 | [开发规范与构建验收](DEVELOPMENT.md) | 目录放置、依赖准备、增量构建、SDK 与同一 wheel 的 3.15/3.11 验收 |
 | [原生 ABI 与所有权](ABI.md) | 跨 DLL 布局、借用、分配释放和版本规则 |
 | [IDL 定义与绑定](IDL.md) | 归档格式、签名链接、定义生成及精确版本 Chrome 对照 |

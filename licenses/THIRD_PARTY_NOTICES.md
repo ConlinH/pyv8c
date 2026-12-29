@@ -5,7 +5,7 @@
 - **本项目自研的 Python、Rust 与 C++ 源码**采用 [MIT License](LICENSE)，版权归 `Copyright (c) 2026 ConlinH and pyv8c contributors`。
 - 本文件、`LICENSE` 和 `third_party_licenses/` 中的许可原文通过 `pyproject.toml` 进入 wheel。
 - MIT 只要求保留版权与许可声明；但 **V8 与 Chromium 的 BSD-3-Clause 明确要求二进制分发时在随附文档或其他材料中复制版权声明、条件列表与免责声明**，因此本文件必须随 wheel 一同分发，不可只放在网页上。
-- 下文的版本号来自归档的 `legacy/CHROMIUM_VERSION` 与 `legacy/pyv8/V8_VERSION`；使用外部 V8 或自定义 ICU 数据构建时，必须另行核对实际版本及其许可。Python 依赖以实际安装环境为准。
+- Chromium 默认版本见 `idls/default.txt`，V8 SDK 默认版本见 `tools/upstream/v8.py`。使用外部 V8 或自定义 ICU 数据构建时，必须另行核对实际版本及其许可。Python 依赖以实际安装环境为准。
 
 Rust 依赖版本以根目录 Cargo.lock 为准，包括 PyO3、wreq、btls、http2、netty 和 Tokio。btls-sys 使用其 Git 子模块指定的 BoringSSL。公开发布前需核对实际静态链接依赖、V8 SDK 和 ICU 数据的声明。
 
@@ -17,8 +17,8 @@ TLS 证书压缩（RFC 8879）使用 `brotli` 9.1.3（BSD-3-Clause AND MIT）、
 
 ## 1. V8 JavaScript 引擎
 
-- **组件**：V8 静态库（`libv8_monolith` / `v8_monolith.lib`），由 `pyv8/v8_build.py` 构建并静态链接进 `pyv8c.pyv8` 原生扩展。
-- **版本**：15.4.68（见 `pyv8/V8_VERSION`）。
+- **组件**：V8 静态库（`libv8_monolith` / `v8_monolith.lib`），由 `python -m tools.upstream v8` 构建并静态链接进 `pyv8c_engine`。
+- **版本**：15.4.68。
 - **许可**：BSD 3-Clause "New" or "Revised" License（`BSD-3-Clause`）。
 - **版权**：Copyright 2014, the V8 project authors. All rights reserved.
 - **上游原文**：<https://chromium.googlesource.com/v8/v8.git/+/main/LICENSE>
@@ -50,13 +50,13 @@ V8 源码树各子目录下的 `LICENSE` 文件包含更细的第三方信息，
 
 ## 2. Chromium / Blink Web IDL 基线
 
-- **组件**：默认包内 `pyv8c/pyv8c/idl/idl.zip`，以及 `idls/`、`docs/` 中由 Chromium Web IDL 定义生成的接口规格。`CHROMIUM_VERSION` 记录默认基线。
+- **组件**：包内 `pyv8c/idl/idl.zip` 和源码仓库 `idls/` 中由 Chromium Web IDL 定义生成的接口规格。
 - **基线版本**：默认 `idl.zip` 为 Chromium 154.0.8030.0。
-- **可选档案**：`pyv8c/pyv8c/idl/idl-158.0.8127.36.zip` 与 `pyv8c/idls/158.0.8127.36.zip` 是 Chromium 158.0.8127.36 的同类 IDL 提取，随包分发。只有调用方传入打包的 Mac 环境档案、且未另给 `idl_path` 时才使用。许可与版权和默认基线相同。
+- **可选档案**：源码仓库中的 `idls/145.0.7632.162.zip` 来自 Chromium 145.0.7632.162。
 - **许可**：BSD 3-Clause "New" or "Revised" License（`BSD-3-Clause`）。
 - **版权**：Copyright 2015 The Chromium Authors；其他文件可能携带各自的版权声明。
 - **上游原文**：<https://chromium.googlesource.com/chromium/src/+/main/LICENSE>
-- **固定版本原文**：[CHROMIUM-LICENSE.txt](third_party_licenses/CHROMIUM-LICENSE.txt)，来自 Chromium 154.0.8030.0。158 档案沿用同一份许可文本。
+- **固定版本原文**：[CHROMIUM-LICENSE.txt](third_party_licenses/CHROMIUM-LICENSE.txt)，来自 Chromium 154.0.8030.0。
 
 这里的 IDL 数据是从 Chromium/Blink 接口定义提取、整理出的规格信息；保留上游版权和许可声明供下游核对。
 
@@ -68,13 +68,13 @@ V8 源码树各子目录下的 `LICENSE` 文件包含更细的第三方信息，
 
 ## 3. ICU 数据文件
 
-- **组件**：`pyv8c/pyv8c/pyv8/icudtl.dat`，随 wheel 分发的 ICU 数据。
+- **组件**：`pyv8c/icudtl.dat`，随 wheel 分发的 ICU 数据。
 - **许可及版权**：固定 V8 15.4.68 构建树中 ICU 78.2 的完整文本见 [ICU-LICENSE.txt](third_party_licenses/ICU-LICENSE.txt)。
 - **上游原文**：<https://github.com/unicode-org/icu/blob/main/icu4c/LICENSE> 与 <https://www.unicode.org/license.txt>
 
 该数据文件由 V8 构建链带入；外部数据或不同构建可能使用其他版本，应携带该构建实际使用的许可文件。
 
-构建 V8 时还要打上 `pyv8/patches/icu-thread-datetime.patch`。补丁只给 `TimeZone::createDefault` 和 `Locale::getDefault` 增加线程局部覆盖，不替换 `icudtl.dat`，也不改 ICU 版本。许可仍是上面的 ICU 许可。
+构建 V8 时使用 `tools/upstream/patches/icu-thread-datetime.patch`。补丁给 `TimeZone::createDefault` 和 `Locale::getDefault` 增加线程局部覆盖，不替换 `icudtl.dat`，也不改 ICU 版本。许可仍是上面的 ICU 许可。
 
 ---
 

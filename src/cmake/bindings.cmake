@@ -1,6 +1,11 @@
 find_program(CARGO cargo REQUIRED)
-find_program(LLVM_AR llvm-ar HINTS "${V8_ROOT}/third_party/llvm-build/Release+Asserts/bin" REQUIRED)
-find_program(LLVM_OBJCOPY llvm-objcopy HINTS "${V8_ROOT}/third_party/llvm-build/Release+Asserts/bin" REQUIRED)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_program(LLVM_AR NAMES llvm-ar ar REQUIRED)
+  find_program(LLVM_OBJCOPY NAMES llvm-objcopy objcopy REQUIRED)
+else()
+  find_program(LLVM_AR llvm-ar HINTS "${V8_ROOT}/third_party/llvm-build/Release+Asserts/bin" REQUIRED)
+  find_program(LLVM_OBJCOPY llvm-objcopy HINTS "${V8_ROOT}/third_party/llvm-build/Release+Asserts/bin" REQUIRED)
+endif()
 set(rust_target "${CMAKE_CURRENT_BINARY_DIR}/rust")
 if(WIN32)
   set(rust_triple "x86_64-pc-windows-msvc")
@@ -18,13 +23,18 @@ elseif(APPLE)
   set(rust_input "${rust_target}/${rust_triple}/release/libpyv8c_bindings.a")
   set(rust_lib "${CMAKE_CURRENT_BINARY_DIR}/libbindings.a")
   set(rust_macho ON)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(rust_triple "x86_64-unknown-linux-gnu")
+  set(rust_input "${rust_target}/${rust_triple}/release/libpyv8c_bindings.a")
+  set(rust_lib "${CMAKE_CURRENT_BINARY_DIR}/libbindings.a")
+  set(rust_macho OFF)
 else()
   message(FATAL_ERROR "Unsupported platform for bindings archive")
 endif()
 file(GLOB_RECURSE rust_inputs CONFIGURE_DEPENDS
   abi/*.rs rust/idl/*.rs rust/web/*.rs rust/web-macros/*.rs rust/bindings/*.rs rust/*/Cargo.toml)
 add_custom_command(OUTPUT "${rust_lib}"
-  COMMAND "${CMAKE_COMMAND}" -E env "${rust_env}"
+  COMMAND "${CMAKE_COMMAND}" -E env ${rust_env}
     "${CARGO}" build --locked --offline --target "${rust_triple}" -p pyv8c-bindings
     --release --target-dir "${rust_target}" --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml"
   COMMAND "${CMAKE_COMMAND}" "-DINPUT=${rust_input}"

@@ -14,5 +14,7 @@ fn main() {
     if target_os == "macos" {
         println!("cargo:rustc-link-arg-cdylib=-Wl,-install_name,@rpath/libpyv8c_runtime.dylib");
         println!("cargo:rustc-link-arg-cdylib=-Wl,-rpath,@loader_path");
+    } else if target_os == "linux" {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-rpath,$ORIGIN");
     }
 }

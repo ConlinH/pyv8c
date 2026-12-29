@@ -1,0 +1,69 @@
+name: Cached V8 SDK validation
+
+on:
+  push:
+    branches: [validation/x0-v8-sdk]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            key: v8-v3-Windows-x64-10.0.26100.0-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-23e2a7dc1c1b493b1197565f9e73339a777ac273f31c2cb470fc9dacc8c3a5eb-20261213.394.1-validated-50450269575-1
+            path: pyv8/.pyv8-build/versions/15.4.68/v8/include
+            output: pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-x64.release
+            tool: pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin
+          - runner: ubuntu-22.04
+            key: linux-v8-v2-x64-add99ebce8c69a84c712329d13242b2718939912cc8223d05b268d7b4d739bea-20261213.390.1-validated-50450269575-1
+            path: pyv8/.pyv8-build/versions/15.4.68/v8/include
+            output: pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-x64.release
+            tool: pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin
+          - runner: macos-15
+            key: macos-v8-arm64-add99ebce8c69a84c712329d13242b2718939912cc8223d05b268d7b4d739bea-20261215.0602.1-validated-50450269575-1
+            path: pyv8/.pyv8-build/versions/15.4.68/v8/include
+            output: pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-arm64.release
+            tool: pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - id: restore
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ matrix.key }}
+          path: |
+            ${{ matrix.path }}
+            ${{ matrix.output }}
+            ${{ matrix.tool }}
+          fail-on-cache-miss: false
+      - name: Probe restored SDK
+        if: steps.restore.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          header=$(find pyv8 -name v8-version.h -print -quit)
+          if [ -z "$header" ]; then echo 'cache miss: v8-version.h absent'; exit 2; fi
+          root=$(dirname "$(dirname "$header")")
+          python -m tools.upstream.probe "$root" --report build/x0-${{ runner.os }}.json
+      - name: Record cache miss
+        if: steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p build
+          echo 'cache unavailable for exact historical key' > build/x0-${{ runner.os }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-cache-${{ matrix.runner }}
+          path: build/x0-*
+          if-no-files-found: ignore

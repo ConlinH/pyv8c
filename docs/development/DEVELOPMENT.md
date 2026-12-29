@@ -32,6 +32,8 @@
 
 ## 依赖准备
 
+首次从源码构建前，按[上游构建指南](../../tools/upstream/README.md)准备 V8 SDK。已有 SDK 时运行 `python -m tools.upstream v8 --check` 验证本地链接输入。只有重新生成 IDL 定义时才需要 Chromium 的 Blink 绑定。
+
 Windows x64 使用 MSVC、Ninja、CMake、LLVM/Clang、Git、Perl 和 rustup。仓库根目录的 `rust-toolchain.toml` 固定 Rust 1.100.0、Clippy 和 rustfmt。首次构建或更新锁文件后，先在根目录运行：
 
     python tools/fetch_rust.py

@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from boringssl import find_libclang_dir
+from boringssl import configure_bindgen, find_libclang_dir
 
 
 def venv_python(venv: Path) -> Path:
@@ -201,6 +201,7 @@ def main() -> None:
             PYO3_PYTHON=python,
             CARGO_TARGET_DIR=str(build / "python-target"),
         )
+        configure_bindgen(env)
         if sys.platform == "darwin":
             env.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
         features = ["--features", "navigation"] if args.navigation else []

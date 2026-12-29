@@ -55,6 +55,22 @@ def _version(path: Path, pattern: re.Pattern[str], keys: tuple[str, ...]) -> str
     return ".".join(values[key] for key in keys)
 
 
+def read_chromium_version(chromium_root: Path) -> str:
+    return _version(
+        chromium_root / "chrome" / "VERSION",
+        _CHROMIUM_VERSION,
+        ("MAJOR", "MINOR", "BUILD", "PATCH"),
+    )
+
+
+def read_v8_version(root: Path) -> str:
+    return _version(
+        root / "include" / "v8-version.h",
+        _V8_VERSION,
+        ("MAJOR", "MINOR", "BUILD_NUMBER", "PATCH_LEVEL"),
+    )
+
+
 def _attributes(value: object) -> list[str]:
     attrs = getattr(value, "extended_attributes", None)
     if attrs is None:
@@ -435,7 +451,7 @@ def _load_chromium_database(chromium_root: Path, database_path: Path):
     return file_io.read_pickle_file(database_path)
 
 
-def _ninja_manifest_digest(path: Path, version: str) -> str:
+def ninja_manifest_digest(path: Path, version: str) -> str:
     """Recover the four database input lists without hashing machine-local Ninja commands."""
     with path.with_name("build.ninja").open(encoding="utf-8") as build:
         if not any(f"./cronet.{version}.dll.lib" in line.split() for line in build):
@@ -473,16 +489,8 @@ def extract_document(
     database_path = database_path.resolve()
     bindings_dir = bindings_dir.resolve()
     source_manifest = source_manifest.resolve()
-    version = _version(
-        chromium_root / "chrome" / "VERSION",
-        _CHROMIUM_VERSION,
-        ("MAJOR", "MINOR", "BUILD", "PATCH"),
-    )
-    v8_version = _version(
-        chromium_root / "v8" / "include" / "v8-version.h",
-        _V8_VERSION,
-        ("MAJOR", "MINOR", "BUILD_NUMBER", "PATCH_LEVEL"),
-    )
+    version = read_chromium_version(chromium_root)
+    v8_version = read_v8_version(chromium_root / "v8")
     if version != chromium_version or v8_version != expected_v8:
         raise ValueError(
             f"extraction source mismatch: Chromium {version} / V8 {v8_version}; "
@@ -501,7 +509,7 @@ def extract_document(
     if not source_manifest.is_file():
         raise ValueError(f"source manifest not found: {source_manifest}")
     source_digest = (
-        _ninja_manifest_digest(source_manifest, version) if ninja else _sha256(source_manifest)
+        ninja_manifest_digest(source_manifest, version) if ninja else _sha256(source_manifest)
     )
     generated_files = sorted(bindings_dir.rglob("v8_*.cc"))
     if not generated_files:

@@ -1,0 +1,66 @@
+diff --git a/src/objects/backing-store.cc b/src/objects/backing-store.cc
+index feb9f850..5f8ff9e6 100644
+--- a/src/objects/backing-store.cc
++++ b/src/objects/backing-store.cc
+@@ -330,3 +330,3 @@ std::unique_ptr<BackingStore> BackingStore::TryAllocateAndPartiallyCommitMemory(
+     return isolate->heap()->allocator()->RetryCustomAllocate(
+-        fn, internal::AllocationType::kOld,
++        [&fn]() { return fn(); }, internal::AllocationType::kOld,
+         GarbageCollectionReason::kAllocationFailure);
+diff --git a/src/objects/js-atomics-synchronization.h b/src/objects/js-atomics-synchronization.h
+index ba61b37f..de35bb5a 100644
+--- a/src/objects/js-atomics-synchronization.h
++++ b/src/objects/js-atomics-synchronization.h
+@@ -112,2 +112,5 @@ V8_OBJECT class JSSynchronizationPrimitive : public AlwaysSharedSpaceJSObject {
+   std::atomic<uint32_t> state_;
++#if !V8_COMPRESS_POINTERS && TAGGED_SIZE_8_BYTES
++  uint32_t no_pointer_compression_padding_;
++#endif
+ } V8_OBJECT_END;
+diff --git a/src/objects/js-interceptor-map-inl.h b/src/objects/js-interceptor-map-inl.h
+index e10726eb..3961204d 100644
+--- a/src/objects/js-interceptor-map-inl.h
++++ b/src/objects/js-interceptor-map-inl.h
+@@ -54,2 +54,3 @@ void JSInterceptorMap::init_flags_and_clear_extended_padding() {
+   flags_ = 0;
++  memset(extended_map_padding_, 0, sizeof(extended_map_padding_));
+   memset(extended_padding_, 0, sizeof(extended_padding_));
+diff --git a/src/objects/js-interceptor-map.h b/src/objects/js-interceptor-map.h
+index 1bf77351..6ceb9fc0 100644
+--- a/src/objects/js-interceptor-map.h
++++ b/src/objects/js-interceptor-map.h
+@@ -43,3 +43,3 @@ V8_OBJECT class JSInterceptorMap : public ExtendedMap {
+   uint8_t flags_;
+-  uint8_t extended_padding_[kTaggedSize - 2];
++  uint8_t extended_padding_[3];
+   TaggedMember<InterceptorInfo> named_interceptor_;
+diff --git a/src/objects/js-interceptor-map.tq b/src/objects/js-interceptor-map.tq
+index f351cb0f..c90f137b 100644
+--- a/src/objects/js-interceptor-map.tq
++++ b/src/objects/js-interceptor-map.tq
+@@ -11,4 +11,3 @@ extern class JSInterceptorMap extends ExtendedMap {
+   flags: uint8;
+-  @ifnot(TAGGED_SIZE_8_BYTES) extended_padding[2]: uint8;
+-  @if(TAGGED_SIZE_8_BYTES) extended_padding[6]: uint8;
++  extended_padding[3]: uint8;
+   named_interceptor: InterceptorInfo;
+diff --git a/src/objects/map.h b/src/objects/map.h
+index 95676554..caab6d0a 100644
+--- a/src/objects/map.h
++++ b/src/objects/map.h
+@@ -1291,3 +1291,4 @@ V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
+   std::atomic<uint8_t> bit_field_ex_;
+-  // Leaves kTaggedSize-1 unused bytes, they will be used by subclasses.
++  uint8_t extended_map_padding_[3];
++  // Leaves the remaining bytes up to kTaggedSize for subclasses.
+ } V8_OBJECT_END;
+diff --git a/src/objects/map.tq b/src/objects/map.tq
+index cb85e778..769fb7e7 100644
+--- a/src/objects/map.tq
++++ b/src/objects/map.tq
+@@ -118,3 +118,4 @@ extern class ExtendedMap extends Map {
+   bit_field_ex: ExtendedMapBitFields;
+-  // Leaves kTaggedSize-1 unused bytes, they will be used by subclasses.
++  extended_map_padding[3]: uint8;
++  // Leaves the remaining bytes up to kTaggedSize for subclasses.
+ }

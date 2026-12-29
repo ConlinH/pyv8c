@@ -1,4 +1,4 @@
-"""Cross-platform native SDK build and verification runner (mirrors tools/verify.ps1)."""
+"""Build and verify the native SDK and optionally the Python wheel."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from boringssl import find_libclang_dir
+from boringssl import configure_bindgen, find_libclang_dir
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
@@ -72,6 +72,43 @@ def run(cmd, *, env=None, cwd=REPO) -> None:
     subprocess.run([str(c) for c in cmd], env=env, cwd=cwd, check=True)
 
 
+def prepare_toolchain():
+    if sys.platform == "win32":
+        if not shutil.which("cl"):
+            locator = (
+                Path(os.environ["ProgramFiles(x86)"])
+                / "Microsoft Visual Studio/Installer/vswhere.exe"
+            )
+            install = subprocess.check_output(
+                [
+                    locator,
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                text=True,
+            ).strip()
+            if not install:
+                raise RuntimeError("Missing Visual Studio MSVC x64 tools")
+            setup = Path(install) / "VC/Auxiliary/Build/vcvars64.bat"
+            lines = subprocess.check_output(
+                f'cmd.exe /u /d /s /c ""{setup}" >nul && set"', encoding="utf-16-le"
+            )
+            for line in lines.splitlines():
+                key, sep, value = line.partition("=")
+                if key and sep:
+                    os.environ[key] = value
+        if not shutil.which("perl") and (git := shutil.which("git")):
+            os.environ["PATH"] += os.pathsep + str(Path(git).parents[1] / "usr/bin")
+    for tool in ("cargo", "cmake", "ninja", "ctest"):
+        if not shutil.which(tool):
+            raise RuntimeError(f"Missing build tool: {tool}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-directory", type=Path, default=Path("build/runtime-ninja"))
@@ -80,12 +117,18 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--standalone", dest="navigation", action="store_false")
     parser.add_argument("--wheel", action="store_true")
+    parser.add_argument(
+        "--native-only", action="store_true", help="Build the engine and run native CTest only"
+    )
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     parser.add_argument("--verify-python", action="append", type=Path, default=[])
     args = parser.parse_args()
     if not 1 <= args.repeat <= 20:
         parser.error("--repeat must be between 1 and 20")
+    if args.native_only and args.wheel:
+        parser.error("--native-only cannot build a wheel")
 
+    prepare_toolchain()
     v8_root = args.v8_root.resolve(strict=True)
     build_dir = args.build_directory.resolve()
     sdk_dir = build_dir / "sdk"
@@ -122,6 +165,16 @@ def main() -> None:
     )
     if manifest != source_manifest():
         raise RuntimeError("Native sources changed during compilation")
+    ctest = [
+        "ctest",
+        "--output-on-failure",
+        "--no-tests=error",
+        "--repeat",
+        f"until-fail:{args.repeat}",
+    ]
+    if args.native_only:
+        run([*ctest, "--test-dir", build_dir])
+        return
     sdk_dir.mkdir(parents=True, exist_ok=True)
     (sdk_dir / "source.sha256").write_text("\n".join(manifest) + "\n", encoding="utf-8")
     (sdk_dir / "feature.txt").write_text(
@@ -133,6 +186,7 @@ def main() -> None:
     env["PYV8C_RUNTIME_SDK"] = str(sdk_dir)
     env["CARGO_TARGET_DIR"] = str(cargo_dir)
     env["CMAKE_GENERATOR"] = "Ninja"
+    configure_bindgen(env)
 
     run(["cargo", "fmt", "--all", "--check"], env=env)
     if args.navigation:
@@ -164,6 +218,10 @@ def main() -> None:
         )
     elif sys.platform == "win32":
         test_env["PATH"] = f"{sdk_dir}{os.pathsep}{test_env.get('PATH', '')}"
+    elif sys.platform == "linux":
+        test_env["LD_LIBRARY_PATH"] = os.pathsep.join(
+            filter(None, [str(sdk_dir), test_env.get("LD_LIBRARY_PATH")])
+        )
     run(["cargo", "test", *selection], env=test_env)
     run(["cargo", "build", "--offline", "--locked", "--release", "-p", "pyv8c-sdk"], env=env)
 
@@ -194,18 +252,7 @@ def main() -> None:
     )
     run(["cmake", "--build", consumer], env=env)
     for test_dir in (build_dir, consumer):
-        run(
-            [
-                "ctest",
-                "--test-dir",
-                test_dir,
-                "--output-on-failure",
-                "--no-tests=error",
-                "--repeat",
-                f"until-fail:{args.repeat}",
-            ],
-            env=env,
-        )
+        run([*ctest, "--test-dir", test_dir], env=env)
 
     hashes = [
         {"Path": str(path), "Hash": digest(path).upper()}

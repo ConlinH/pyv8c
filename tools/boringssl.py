@@ -47,6 +47,16 @@ def find_libclang_dir() -> str | None:
     return None
 
 
+def configure_bindgen(env: dict[str, str]) -> None:
+    if sys.platform != "linux" or env.get("BINDGEN_EXTRA_CLANG_ARGS"):
+        return
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler:
+        include = subprocess.check_output([compiler, "-print-file-name=include"], text=True).strip()
+        if Path(include).is_dir():
+            env["BINDGEN_EXTRA_CLANG_ARGS"] = f"-I{include}"
+
+
 def check_cache(dest: Path) -> Path:
     for name in (
         *(f"lib/{lib}" for lib in LIB_NAMES),
@@ -154,6 +164,7 @@ def prepare(target: Path) -> Path:
             libclang = find_libclang_dir()
             if libclang:
                 env["LIBCLANG_PATH"] = libclang
+        configure_bindgen(env)
         messages = subprocess.check_output(
             [
                 *cargo,

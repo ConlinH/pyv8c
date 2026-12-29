@@ -6,6 +6,13 @@ if(WIN32)
   target_link_options(pyv8c_engine PRIVATE /EXPORT:nr_engine_catalog_idl /EXPORT:nr_engine_profile_create /EXPORT:nr_engine_profile_destroy /EXPORT:nr_engine_profile_storage_load /EXPORT:nr_engine_profile_storage_export)
 elseif(APPLE)
   target_link_options(pyv8c_engine PRIVATE -Wl,-u,_nr_engine_catalog_idl -Wl,-u,_nr_engine_profile_create -Wl,-u,_nr_engine_profile_destroy -Wl,-u,_nr_engine_profile_storage_load -Wl,-u,_nr_engine_profile_storage_export)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(pyv8c_engine PRIVATE -Wl,-z,defs
+    -Wl,-u,nr_engine_catalog_idl -Wl,-u,nr_engine_profile_create -Wl,-u,nr_engine_profile_destroy
+    -Wl,-u,nr_engine_profile_storage_load -Wl,-u,nr_engine_profile_storage_export)
+  set(exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine.map")
+  set_property(TARGET pyv8c_engine APPEND PROPERTY LINK_DEPENDS "${exports}")
+  target_link_options(pyv8c_engine PRIVATE "-Wl,--version-script=${exports}")
 endif()
 if(PYV8C_NAVIGATION)
   target_compile_definitions(pyv8c_engine PRIVATE PYV8C_NAVIGATION)
