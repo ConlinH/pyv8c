@@ -27,6 +27,7 @@ impl Session {
             Cleanup::Navigator => {
                 self.navigator_realms.remove(&id);
             }
+            Cleanup::NavigatorSub => self.navigator.release(id),
             Cleanup::Crypto => self.crypto.release(id),
             Cleanup::Geometry => self.geometry.release(id),
             Cleanup::Registry => self.custom_elements.release(id),

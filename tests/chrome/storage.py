@@ -73,7 +73,7 @@ def run_chrome(
     return dict(result["data"])
 
 
-def run(*, restore=False):
+def run(trial, *, restore=False):
     # SessionDataDeleter consults this preference on *exit*, not just on reopen.
     # Chrome field trials can otherwise make both cases restore the session.
     policy = (
@@ -119,34 +119,40 @@ def run(*, restore=False):
                 done.set()
 
     with (
-        fixture.serve(Handler) as server,
+        trial.serve(Handler) as server,
         tempfile.TemporaryDirectory(prefix="chrome-storage-") as chrome_dir,
         tempfile.TemporaryDirectory(prefix="pyv8c-storage-") as pyv8c_dir,
     ):
         base = fixture.origin(server)
-        ver = os.environ["PYV8C_CHROME_VERSION"]
-        login_res = run_chrome(
-            f"{base}/login?chrome", chrome_dir, done, latest, settle=2.0, startup_args=(policy,)
-        )
-        assert login_res["webdriver"] is False
+
+        def capture():
+            login_res = run_chrome(
+                f"{base}/login?chrome", chrome_dir, done, latest, settle=2.0, startup_args=(policy,)
+            )
+            assert login_res["webdriver"] is False
+            probe_headers.clear()
+            probe_res = run_chrome(
+                f"{base}/probe?chrome",
+                chrome_dir,
+                done,
+                latest,
+                settle=0.0,
+                startup_args=(policy, "--restore-last-session") if restore else (policy,),
+            )
+            assert probe_res["webdriver"] is False
+            chrome_header = probe_headers[0] if probe_headers else ""
+            return {
+                "browser": os.environ["PYV8C_CHROME_VERSION"],
+                "webdriver": probe_res["webdriver"],
+                "requestCookies": cookie_map(chrome_header),
+                "documentCookies": cookie_map(probe_res["cookie"]),
+                "lsAscii": probe_res["lsAscii"],
+                "lsUnicode": probe_res["lsUnicode"],
+                "ssTab": probe_res["ssTab"],
+            }
+
+        chrome_out = trial.observe(capture)
         probe_headers.clear()
-        probe_res = run_chrome(
-            f"{base}/probe?chrome",
-            chrome_dir,
-            done,
-            latest,
-            settle=0.0,
-            startup_args=(policy, "--restore-last-session") if restore else (policy,),
-        )
-        assert probe_res["webdriver"] is False
-        chrome_header = probe_headers[0] if probe_headers else ""
-        chrome_out = {
-            "requestCookies": cookie_map(chrome_header),
-            "documentCookies": cookie_map(probe_res["cookie"]),
-            "lsAscii": probe_res["lsAscii"],
-            "lsUnicode": probe_res["lsUnicode"],
-            "ssTab": probe_res["ssTab"],
-        }
 
         # Use the same session-cookie policy on both sides of the restart.
         with fixture.browser() as browser:
@@ -175,7 +181,8 @@ def run(*, restore=False):
                 }
 
     diffs = []
-    fixture.compare("", chrome_out, pyv8c_out, diffs)
+    values = {k: v for k, v in chrome_out.items() if k not in ("browser", "webdriver")}
+    fixture.compare("", values, pyv8c_out, diffs)
     # Guard against a flag being ignored or both engines losing the same cookies.
     visible = {"vis": "stored"}
     if restore:
@@ -185,7 +192,7 @@ def run(*, restore=False):
         if chrome_out[field] != cookies:
             diffs.append({"path": field, "expected": cookies, "chrome": chrome_out[field]})
     return fixture.report(
-        {"browser": ver, "webdriver": probe_res["webdriver"], **chrome_out},
+        chrome_out,
         pyv8c_out,
         diffs,
         restore_requested=restore,

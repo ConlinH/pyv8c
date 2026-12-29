@@ -1,5 +1,7 @@
 """Async wrappers. Closing must be possible even when every caller is waiting on JS."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import threading
@@ -7,7 +9,7 @@ from asyncio import run
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from os import PathLike
-from typing import Any, Coroutine, Self, Unpack
+from typing import Any, Coroutine, Generic, Self, TypeVar, Unpack
 
 from . import _pyv8c, sync_api
 from .logging import (
@@ -122,7 +124,10 @@ class Logs(_Logger[Coroutine[Any, Any, LogReceipt]]):
         return await _wait_log(future)
 
 
-class _Closable[T: sync_api.Browser | sync_api.Profile | sync_api.Page]:
+T = TypeVar("T", bound=sync_api.Browser | sync_api.Profile | sync_api.Page)
+
+
+class _Closable(Generic[T]):
     def __init__(self, native: T):
         self._native = native
         self._lock = threading.Lock()

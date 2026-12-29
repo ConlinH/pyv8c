@@ -4,6 +4,7 @@ pub mod frames;
 pub mod import_map;
 pub mod layout_observers;
 pub mod observers;
+pub mod plugins;
 pub mod storage;
 pub mod timers;
 pub mod timing;

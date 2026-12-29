@@ -2,6 +2,12 @@ target-version = "py315"
 line-length = 100
 
 [per-file-target-version]
+# The package and its verification code must run on the abi3 floor.
+"src/pyv8c/**" = "py311"
+"src/tests/**" = "py311"
+"tests/**" = "py311"
+"tools/verify_python.py" = "py311"
+"tools/tls/**" = "py311"
 # prepare-transport.ps1 runs the build host's Python before the wheel exists.
 "tools/boringssl.py" = "py312"
 

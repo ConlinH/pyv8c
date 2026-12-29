@@ -377,14 +377,14 @@ def run_pyv8c(origin_a: str, origin_b: str) -> dict:
                 }
 
 
-def run():
+def run(trial):
     make_handler, state = handlers()
     with (
-        fixture.serve(make_handler(True)) as other,
-        fixture.serve(make_handler(False, fixture.origin(other))) as server,
+        trial.serve(make_handler(True)) as other,
+        trial.serve(make_handler(False, fixture.origin(other))) as server,
     ):
         base = fixture.origin(server)
-        chrome = fixture.capture(base + "/page", state)
+        chrome = trial.observe(fixture.capture, base + "/page", state)
         pyv8c = run_pyv8c(base, fixture.origin(other))
 
     diffs: list[str] = []

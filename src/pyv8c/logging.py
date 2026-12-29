@@ -14,18 +14,18 @@ from copy import copy
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, Self, get_args
+from typing import Any, Generic, Literal, Self, TypeAlias, TypeVar, get_args
 
 from . import _pyv8c
 
-type LogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
-type LogFormat = Literal["loguru", "jsonl"]
-type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
+LogLevel: TypeAlias = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
+LogFormat: TypeAlias = Literal["loguru", "jsonl"]
+JsonValue: TypeAlias = bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"] | None
 
 
-_LEVELS = frozenset(get_args(LogLevel.__value__))
-type _Record = tuple[str, str, str, str]
-type _Source = tuple[str, str, int]
+_LEVELS = frozenset(get_args(LogLevel))
+_Record: TypeAlias = tuple[str, str, str, str]
+_Source: TypeAlias = tuple[str, str, int]
 _MAX_RECORD_BYTES = 64 * 1024
 _FIELD_ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -193,7 +193,10 @@ class LogBackpressureError(LogError):
     """Immediate publication was refused. No record was committed."""
 
 
-class _Logger[Result](ABC):
+Result = TypeVar("Result")
+
+
+class _Logger(ABC, Generic[Result]):
     """Capture formatting, exception context and caller before any async handoff."""
 
     _bound: dict[str, JsonValue] | None = None

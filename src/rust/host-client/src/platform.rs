@@ -19,7 +19,7 @@ pub fn initialize(directory: CString) -> Result<(), String> {
     if crate::in_callback() {
         return Err("Cannot initialize the platform from a callback".into());
     }
-    let expected = 0x4e52_0016u32;
+    let expected = 0x4e52_0017u32;
     let actual = unsafe { engine::nr_engine_abi() };
     if actual != expected {
         return Err(format!(

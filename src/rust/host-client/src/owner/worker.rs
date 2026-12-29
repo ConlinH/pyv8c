@@ -14,6 +14,7 @@ pub(super) struct Entry {
     pub referrer: String,
     pub source: Option<Vec<u8>>,
     pub credentials: String,
+    pub trace: Option<Arc<str>>,
 }
 
 impl Entry {
@@ -32,6 +33,7 @@ impl Entry {
             referrer,
             source,
             credentials,
+            trace,
         } = self;
         tracing::debug!(worker=id,ticket,generation,url=%pyv8c_core::diagnostic_url(&url),"worker.script.loading");
         let weak = Arc::downgrade(parent);
@@ -93,6 +95,12 @@ impl Entry {
                             ) else {
                                 return false;
                             };
+                            if let Some(command) = trace
+                                && let Err(error) = session.trace(&command)
+                            {
+                                tracing::warn!(worker = id, %error, "worker.trace.failed");
+                                return false;
+                            }
                             let started = run_task(
                                 &session,
                                 &owner,

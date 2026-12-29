@@ -1,6 +1,9 @@
 """Window prototype order, descriptors and built-in identities."""
 
 import json
+from http.server import BaseHTTPRequestHandler
+
+from . import fixture
 
 PROBE = """(names => {
     const describe = (obj, ctor) => Reflect.ownKeys(obj).map(key => {
@@ -43,6 +46,16 @@ def reflection(names):
 
 
 def capture(page, source):
-    page.route("**/*", lambda r: r.fulfill(content_type="text/html", body="<!doctype html>"))
-    page.goto("http://127.0.0.1/")
-    return json.loads(page.evaluate(source))
+    class Blank(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html>")
+
+    with fixture.serve(Blank) as server:
+        page.goto(fixture.origin(server) + "/")
+        return json.loads(page.evaluate(source))

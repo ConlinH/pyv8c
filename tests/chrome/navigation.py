@@ -246,12 +246,12 @@ def compare_stage(name: str, chrome_snap: dict, pyv8c_snap: dict) -> list[str]:
     return diffs
 
 
-def run():
+def run(trial):
     handler, state = handlers()
-    with fixture.serve(handler) as server:
+    with trial.serve(handler) as server:
         base = fixture.origin(server)
         try:
-            chrome = run_chrome(base, state)
+            chrome = trial.observe(run_chrome, base, state)
             pyv8c = run_pyv8c(base, state)
         finally:
             release_fixture(state)

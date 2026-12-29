@@ -9,6 +9,7 @@ bool Bindings::Trace(std::string_view command, TraceSink sink, void* data) noexc
   if (!bindings_trace_control(state_->session, command.data(), command.size(), &reply, sink, data))
     return false;
   state_->trace_probes = reply.probes;
+  state_->trace_slots = reply.slots;
   state_->trace_limit = reply.max_string;
   state_->trace_filters = reply.filtered;
   return true;
@@ -20,23 +21,75 @@ using namespace v8;
 constexpr int kMaxArgs = 16;
 
 struct Source {
-  std::optional<String::Utf8Value> text;
+  using Utf8 = std::optional<String::Utf8Value>;
+  Utf8 text;
+  Utf8 functions[2];
+  TraceFrame frames[2]{};
+
+  static void Copy(Isolate* vm, Local<String> value, int limit, Utf8& storage,
+                   const char*& data, size_t& size, Id& flags) {
+    if (value.IsEmpty() || !value->Length()) return;
+    if (value->Length() > limit) {
+      flags |= 4;
+      return;
+    }
+    storage.emplace(vm, value);
+    if (**storage) {
+      data = **storage;
+      size = storage->length();
+    }
+  }
+
+  void Capture(Isolate* vm, Local<StackFrame> frame, Local<String> url,
+               int index, TraceInput& in) {
+    auto& out = frames[index];
+    // At most one URL is retained: caller is only collected for an unnamed top.
+    Copy(vm, url, 16384, text, out.script, out.script_length, in.flags);
+    Copy(vm, frame->GetFunctionName(), 256, functions[index], out.function,
+         out.function_length, in.flags);
+    out.script_id = std::max(0, frame->GetScriptId());
+    out.is_eval = frame->IsEval();
+    if (!frame->IsWasm()) {
+      auto location = frame->GetLocation();
+      out.line = std::max(0, location.GetLineNumber() + 1);
+      out.column = std::max(0, location.GetColumnNumber() + 1);
+    }
+  }
 
   bool Select(State& state, Local<Context> ctx, TraceInput& in) {
+    const bool detailed = state.trace_filters & 8;
+    const bool filter = state.trace_filters & 2;
+    // Selection uses the first named script, independent of presentation style.
     auto name = StackTrace::CurrentScriptNameOrSourceURL(state.vm);
-    if (!name.IsEmpty() && name->Length()) {
-      if (name->Length() > 16384) {
-        in.flags |= 4;
-      } else {
-        text.emplace(state.vm, name);
-        if (!**text) return false;
-        in.script = **text;
-        in.script_length = text->length();
+    if (!detailed || filter) {
+      Copy(state.vm, name, 16384, text, in.script, in.script_length, in.flags);
+      if (filter && (!in.script || !bindings_trace_script(state.session, in.script, in.script_length)))
+        return false;
+    }
+    if (detailed) {
+      // The selection URL may belong to an outer frame. Never mix it with
+      // coordinates from the top frame, including when the stack is empty.
+      in.script = nullptr;
+      in.script_length = 0;
+      auto stack = StackTrace::CurrentStackTrace(state.vm, 1);
+      if (!stack.IsEmpty() && stack->GetFrameCount()) {
+        auto top = stack->GetFrame(state.vm, 0);
+        auto url = top->GetScriptNameOrSourceURL();
+        Capture(state.vm, top, url, 0, in);
+        in.frames = frames;
+        if ((url.IsEmpty() || !url->Length()) && !name.IsEmpty() && name->Length()) {
+          constexpr int kFrameLimit = 8;
+          auto outer = StackTrace::CurrentStackTrace(state.vm, kFrameLimit);
+          for (int i = 1; !outer.IsEmpty() && i < outer->GetFrameCount(); ++i) {
+            auto caller = outer->GetFrame(state.vm, i);
+            auto script = caller->GetScriptNameOrSourceURL();
+            if (script.IsEmpty() || !script->Length()) continue;
+            Capture(state.vm, caller, script, 1, in);
+            break;
+          }
+        }
       }
     }
-    if ((state.trace_filters & 2) && (!in.script || !bindings_trace_select(state.session, in.slot, in.target,
-                                                                           in.script, in.script_length)))
-      return false;
     in.depth = state.trace_depth;
     in.generation = ctx->GetEmbedderData(state.RealmKey() + 1).As<Uint32>()->Value();
     in.realm = state.RealmId(ctx);
@@ -102,8 +155,33 @@ struct Preview {
       if (!message.IsEmpty()) text = message->Get();
     } else if (v->IsFunction()) {
       out.type = TraceValue::Function;
+      auto fn = v.As<Function>();
+      // The bound-function name algorithm can consult the target. Skip it.
+      if (fn->GetBoundFunction()->IsUndefined()) {
+        auto name = fn->GetName();
+        if (!name.IsEmpty() && name->IsString()) text = name.As<String>();
+      }
     } else if (v->IsPromise()) {
       out.type = TraceValue::Promise;
+    } else if (v->IsArray()) {
+      out.type = TraceValue::Array;
+      out.object = v.As<Array>()->Length();
+    } else if (v->IsArrayBuffer()) {
+      out.type = TraceValue::ArrayBuffer;
+      out.object = v.As<ArrayBuffer>()->ByteLength();
+    } else if (v->IsSharedArrayBuffer()) {
+      out.type = TraceValue::SharedArrayBuffer;
+      out.object = v.As<SharedArrayBuffer>()->ByteLength();
+    } else if (v->IsDataView()) {
+      out.type = TraceValue::DataView;
+      out.object = v.As<DataView>()->ByteLength();
+    } else if (v->IsTypedArray()) {
+      out.type = TraceValue::TypedArray;
+      out.object = v.As<TypedArray>()->Length();
+      out.brand = v->IsInt8Array() ? 0 : v->IsUint8Array() ? 1 : v->IsUint8ClampedArray() ? 2 :
+                  v->IsInt16Array() ? 3 : v->IsUint16Array() ? 4 : v->IsInt32Array() ? 5 :
+                  v->IsUint32Array() ? 6 : v->IsFloat16Array() ? 7 : v->IsFloat32Array() ? 8 :
+                  v->IsFloat64Array() ? 9 : v->IsBigInt64Array() ? 10 : v->IsBigUint64Array() ? 11 : absent;
     } else if (v->IsObject()) {
       out.type = TraceValue::Object;
       if (v == state.vm->GetCurrentContext()->Global()) {
@@ -185,20 +263,24 @@ void State::ProbeProperty(v8::Local<v8::Context> ctx, v8::Local<v8::Object> hold
   v8::Isolate::DisallowJavascriptExecutionScope no_js(
       vm, v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
   try {
-    if (key.IsEmpty() || (!intercepted && !Inspect(ctx, holder, key, kind, value)) || ignored.HasCaught())
-      return;
+    if (key.IsEmpty()) return;
     TraceInput in{};
-    Source source;
-    if (!source.Select(*this, ctx, in)) return;
-    // Bound keys separately so value truncation cannot defeat redaction.
-    const auto length = std::min(key->Length(), 4096);
-    if (length != key->Length()) in.flags |= 4;
+    // Filtering observes the full key. Only the recorded preview is bounded.
+    const bool filter = trace_probes[brand] & 0x80;
+    const int preview_length = std::min(key->Length(), 4096);
+    const int length = filter ? key->Length() : preview_length;
+    if (preview_length != key->Length()) in.flags |= 4;
     uint16_t small[64];
     std::vector<uint16_t> large;
     if (length > 64) large.resize(length);
     auto* bytes = large.empty() ? small : large.data();
     if (length) key->Write(vm, 0, length, bytes);
-    const TraceProperty property{kind, brand, bytes, static_cast<size_t>(length)};
+    TraceProperty property{kind, brand, bytes, static_cast<size_t>(length)};
+    if (filter && !bindings_trace_property(session, &property)) return;
+    property.length = static_cast<size_t>(preview_length);
+    if ((!intercepted && !Inspect(ctx, holder, key, kind, value)) || ignored.HasCaught()) return;
+    Source source;
+    if (!source.Select(*this, ctx, in)) return;
     in.property = &property;
     Preview preview(*this, in.flags);
     in.receiver = preview.Receiver(holder);
@@ -220,21 +302,24 @@ void State::Observe(Id index, const Info& info) {
     target = TraceInput::IllegalConstructor;
   else if (auto entry = overrides.find(index); entry != overrides.end())
     target = entry->second.callback ? TraceInput::Callback : TraceInput::Fixed;
-  if ((trace_filters & 1) && !bindings_trace_select(session, index, target, nullptr, 0))
-    return Invoke(index, info);
+  const auto mask = trace_slots ? trace_slots[index] : 0x0f;
+  const bool exceptions_only = mask & (0x10u << target);
+  if (!exceptions_only && !(mask & (1u << target))) return Invoke(index, info);
   TraceInput in{};
   in.slot = index;
   in.target = target;
   Source source;
-  bool selected = false;
-  try {
-    selected = source.Select(*this, ctx, in);
-  } catch (...) {
-    // A failed source preview must never skip or retry the binding.
+  if (!exceptions_only) {
+    bool selected = false;
+    try {
+      selected = source.Select(*this, ctx, in);
+    } catch (...) {
+      // A failed source preview must never skip or retry the binding.
+    }
+    if (!selected) return Invoke(index, info);
   }
-  if (!selected) return Invoke(index, info);
 
-  if (trace_filters & 4) {
+  if (!exceptions_only && (trace_filters & 4)) {
     in.call_id = ++trace_call_sequence;
     v8::TryCatch preview_errors(vm);
     Preview preview(*this, in.flags);
@@ -260,26 +345,29 @@ void State::Observe(Id index, const Info& info) {
     ++trace_depth;
     Invoke(index, info);
   }
+  if (exceptions_only && !caught.HasCaught()) return;
   if (!caught.HasTerminated() && !vm->IsExecutionTerminating()) {
     // Any observer failure must leave the original result or exception intact.
     v8::TryCatch preview_errors(vm);
     try {
-      in.flags |= (info.IsConstructCall() ? 1u : 0u) | (caught.HasCaught() ? 2u : 0u);
-      if (info.Length() > kMaxArgs) in.flags |= 4;
-      Preview preview(*this, in.flags);
-      in.receiver = preview.Receiver(info.This());
-      auto value = info.GetReturnValue().Get();
-      if (caught.HasCaught())
-        in.error = preview.Read(caught.Exception(), caught.Message());
-      else if (info.IsConstructCall() && !value->IsObject())
-        in.value = in.receiver;
-      else
-        in.value = preview.Read(value);
-      TraceValue arguments[kMaxArgs];
-      in.count = std::min(info.Length(), kMaxArgs);
-      for (int i = 0; i < static_cast<int>(in.count); ++i) arguments[i] = preview.Read(info[i]);
-      in.args = arguments;
-      bindings_trace_record(session, &in);
+      if (!exceptions_only || source.Select(*this, ctx, in)) {
+        in.flags |= (info.IsConstructCall() ? 1u : 0u) | (caught.HasCaught() ? 2u : 0u);
+        if (info.Length() > kMaxArgs) in.flags |= 4;
+        Preview preview(*this, in.flags);
+        in.receiver = preview.Receiver(info.This());
+        auto value = info.GetReturnValue().Get();
+        if (caught.HasCaught())
+          in.error = preview.Read(caught.Exception(), caught.Message());
+        else if (info.IsConstructCall() && !value->IsObject())
+          in.value = in.receiver;
+        else
+          in.value = preview.Read(value);
+        TraceValue arguments[kMaxArgs];
+        in.count = std::min(info.Length(), kMaxArgs);
+        for (int i = 0; i < static_cast<int>(in.count); ++i) arguments[i] = preview.Read(info[i]);
+        in.args = arguments;
+        bindings_trace_record(session, &in);
+      }
     } catch (...) {
       // The script must never be retried if the observer runs out of storage.
     }

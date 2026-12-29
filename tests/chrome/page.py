@@ -55,6 +55,7 @@ class PageHandler(BaseHTTPRequestHandler):
 
 
 def run_probe(
+    trial,
     script,
     handler,
     *,
@@ -69,7 +70,7 @@ def run_probe(
     after_host=None,
 ):
     state = {"report": None, "opaque": None, "event": threading.Event(), "lock": threading.Lock()}
-    with fixture.serve(handler) as server:
+    with trial.serve(handler) as server:
         base = fixture.origin(server)
         url = base + "/page" + suffix
         server.state = state
@@ -93,7 +94,9 @@ window.addEventListener("load",async () => {{
 }});
 </script>"""
         server.html = (body + report + "</body></html>").encode()
-        expected = fixture.capture(url, state, foreground=foreground, timeout=timeout)
+        expected = trial.observe(
+            fixture.capture, url, state, foreground=foreground, timeout=timeout
+        )
         server.html = (body + "</body></html>").encode()
         with state["lock"]:
             state["opaque"] = None

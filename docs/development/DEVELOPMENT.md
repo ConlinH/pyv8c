@@ -59,29 +59,33 @@ Windows x64 使用 MSVC、Ninja、CMake、LLVM/Clang、Git、Perl 和 rustup。�
 
     pwsh -NoProfile -File tools/verify.ps1 -BuildDirectory build/runtime-ninja -Repeat 1
 
+Python 开发工具与构建解释器使用常规 CPython 3.15。PyO3 固定 `abi3-py311`，Python 包（含类型声明）必须可由 3.11 解析。下限来自 `typing.Self`、`Unpack` 和异常 `add_note`；不依赖类型回移包。日常用 `./build.ps1 -BuildDirectory build/runtime-ninja -Wheel`，只需 3.15。完整验收另准备 3.11，两套 visit 环境都需安装 pytest；发布验证可重复 `--python` 加入常规 3.12、3.13、3.14。使用 wheel 文件名中的 `cp311-abi3` 和 METADATA 中的 `Requires-Python: >=3.11` 共同校验兼容范围。
+
 涉及 Python API 或跨语言调用时，改用下面的完整流程。第一步已包含 SDK 验收，无需再单独运行 verify.ps1。从本次构建的 staging.json 取 wheel，避免误用旧产物。每步成功后再运行下一步。
 
-    pwsh -NoProfile -File build.ps1 -BuildDirectory build/runtime-ninja -Repeat 1 -Wheel
+    ./build.ps1 -BuildDirectory build/runtime-ninja -Repeat 1 -Wheel -VerifyPython build/visit311/Scripts/python.exe
     $runtimeWheel = (Get-Content -Raw -Encoding utf8 build/runtime-ninja/staging.json | ConvertFrom-Json).wheel
-    build/visit315/Scripts/python.exe tools/verify_python.py --python build/visit315/Scripts/python.exe --python build/visit315t/Scripts/python.exe --wheel $runtimeWheel --output build/runtime-ninja/python-verification.json
+    build/visit315/Scripts/python.exe tools/verify_python.py --python build/visit315/Scripts/python.exe --python build/visit311/Scripts/python.exe --wheel $runtimeWheel --output build/runtime-ninja/python-verification.json
     build/visit315/Scripts/python.exe tools/audit_pyo3.py --build build/runtime-ninja --native build/runtime-ninja
 
 构建时运行 wheel 自检；verify_python.py 在两个干净环境运行公开 API 测试，audit_pyo3.py 核对两个解释器加载同一份扩展及 SDK、源码、资源的一致性。Chrome 对照按 IDL 版本串行运行，必须使用对应版本的 Chrome 和同一份本地 fixture；对照反射结果不能代替行为测试。
 
 ### 本机 Chrome 对照
 
-从仓库根目录使用 [统一入口](../../tests/chrome/README.md)。启动完整对照的解释器需要 Playwright，`--python` 指向安装本轮 wheel 的独立解释器。省略场景名运行全部对照，多个场景名用空格分隔。
+从仓库根目录使用[统一入口](../../tests/chrome/README.md)。原型和整页通过 [CDP](../../tests/chrome/cdp.py) 直连本机 Chrome。驱动解释器只需安装 `websockets>=15`，两个目标解释器只需安装本轮 wheel。普通页面仍用回环 HTTP 上报，保留真实焦点、窗口和会话行为。
 
 ```powershell
-build/visit315/Scripts/python.exe -m tests.chrome.runner --list
-build/visit315/Scripts/python.exe -m tests.chrome.runner dom events --chrome build/verification/chrome154/chrome-win64/chrome.exe --idl idls/154.0.8030.0.zip --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/chrome/315
+$py = "build/visit315/Scripts/python.exe"
+& $py -m pip install "websockets>=15"
+& $py -m tests.chrome.runner --list
+& $py -m tests.chrome.runner --dev dom
+& $py -m tests.chrome.runner --check --refresh dom events
+& $py -m tests.chrome.runner --full --chrome-root build/verification
 ```
 
-对照两个 ABI 时分别指定 `verify-315` 和 `verify-315t`，并使用不同输出目录。Chrome 145 与 154 分别选择精确匹配的 Chrome 和 IDL。Windows 下 Chrome 沙箱需有安装目录的读取和执行权限。`events` 和 `dom` 验证焦点和可见性，需保持前台窗口可用。
+日常改动选相关场景，功能完成用 `--check` 核对 3.15 和 3.11。修改通用协议、执行模型、跨 Realm 生命周期或做阶段验收时跑 `--full`。该命令逐版实时采集，每个版本内共享同一份观测，两个解释器分别在独立进程中实跑。默认读取 `build/runtime-ninja/verify-315` 和 `verify-311` 下的 Python。需要指定路径时重复传入 `--python`。测试安装目录必须允许 Chrome 沙箱读取和执行。不要关闭沙箱。
 
-`prototypes` 和 `integration` 复用 Playwright 浏览器，每次采集使用新的 BrowserContext。普通场景在独立标签页中串行运行，使用本机回环 HTTP 上报，目标 Python 子进程逐项隔离。涉及缓存、权限或首次启动时，使用 `--isolated` 验证独立进程行为。需要真实重启的场景应在 [runner.py](../../tests/chrome/runner.py) 的 `RESTART` 登记，分别维护独立的临时用户目录。
-
-`storage` 和 `storage_restore` 分别核对不恢复和恢复会话 Cookie。Chrome 的默认启动偏好可能随实验变化，需在首次退出和重开时都与 pyv8c 的策略一致，详见[存储对照](../../tests/chrome/README.md#结果与复用)。检查每个版本目录下的 `summary.json`，核对单项结果、耗时和清理异常。失败用例不会中断其余项目。常规 pytest 只收集 `tests/python/`。
+使用 `--refresh` 强制重新观察，焦点变更要实跑 `--refresh dom events` 并保持测试窗口在前台。排查缓存、权限或场景间影响用 `--isolated`。真实浏览器重启用例在 [runner.py](../../tests/chrome/runner.py) 的 `RESTART` 登记，保留[存储对照](../../tests/chrome/README.md#结果与复用)的两种会话策略。检查 `build/chrome/results/<版本>/summary.json` 中的观测来源、耗时、差异与启动或清理错误。常规 pytest 只收集 `tests/python/`。
 
 修改 ABI 或 Rust/C++ 通用布局后运行：
 

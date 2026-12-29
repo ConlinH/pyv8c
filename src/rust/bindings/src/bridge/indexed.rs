@@ -1,6 +1,6 @@
 //! Virtual keys use the same backing objects as the corresponding methods.
 //! An existence check returns exceptions but never allocates a value wrapper.
-use crate::bridge::service::{DomException, Input, Kind, Output, Session, Value, tag};
+use crate::bridge::service::{Argument, DomException, Input, Kind, Output, Session, Value, tag};
 use crate::diagnostics::Reporter;
 use pyv8c_web::runtime::storage::Storage;
 
@@ -32,7 +32,17 @@ fn get(
     if read {
         state.graph.links.clear();
     }
-    let mut reply = if let Some(area) = s.objects.get(&handle).and_then(Storage::area) {
+    let mut reply = if s.navigator.is_list(handle) {
+        let key = match key {
+            Property::Index(i) => Argument::Index(i),
+            Property::Name(name) => Argument::Text(String::from_utf16(name).ok()?),
+        };
+        let reply = s.plugin_item(handle, &key, read)?;
+        if !read {
+            return Some(());
+        }
+        reply
+    } else if let Some(area) = s.objects.get(&handle).and_then(Storage::area) {
         let index;
         let units = match key {
             Property::Index(i) => {
@@ -287,6 +297,10 @@ extern "C" fn bindings_keys(s: &mut Session, handle: u64, names: bool, out: &mut
     Reporter::for_session(s)
         .optional("property", || {
             if revoked(s, handle, out)? {
+                return Some(());
+            }
+            if s.navigator.is_list(handle) {
+                *out = s.plugin_keys(handle, names)?;
                 return Some(());
             }
             let state = &mut s.dom;

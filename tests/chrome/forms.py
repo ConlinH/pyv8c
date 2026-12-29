@@ -218,11 +218,12 @@ class Handler(PageHandler):
             super().do_GET()
 
 
-def run():
+def run(trial):
     def wire_cookie(page, actual):
         actual["wireCookie"] = page.fetch("/echo", timeout=10).text
 
     return run_probe(
+        trial,
         SCRIPT,
         Handler,
         body=BASE_BODY,

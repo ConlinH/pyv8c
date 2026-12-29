@@ -3,11 +3,14 @@
 import asyncio
 import weakref
 from collections.abc import Callable
+from typing import Generic, TypeVar
 
 from . import _pyv8c
 
+T = TypeVar("T")
 
-class OperationHandle[T]:
+
+class OperationHandle(Generic[T]):
     def __init__(
         self, owner: object, operation: _pyv8c.Pending, convert: Callable[..., T] | None = None
     ):

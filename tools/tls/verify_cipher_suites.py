@@ -74,7 +74,6 @@ def probe(payload):
         counts[result["status"]] = counts.get(result["status"], 0) + 1
     return {
         "python": sys.version.split()[0],
-        "gil": sys._is_gil_enabled(),
         "backend_suites": len(suites),
         "counts": counts,
         "ordering": ordering,

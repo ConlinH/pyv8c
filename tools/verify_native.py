@@ -81,7 +81,7 @@ def main() -> None:
     parser.add_argument("--standalone", dest="navigation", action="store_false")
     parser.add_argument("--wheel", action="store_true")
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
-    parser.add_argument("--free-threaded", type=Path)
+    parser.add_argument("--verify-python", action="append", type=Path, default=[])
     args = parser.parse_args()
     if not 1 <= args.repeat <= 20:
         parser.error("--repeat must be between 1 and 20")
@@ -230,8 +230,8 @@ def main() -> None:
             "--verify-python",
             args.python,
         ]
-        if args.free_threaded:
-            cmd.extend(["--verify-python", args.free_threaded])
+        for exe in args.verify_python:
+            cmd.extend(["--verify-python", exe])
         if not args.navigation:
             cmd.append("--standalone")
         wheel_env = env.copy()

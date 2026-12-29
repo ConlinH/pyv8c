@@ -14,18 +14,24 @@ from tempfile import TemporaryDirectory
 
 def browser_version(path: Path) -> str:
     if sys.platform == "win32":
-        # chrome.exe --version would launch a browser with the user's profile.
-        return subprocess.check_output(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-Command",
-                "(Get-Item -LiteralPath $env:PYV8C_CHROME).VersionInfo.ProductVersion",
-            ],
-            env={**os.environ, "PYV8C_CHROME": str(path)},
-            text=True,
-            timeout=10,
-        ).strip()
+        # Read VS_FIXEDFILEINFO directly. Running chrome.exe --version opens a window.
+        import ctypes
+        from ctypes import wintypes
+
+        version = ctypes.WinDLL("version", use_last_error=True)
+        size = version.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            raise ctypes.WinError(ctypes.get_last_error())
+        buf = ctypes.create_string_buffer(size)
+        info = ctypes.POINTER(wintypes.DWORD)()
+        length = wintypes.UINT()
+        if not version.GetFileVersionInfoW(str(path), 0, size, buf) or not version.VerQueryValueW(
+            buf, "\\", ctypes.byref(info), ctypes.byref(length)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if length.value < 24 or info[0] != 0xFEEF04BD:
+            raise ValueError(f"Invalid version resource in {path}")
+        return ".".join(str(n) for word in info[4:6] for n in (word >> 16, word & 65535))
     return subprocess.check_output([str(path), "--version"], text=True, timeout=10).strip()
 
 
@@ -118,6 +124,13 @@ def launch(
         proc = _launch(executable, [*args, *extra_args, url], foreground=foreground)
         try:
             yield proc
+        except BaseException:
+            # A headless session that failed before Browser.close has no window
+            # to accept WM_CLOSE. Stop only the process created above.
+            if "--headless" in extra_args and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=close_timeout)
+            raise
         finally:
             _close(proc, timeout=close_timeout)
 
@@ -130,9 +143,51 @@ def chrome(url, *, foreground=False, **options):
     return launch(os.environ["PYV8C_CHROME"], url, foreground=foreground, **options)
 
 
+class OriginUnavailable(Exception):
+    """A recorded loopback address is no longer free. Never reuse another listener."""
+
+
+class Trial:
+    """One isolated host run, either observing Chrome here or replaying its exact result."""
+
+    def __init__(self, reference=None):
+        self.reference = reference
+        self.ports = []
+        self.observed = False
+
+    @contextmanager
+    def serve(self, handler):
+        port = self.reference["ports"][len(self.ports)] if self.reference else 0
+        with serve(handler, port) as server:
+            self.ports.append(server.server_port)
+            yield server
+
+    def observe(self, capture, *args, **kwargs):
+        if self.observed:
+            raise RuntimeError("Each scenario requires exactly one reference")
+        self.observed = True
+        if self.reference is not None:
+            if self.ports != self.reference["ports"]:
+                raise ValueError("Reference origin count changed")
+            return self.reference["value"]
+        return capture(*args, **kwargs)
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR could claim a port still used by a different server.
+    allow_reuse_address = sys.platform != "win32"
+    allow_reuse_port = False
+
+
 @contextmanager
-def serve(handler):
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+def serve(handler, port=0):
+    try:
+        listener = LoopbackServer(("127.0.0.1", port), handler)
+    except OSError as error:
+        if port:
+            raise OriginUnavailable(f"Cannot bind reference port {port}: {error}") from error
+        raise
+    with listener as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         try:
@@ -215,7 +270,7 @@ def compare(path, a, b, diffs, *, tolerance=None):
         diffs.append({"path": path, "chrome": a, "pyv8c": b})
 
 
-def compare_html(html, *, foreground=False, synchronous=False, tolerance=None):
+def compare_html(trial, html, *, foreground=False, synchronous=False, tolerance=None):
     done = threading.Event()
     result = {}
 
@@ -237,36 +292,22 @@ def compare_html(html, *, foreground=False, synchronous=False, tolerance=None):
             self.end_headers()
             done.set()
 
-    with serve(Handler) as server:
+    with trial.serve(Handler) as server:
         url = origin(server) + "/"
-        with chrome(url + "?chrome", foreground=foreground, sized=False):
-            if not done.wait(30):
-                raise TimeoutError("Chrome did not report back")
-            expected = result["data"]
-            assert "error" not in expected, expected["error"]
-            webdriver = expected.pop("webdriver")
-            assert webdriver is False
+
+        def observe():
+            with chrome(url + "?chrome", foreground=foreground, sized=False):
+                if not done.wait(30):
+                    raise TimeoutError("Chrome did not report back")
+                return {"browser": os.environ["PYV8C_CHROME_VERSION"], **result["data"]}
+
+        reference = trial.observe(observe)
+        assert "error" not in reference, reference.get("error")
+        assert reference["webdriver"] is False
+        expected = {k: v for k, v in reference.items() if k not in ("browser", "webdriver")}
         with page_at(url) as page:
             source = "window.__runProbe()"
             actual = page.evaluate_json(source) if synchronous else evaluate_async(page, source)
     diffs = []
     compare("", expected, actual, diffs, tolerance=tolerance)
-    return report(
-        {"browser": os.environ["PYV8C_CHROME_VERSION"], "webdriver": webdriver, **expected},
-        actual,
-        diffs,
-    )
-
-
-@contextmanager
-def playwright_browser(executable, version):
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as pw:
-        instance = pw.chromium.launch(executable_path=str(executable))
-        try:
-            if instance.version != version:
-                raise ValueError(f"expected Chrome {version}, got {instance.version}")
-            yield instance
-        finally:
-            instance.close()
+    return report(reference, actual, diffs)

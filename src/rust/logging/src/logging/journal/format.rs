@@ -1,3 +1,4 @@
+mod trace;
 use super::Event;
 use chrono::{Local, TimeZone, Utc};
 use std::io::{self, Write};
@@ -29,6 +30,10 @@ impl Clock {
                 .to_string();
             self.seconds = Some(seconds);
         }
+        let millis = (event.ts_us % 1_000_000) / 1_000;
+        if event.name == "web_api.trace" {
+            return trace::render(out, event, &self.prefix, millis, color);
+        }
         let level = if color {
             out.extend_from_slice(b"\x1b[32m");
             match event.level.as_str() {
@@ -44,7 +49,6 @@ impl Clock {
             ""
         };
         out.extend_from_slice(self.prefix.as_bytes());
-        let millis = (event.ts_us % 1_000_000) / 1_000;
         if color {
             write!(
                 out,
@@ -70,14 +74,14 @@ impl Clock {
         }
         // Automatic runtime events historically used the tag as their
         // message. Once the tag has its own column, suppress that duplicate.
-        let message = if event.name == "web_api.trace" || event.message == event.name {
+        let message = if event.message == event.name {
             None
         } else if event.message.is_empty() && !event.name.is_empty() {
             Some(event.name.as_str())
         } else {
             (!event.message.is_empty()).then_some(event.message.as_str())
         };
-        let has_message = event.name == "web_api.trace" || message.is_some();
+        let has_message = message.is_some();
         if color {
             out.extend_from_slice(b"\x1b[0m");
         }
@@ -88,18 +92,14 @@ impl Clock {
         if has_message {
             out.push(b' ');
         }
-        if event.name == "web_api.trace" {
-            write_trace(out, &event.fields)?;
-        } else if let Some(message) = message {
+        if let Some(message) = message {
             out.extend_from_slice(message.as_bytes());
         }
-        if event.name != "web_api.trace" {
-            for (key, value) in &event.fields {
-                out.push(b' ');
-                out.extend_from_slice(key.as_bytes());
-                out.push(b'=');
-                serde_json::to_writer(&mut *out, value)?;
-            }
+        for (key, value) in &event.fields {
+            out.push(b' ');
+            out.extend_from_slice(key.as_bytes());
+            out.push(b'=');
+            serde_json::to_writer(&mut *out, value)?;
         }
         if color {
             out.extend_from_slice(b"\x1b[0m");
@@ -129,91 +129,6 @@ fn operation_tag(name: &str) -> &str {
 pub(super) fn jsonl(out: &mut Vec<u8>, event: &Event) -> io::Result<()> {
     serde_json::to_writer(&mut *out, event)?;
     out.push(b'\n');
-    Ok(())
-}
-
-fn write_trace(
-    out: &mut Vec<u8>,
-    fields: &std::collections::BTreeMap<String, serde_json::Value>,
-) -> io::Result<()> {
-    let text = |key: &str| {
-        fields
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-    };
-    let verb = match text("kind") {
-        "get" => "GET",
-        "set" => "SET",
-        "construct" => "NEW",
-        "method" => "CALL",
-        "has" => "HAS",
-        "descriptor" => "DESCRIPTOR",
-        "define" => "DEFINE",
-        "delete" => "DELETE",
-        other => other,
-    };
-    let call_id = fields
-        .get("call_id")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    let page = fields
-        .get("page_id")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    let realm = fields
-        .get("realm_id")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    write!(
-        out,
-        "{verb} P{page}:R{realm} #{call_id} {}.{}",
-        text("interface"),
-        text("member")
-    )?;
-    if let Some(script) = fields.get("script").and_then(serde_json::Value::as_str) {
-        write!(out, " [{}]", script)?;
-    }
-    if text("phase") == "enter" {
-        out.extend_from_slice(b" [enter]");
-    }
-    if let Some(args) = fields
-        .get("arguments")
-        .and_then(serde_json::Value::as_array)
-        && !args.is_empty()
-    {
-        write!(
-            out,
-            "({})",
-            args.iter()
-                .map(serde_json::Value::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )?;
-    }
-    match text("outcome") {
-        "throw" => write!(
-            out,
-            " ! {}",
-            fields.get("error").unwrap_or(&serde_json::Value::Null)
-        )?,
-        "probe" => write!(
-            out,
-            " = {}",
-            fields.get("value").unwrap_or(&serde_json::Value::Null)
-        )?,
-        _ => write!(
-            out,
-            " → {}",
-            fields.get("value").unwrap_or(&serde_json::Value::Null)
-        )?,
-    }
-    if matches!(text("route"), "unimplemented" | "unimplemented_promise") {
-        out.extend_from_slice(b" [unimplemented]");
-    }
-    if fields.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
-        out.extend_from_slice(b" [truncated]");
-    }
     Ok(())
 }
 
@@ -292,6 +207,9 @@ mod tests {
         let mut text = Vec::new();
         Clock::default().loguru(&mut text, &event, false).unwrap();
         let text = String::from_utf8(text).unwrap();
-        assert!(text.contains("GET P3:R4 #17 Navigator.language [app.js] [enter]"));
+        assert!(text.contains(
+            " | TRACE    | Thread-3 | P3:R4 | GET  | navigator.language [enter #17] | app.js"
+        ));
+        assert!(!text.contains("undefined"));
     }
 }

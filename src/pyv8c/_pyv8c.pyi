@@ -1,13 +1,13 @@
 """Private PyO3 primitives. Public APIs own callbacks and convert the results."""
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeAlias
 
 from .network import Request, Response
 
-type _Hook = Callable[[str, str, list[tuple[str, str]], bytes], Response | None]
-type _Output = tuple[int, bytes, list[tuple[str, bytes]], str]
-type _FetchInput = tuple[
+_Hook: TypeAlias = Callable[[str, str, list[tuple[str, str]], bytes], Response | None]
+_Output: TypeAlias = tuple[int, bytes, list[tuple[str, bytes]], str]
+_FetchInput: TypeAlias = tuple[
     str,
     str,
     list[tuple[str, str]],
@@ -17,8 +17,8 @@ type _FetchInput = tuple[
     str | None,
     str | None,
 ]
-type _CookieTuple = tuple[str, str, str, str, bool, bool, bool, str, float | None]
-type _Entry = tuple[str, str, str, str | None, Callable[[str], str] | None]
+_CookieTuple: TypeAlias = tuple[str, str, str, str, bool, bool, bool, str, float | None]
+_Entry: TypeAlias = tuple[str, str, str, str | None, Callable[[str], str] | None]
 
 class NativeError(RuntimeError):
     status: int

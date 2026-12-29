@@ -40,6 +40,8 @@ impl crate::runtime::session::Session {
                     ..Default::default()
                 });
             }
+            // The environment schema accepts null only for an unknown battery duration.
+            serde_json::Value::Null => Value::Number(f64::INFINITY),
             serde_json::Value::Bool(b) => Value::Bool(*b),
             serde_json::Value::Number(n) => Value::Number(n.as_f64()?),
             serde_json::Value::Array(a) => {

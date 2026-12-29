@@ -14,9 +14,9 @@ pub(crate) fn dom_signature(
     match (owner, key, action) {
         (
             "Window",
-            "document" | "navigator" | "screen" | "performance" | "customElements" | "length"
-            | "closed" | "frameElement" | "origin" | "isSecureContext" | "history" | "name"
-            | "opener",
+            "document" | "navigator" | "clientInformation" | "screen" | "performance"
+            | "customElements" | "length" | "closed" | "frameElement" | "origin"
+            | "isSecureContext" | "history" | "name" | "opener",
             Action::Get,
         ) => Some(&[]),
         ("Window", "blur" | "close" | "focus", Action::Method) => Some(&[]),
@@ -88,7 +88,7 @@ impl crate::runtime::session::Session {
         }
         let intrinsic = match key {
             "document" => Some(""),
-            "navigator" => Some("Navigator"),
+            "navigator" | "clientInformation" => Some("Navigator"),
             "screen" => Some("Screen"),
             "performance" => Some("Performance"),
             "customElements" => Some("CustomElementRegistry"),

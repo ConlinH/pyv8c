@@ -388,13 +388,13 @@ def run_pyv8c(base: str, state: dict) -> dict:
                 return data
 
 
-def run():
-    with fixture.serve(cross_handler()) as cross_server:
+def run(trial):
+    with trial.serve(cross_handler()) as cross_server:
         cross_base = f"http://localhost:{cross_server.server_port}"
         handler, state = main_handler(cross_base)
-        with fixture.serve(handler) as server:
+        with trial.serve(handler) as server:
             base = fixture.origin(server)
-            chrome = fixture.capture(f"{base}/index.html", state)
+            chrome = trial.observe(fixture.capture, f"{base}/index.html", state)
             pyv8c = run_pyv8c(base, state)
 
     diffs: list[str] = []

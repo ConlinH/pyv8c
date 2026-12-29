@@ -8,7 +8,8 @@ struct TraceControl {
   Id max_string;  // zero disables the observation path
   Id filtered;
   // Optional immutable mask per interface, owned by the recorder until close.
-  const std::uint8_t* probes;
+  const std::uint8_t* probes;  // bits 0..5: operation, bit 7: test the key before sampling
+  const std::uint8_t* slots;   // low nibble: selected targets; high: exceptions only
 };
 struct TraceProperty {
   enum Kind : Id { Has, Descriptor, Get, Set, Define, Delete } kind;
@@ -18,12 +19,21 @@ struct TraceProperty {
 };
 struct TraceValue {
   enum Type : Id { Undefined, Null, Boolean, Number, Text, Object, Function, Promise,
-                   Symbol, BigInt, Error, Proxy, Unknown } type;
+                   Symbol, BigInt, Error, Proxy, Unknown,
+                   Array, ArrayBuffer, SharedArrayBuffer, DataView, TypedArray } type;
   Id brand;
   std::uint64_t object;
   double number;
   const std::uint16_t* text;
   std::size_t length;
+};
+// Only the synchronous trace sink may borrow these UTF-8 spans.
+struct TraceFrame {
+  const char* script;
+  std::size_t script_length;
+  const char* function;
+  std::size_t function_length;
+  Id script_id, line, column, is_eval;
 };
 struct TraceInput {
   enum Target : Id { Linked, Callback, Fixed, IllegalConstructor };
@@ -35,13 +45,17 @@ struct TraceInput {
   std::size_t count;
   const TraceProperty* property;  // null for a completed binding
   std::uint64_t call_id;
+  const TraceFrame* frames;  // optional pair: active frame and nearest named caller
 };
-static_assert(sizeof(TraceControl) == 16 && sizeof(TraceValue) == 40 && sizeof(TraceProperty) == 24);
-static_assert(sizeof(TraceInput) == 192 && offsetof(TraceInput, property) == 176);
+static_assert(sizeof(TraceControl) == 24 && sizeof(TraceValue) == 40 && sizeof(TraceProperty) == 24);
+static_assert(sizeof(TraceFrame) == 48 && offsetof(TraceFrame, script_id) == 32);
+static_assert(sizeof(TraceInput) == 200 && offsetof(TraceInput, property) == 176 &&
+              offsetof(TraceInput, frames) == 192);
 extern "C" {
 bool bindings_trace_control(Session*, const char*, std::size_t, TraceControl*,
                             void (*sink)(void*, const char*, std::size_t), void*) noexcept;
-bool bindings_trace_select(const Session*, Id, Id, const char*, std::size_t) noexcept;
+bool bindings_trace_property(const Session*, const TraceProperty*) noexcept;
+bool bindings_trace_script(const Session*, const char*, std::size_t) noexcept;
 void bindings_trace_record(Session*, const TraceInput*) noexcept;
 }
 }  // namespace pyv8c::bridge

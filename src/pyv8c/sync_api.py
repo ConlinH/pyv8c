@@ -10,7 +10,7 @@ from concurrent.futures import Executor
 from enum import Enum, auto
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, Self, Unpack
+from typing import Any, Literal, Self, TypeAlias, Unpack
 
 from . import _pyv8c
 from .logging import LogBackpressureError, LogConfig, LogError, LogReceipt, Logs, LogStats
@@ -103,9 +103,9 @@ def _shutdown() -> None:
     _pyv8c.shutdown()
 
 
-type Environment = dict[str, dict[str, object]]
-type Input = str | PathLike[str] | Environment | None
-type LoadState = Literal["commit", "domcontentloaded", "load"]
+Environment: TypeAlias = dict[str, dict[str, object]]
+Input: TypeAlias = str | PathLike[str] | Environment | None
+LoadState: TypeAlias = Literal["commit", "domcontentloaded", "load"]
 
 
 def _input(value: Input | TransportInput) -> str | None:
@@ -486,8 +486,7 @@ class Profile:
             _lifecycle(self.browser, "profile.closed", python_object=id(self))
 
 
-type LoadState = Literal["commit", "domcontentloaded", "load"]
-type MouseButton = Literal["left", "middle", "right"]
+MouseButton: TypeAlias = Literal["left", "middle", "right"]
 
 
 class Mouse:

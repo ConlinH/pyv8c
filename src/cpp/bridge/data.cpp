@@ -308,6 +308,20 @@ static void InvokeData(State& state, Id index, const Info& info) {
       }
       if (out.kind == DataReply::SameObject) {
         auto key = Private::ForApi(vm, state.Text(slot.member));
+        if (slot.returns_promise) {
+          // SameObject applies to the JS result. Publish the resolver's promise
+          // before resolution, which may re-enter via a user-defined then getter.
+          Context::Scope scope(realm);
+          Local<Value> existing;
+          if (!info.This()->GetPrivate(realm, key).ToLocal(&existing)) return;
+          if (existing->IsPromise()) return result.Set(existing);
+          Local<Promise::Resolver> resolver;
+          if (!Promise::Resolver::New(realm).ToLocal(&resolver)) return;
+          auto promise = resolver->GetPromise();
+          if (!info.This()->SetPrivate(realm, key, promise).FromMaybe(false)) return;
+          if (resolver->Resolve(realm, value).FromMaybe(false)) result.Set(promise);
+          return;
+        }
         if (!info.This()->SetPrivate(ctx, key, value).FromMaybe(false)) return;
       }
       return result.Set(value);
@@ -323,6 +337,7 @@ static void InvokeData(State& state, Id index, const Info& info) {
     }
     case DataReply::Iterator: return ReturnIterator(state, info, out);
     case DataReply::ForEach: return ForEach(state, info, out.handle);
+    case DataReply::Callback: return StoreCallback(state, ctx, info, out);
     case DataReply::Deferred: return ReturnPromise(state, ctx, info, out.handle, out.related);
     case DataReply::RunScripts: {
       struct CursorGuard {

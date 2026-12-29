@@ -382,5 +382,5 @@ if (location.search === "?chrome") {
 </script></body></html>"""
 
 
-def run():
-    return fixture.compare_html(HTML)
+def run(trial):
+    return fixture.compare_html(trial, HTML)

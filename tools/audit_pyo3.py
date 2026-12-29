@@ -1,4 +1,4 @@
-"""核对正式 wheel、双 ABI Python 验收和原生 SDK 产物；不运行测试。"""
+"""核对正式 wheel、跨版本 Python 验收和原生 SDK 产物；不运行测试。"""
 
 import argparse
 import hashlib
@@ -59,6 +59,16 @@ def wheel_manifest(path: Path):
             if name.startswith("pyv8c/")
         }
         extension = _find_extension(package)
+        (metadata,) = [name for name in members if name.endswith(".dist-info/METADATA")]
+        (tags,) = [name for name in members if name.endswith(".dist-info/WHEEL")]
+        tag = path.stem.split("-", 2)[-1]
+        if (
+            not tag.startswith("cp311-abi3-")
+            or f"Tag: {tag}" not in wheel.read(tags).decode().splitlines()
+        ):
+            raise ValueError("Expected cp311-abi3 platform wheel")
+        if "Requires-Python: >=3.11" not in wheel.read(metadata).decode().splitlines():
+            raise ValueError("Wheel Python requirement does not match ABI floor")
         expected = {f"pyv8c/{extension}", f"pyv8c/{ENGINE_LIB}"}
         if binaries != expected:
             raise ValueError(f"Unexpected wheel binaries: {sorted(binaries)}")
@@ -141,19 +151,18 @@ def verify_python(report_path: Path, staging, wheel: Path, package_hashes):
     if recorded != package_hashes:
         raise ValueError("Wheel package members differ from the build input hashes")
     runs = result.get("runs", [])
-    if len(runs) != 2 or {row.get("free_threaded") for row in runs} != {False, True}:
-        raise ValueError("Expected one standard and one free-threaded Python run")
+    versions = {row.get("python") for row in runs}
+    if not {"3.11", "3.15"} <= versions or len(versions) != len(runs):
+        raise ValueError("Verify at least CPython 3.11 and 3.15 on the same wheel")
     if any(
         row.get("returncode") != 0
-        or row.get("gil_before") == row.get("free_threaded")
-        or row.get("gil_before") != row.get("gil_after")
         or row.get("sha256") != sha
         or row.get("inputs") != package_hashes
         or not row.get("tests")
         for row in runs
     ):
-        raise ValueError("A Python run has a failed test, wrong GIL mode, or different wheel")
-    if runs[0]["tests"] != runs[1]["tests"]:
+        raise ValueError("A Python run has a failed test or different wheel")
+    if any(run["tests"] != runs[0]["tests"] for run in runs):
         raise ValueError("The test sets differ between Python modes")
     if len({row.get("extension_sha256") for row in runs}) != 1:
         raise ValueError("Python modes loaded different extension binaries")
@@ -205,9 +214,9 @@ def main():
             f"native SDK verification repeated {native['repeat']} time(s)",
             f"wheel SHA-256 {staging['sha256']}",
             "installed wheel members match staging hashes",
-            "installed wheel verified in standard and free-threaded Python 3.15",
-            f"{len(python['runs'][0]['tests'])} pytest cases passed in each mode",
-            "both Python modes loaded the same extension binary",
+            "standard CPython: " + ", ".join(row["python"] for row in python["runs"]),
+            f"{len(python['runs'][0]['tests'])} pytest cases passed in each version",
+            "all Python versions loaded the same extension binary",
             "wheel engine library and ICU data match the native SDK",
             "default IDL and environment match packaged resources",
             f"validated {len(members)} wheel files",

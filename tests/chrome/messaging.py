@@ -174,15 +174,23 @@ SCRIPT = """(async () => {
   // 6. Worker importScripts + fetch + BroadcastChannel + errors
   const wbc = new BroadcastChannel("wch");
   const wbcBack = new Promise(r => wbc.onmessage = e => r(e.data));
-  const wRes = await new Promise(resolve => {
-    const w = new Worker("/w_imp.js");
-    w.onmessage = e => {
-      if (e.data && e.data.ready) wbc.postMessage("to-worker");
-      else { w.terminate(); resolve(e.data); }
-    };
-  });
-  wRes.bcBack = await wbcBack;
-  wbc.close();
+  const worker = new Worker("/w_imp.js");
+  let wRes;
+  try {
+    // The two replies use independent task sources. Keep the worker alive
+    // until both have arrived, regardless of delivery order.
+    wRes = await new Promise((resolve, reject) => {
+      worker.onerror = e => reject(new Error(e.message));
+      worker.onmessage = e => {
+        if (e.data && e.data.ready) wbc.postMessage("to-worker");
+        else resolve(e.data);
+      };
+    });
+    wRes.bcBack = await wbcBack;
+  } finally {
+    worker.terminate();
+    wbc.close();
+  }
   const wErr = await new Promise(resolve => {
     const w = new Worker("/w_err.js");
     w.onerror = e => { w.terminate(); resolve([e instanceof ErrorEvent, e.type, e.message, e.filename.split("/").pop(), e.lineno, e.colno]); };
@@ -239,5 +247,5 @@ class Handler(PageHandler):
         self.respond(body, ctype)
 
 
-def run():
-    return run_probe(SCRIPT, Handler, timeout=20, attempts=160)
+def run(trial):
+    return run_probe(trial, SCRIPT, Handler, timeout=20, attempts=160)

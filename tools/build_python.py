@@ -1,4 +1,4 @@
-"""Build the isolated dual-ABI wheel from the matching CMake SDK (offline)."""
+"""Build the isolated CPython abi3 wheel from the matching CMake SDK (offline)."""
 
 import argparse
 import hashlib
@@ -21,15 +21,15 @@ def venv_python(venv: Path) -> Path:
 if sys.platform == "win32":
     ENGINE_LIB = "pyv8c_engine.dll"
     ENGINE_LINK = "pyv8c_engine.lib"
-    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-win_amd64.whl"
+    WHEEL_GLOB = "pyv8c-*-cp311-abi3-win_amd64.whl"
 elif sys.platform == "darwin":
     ENGINE_LIB = "libpyv8c_engine.dylib"
     ENGINE_LINK = "libpyv8c_engine.dylib"
-    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-macosx_*.whl"
+    WHEEL_GLOB = "pyv8c-*-cp311-abi3-macosx_*.whl"
 else:
     ENGINE_LIB = "libpyv8c_engine.so"
     ENGINE_LINK = "libpyv8c_engine.so"
-    WHEEL_GLOB = "pyv8c-*-cp315-abi3.abi3t-*.whl"
+    WHEEL_GLOB = "pyv8c-*-cp311-abi3-*.whl"
 
 
 def _extension_member(packaged: list[str], expected_assets: dict[str, str]) -> str:
@@ -89,16 +89,24 @@ def sdk_sources(src: Path, sdk: Path, navigation: bool) -> str:
     return digest(manifest)
 
 
-def verify(src: Path, build: Path, wheel: Path, python: Path, navigation: bool) -> str:
-    version = subprocess.check_output(
+def python_version(python: Path) -> str:
+    info = subprocess.check_output(
         [
             str(python),
             "-I",
             "-c",
-            'import sys,sysconfig;assert sys.version_info[:2]==(3,15);print("315t" if sysconfig.get_config_var("Py_GIL_DISABLED") else "315")',
+            'import sys,sysconfig;print(sys.implementation.name,*sys.version_info[:2],int(bool(sysconfig.get_config_var("Py_GIL_DISABLED"))))',
         ],
         text=True,
-    ).strip()
+        timeout=15,
+    ).split()
+    if info[:2] != ["cpython", "3"] or int(info[2]) < 11 or info[3] != "0":
+        raise ValueError(f"Expected standard CPython 3.11+: {python}")
+    return "3" + info[2]
+
+
+def verify(src: Path, build: Path, wheel: Path, python: Path, navigation: bool) -> str:
+    version = python_version(python)
     venv = build / f"verify-{version}"
     interpreter = venv_python(venv)
     if not interpreter.exists():
@@ -148,6 +156,8 @@ def main() -> None:
     )
     parser.add_argument("--verify-python", action="append", type=Path, default=[])
     args = parser.parse_args()
+    if python_version(args.python) != "315":
+        parser.error("Build the abi3 wheel using standard CPython 3.15")
     src = Path(__file__).resolve().parents[1] / "src"
     root = src.parent
     build, sdk = args.build.resolve(), args.sdk.resolve()

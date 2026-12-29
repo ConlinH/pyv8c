@@ -17,7 +17,7 @@ pyv8c 是用于复现浏览器脚本行为的研究与测试工具。我们欢�
 
 ## 2. 开发环境与常用命令
 
-当前目标为 Windows x64、Python 3.15 与 3.15t。按 [README](../README.md) 构建 SDK 与 wheel，在独立环境运行测试。
+当前目标为 Windows x64、常规 CPython 3.11–3.15（开发用 3.15）。按 [README](../README.md) 构建 SDK 与 wheel，在独立环境运行测试。
 
 ## 3. 工程约定
 

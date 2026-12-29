@@ -4,6 +4,7 @@ import asyncio
 import gc
 import json
 import sys
+import sysconfig
 import tempfile
 import threading
 import weakref
@@ -35,7 +36,7 @@ def check_sync():
     with Browser() as modern, Browser(idl_path=root / "idls/145.0.7632.162.zip") as old:
         assert modern.idl_version == "154.0.8030.0"
         assert old.idl_version == "145.0.7632.162"
-        first = modern.new_profile(environment={"locale": {"language": "de-DE"}})
+        first = modern.new_profile(environment={"navigator": {"language": "de-DE"}})
         second = modern.new_profile()
         a, b, c = first.new_page(), second.new_page(), old.new_page()
         assert a.evaluate("1+1") == "2"
@@ -77,7 +78,7 @@ def check_sync():
         assert a.evaluate("window") == "[object Window]"
         assert a.evaluate("window === globalThis") == "true"
         assert a.evaluate("navigator.language") == "de-DE"
-        assert b.evaluate("navigator.language") == modern.environment["locale"]["language"]
+        assert b.evaluate("navigator.language") == modern.environment["navigator"]["language"]
         with ThreadPoolExecutor(max_workers=3) as workers:
             values = workers.map(
                 lambda p: p.evaluate("globalThis.value = (globalThis.value || 0) + 1"), (a, b, c)
@@ -215,11 +216,16 @@ def check_override_contracts():
             raise AssertionError("Protected Window identity accepted")
         assert profile.environment == browser.environment
         language = ["fr-FR", "fr"]
-        overrides.configure({"Navigator.languages": language})
+        overrides.configure({"Navigator.languages": language, "NetworkInformation.rtt": 275})
         language[0] = "changed"
-        assert profile.environment["locale"]["language"] == "fr-FR"
-        assert profile.environment["locale"]["languages"] == ["fr-FR", "fr"]
+        assert profile.environment["navigator"]["connection"] == {
+            **browser.environment["navigator"]["connection"],
+            "rtt": 275,
+        }
+        assert profile.environment["navigator"]["language"] == "fr-FR"
+        assert profile.environment["navigator"]["languages"] == ["fr-FR", "fr"]
         page = profile.new_page()
+        assert page.evaluate("navigator.connection.rtt") == "275"
         assert (
             page.evaluate("navigator.language + ':' + navigator.languages.join(',')")
             == "fr-FR:fr-FR,fr"
@@ -907,7 +913,7 @@ def check_navigation():
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
-            with Browser(environment={"locale": {"language": "fr"}}) as browser:
+            with Browser(environment={"navigator": {"language": "fr"}}) as browser:
                 profile = browser.new_profile()
 
                 @profile.web_api_overrides.method("Document", "hasFocus")
@@ -1112,7 +1118,10 @@ async def check_async():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        assert sys._is_gil_enabled() == (sys.argv[1] == "315")
+        assert sys.implementation.name == "cpython" and not sysconfig.get_config_var(
+            "Py_GIL_DISABLED"
+        )
+        assert "%d%d" % sys.version_info[:2] == sys.argv[1]
         assert hasattr(_pyv8c, "Network") == (sys.argv[2] == "navigation")
     check_sync()
     check_evaluate_contracts()
@@ -1129,4 +1138,4 @@ if __name__ == "__main__":
     check_messaging()
     check_logging()
     asyncio.run(check_async())
-    print(sys.version, "GIL", sys._is_gil_enabled(), "OK")
+    print(sys.version, "abi3 OK")

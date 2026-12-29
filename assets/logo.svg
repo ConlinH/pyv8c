@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="64" viewBox="0 0 224 64"><title>pyv8c</title>
+<rect width="224" height="64" rx="16" fill="#101827"/>
+<path d="M26 19 14 32l12 13m21-26 12 13-12 13" stroke="#61e6c0" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="m32 45 9-26" stroke="#ffc678" stroke-linecap="round" stroke-width="5"/>
+<text x="76" y="45" font-family="Consolas,monospace" font-weight="bold" font-size="43" fill="#edf3fc">pyv<tspan fill="#61e6c0">8</tspan>c</text></svg>

@@ -244,6 +244,15 @@ pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs
         | ("StorageManager", "estimate" | "persisted" | "persist", Method)
         | ("Storage", "length", Get)
         | ("Storage", "clear", Method) => &[],
+        ("DeprecatedStorageQuota", "queryUsageAndQuota", Method) => &[
+            Callback("StorageUsageCallback"),
+            Optional(&Nullable(&Callback("StorageErrorCallback")), None),
+        ],
+        ("DeprecatedStorageQuota", "requestQuota", Method) => &[
+            UnsignedInteger,
+            Optional(&Nullable(&Callback("StorageQuotaCallback")), None),
+            Optional(&Nullable(&Callback("StorageErrorCallback")), None),
+        ],
         ("Storage", "key", Method) => &[Unsigned],
         ("Storage", "getItem" | "removeItem", Method) => &[Text],
         ("Storage", "setItem", Method) => &[Text, Text],
@@ -277,6 +286,47 @@ pub(crate) fn execute(
         s.storage.managers.insert(nav_realm, id);
         s.storage.manager_realms.insert(id, nav_realm);
         return Some(Return::SameObject(id));
+    }
+    if owner == "DeprecatedStorageQuota" {
+        let request = key == "requestQuota";
+        let index = u32::from(request);
+        let origin = s
+            .dom
+            .loading
+            .serialized_origin(realm)
+            .filter(|&o| o != "null");
+        let (argument, values) = match origin {
+            None => {
+                let name = if request {
+                    "AbortError"
+                } else {
+                    "NotSupportedError"
+                };
+                (index + 1, serde_json::json!([{"name":name}]))
+            }
+            Some(_) if request => {
+                let Arg::Number(n) = args.first()? else {
+                    return None;
+                };
+                let amount = if n.is_finite() {
+                    n.trunc().rem_euclid(18446744073709551616.0) as u64
+                } else {
+                    0
+                };
+                (
+                    index,
+                    serde_json::json!([amount.min(pyv8c_web::runtime::storage::QUOTA as u64)]),
+                )
+            }
+            Some(origin) => (
+                index,
+                serde_json::json!([
+                    s.storage.profile.local.usage(origin),
+                    pyv8c_web::runtime::storage::QUOTA
+                ]),
+            ),
+        };
+        return Some(Return::Callback(argument, values.to_string()));
     }
     if owner == "StorageManager" {
         let Some(&mgr_realm) = s.storage.manager_realms.get(&receiver) else {

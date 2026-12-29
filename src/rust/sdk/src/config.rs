@@ -125,9 +125,7 @@ impl Config {
         let tags = Self::parse_languages(accept_language)?;
         let environment = self
             .environment
-            .with_patch(
-                &json!({"navigator":{"user_agent":ua},"locale":{"languages":tags}}).to_string(),
-            )
+            .with_patch(&json!({"navigator":{"user_agent":ua,"languages":tags}}).to_string())
             .map_err(|e| e.to_string())?;
         if environment.accept_language() != accept_language {
             return Err("unsupported Accept-Language".into());
@@ -213,8 +211,8 @@ impl Config {
                 ensure!(action == "getter", "fixed value requires a getter");
                 let raw = unsafe { text(entry.json)? };
                 let value: Value = serde_json::from_str(raw)?;
-                if let Some((group, field)) = Environment::path(interface, key) {
-                    patch[group][field] = value;
+                if let Some(slot) = Environment::override_slot(&mut patch, interface, key) {
+                    *slot = value;
                     continue;
                 }
                 ensure!(
@@ -258,8 +256,10 @@ impl<'de> Visitor<'de> for Fixed<'_> {
             }
             let member = &self.0.idl.members()[&id];
             let json = CString::new(value.to_string()).map_err(A::Error::custom)?;
-            if let Some((group, key)) = Environment::path(&member.interface, &member.key) {
-                environment[group][key] = value;
+            if let Some(slot) =
+                Environment::override_slot(&mut environment, &member.interface, &member.key)
+            {
+                *slot = value;
             } else if value.is_array() || value.is_object() {
                 return Err(A::Error::custom("expected a scalar override"));
             }

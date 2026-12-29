@@ -51,7 +51,7 @@ fn redirect_script_snapshot_and_private_profile() -> Result<()> {
     let env = Environment::new(
         "145.0.7632.162",
         Some(r#"{"navigator":{"user_agent":"test-agent"}}"#),
-        Some(r#"{"locale":{"language":"fr-CA"}}"#),
+        Some(r#"{"navigator":{"language":"fr-CA"}}"#),
     )?;
     let session = Session::with_environment(env)?;
     let doc = Document::load(

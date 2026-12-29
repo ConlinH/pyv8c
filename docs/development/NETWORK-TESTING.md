@@ -10,7 +10,7 @@
 build/visit315/Scripts/python.exe tools/tls/compare_profiles.py --chrome build/verification/chrome154/chrome-win64/chrome.exe --profile chrome154 --python build/runtime-ninja/verify-315/Scripts/python.exe --profiles src/pyv8c/tls_profiles.json --output build/tls-compare/chrome154.json
 ```
 
-替换 Chrome 路径和 profile 可测试其他版本，替换 `--python` 可复测 3.15t。工具分别检查 `localhost` 和 `127.0.0.1` 的首次连接与重连。默认根库拒绝临时证书前的 ClientHello 用于比较默认声明；加载临时 CA 后的握手用于比较实际协商和会话恢复。替换 CA 会按 profile 的作用域省略信任锚 ID。
+替换 Chrome 路径和 profile 可测试其他版本，替换 `--python` 可复测 3.11。工具分别检查 `localhost` 和 `127.0.0.1` 的首次连接与重连。默认根库拒绝临时证书前的 ClientHello 用于比较默认声明；加载临时 CA 后的握手用于比较实际协商和会话恢复。替换 CA 会按 profile 的作用域省略信任锚 ID。
 
 归一化比较跳过随机载荷和长度，保留算法列表顺序，归一化 GREASE 编号，以集合比较信任锚、以多重集比较扩展。零字段差异只覆盖这些观测维度；还需分别查看真实握手、恢复与证书拒绝结果。HTTP/2 由独立回环测试验证。
 
@@ -20,16 +20,16 @@ build/visit315/Scripts/python.exe tools/tls/compare_profiles.py --chrome build/v
 
 ```powershell
 python tools/tls/verify_transport.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/transport-315.json
-python tools/tls/verify_transport.py --python build/runtime-ninja/verify-315t/Scripts/python.exe --output build/transport-315t.json
+python tools/tls/verify_transport.py --python build/runtime-ninja/verify-311/Scripts/python.exe --output build/transport-311.json
 python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/cipher-suites-315.json
-python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-315t/Scripts/python.exe --output build/cipher-suites-315t.json
+python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-311/Scripts/python.exe --output build/cipher-suites-311.json
 ```
 
 脚本使用临时证书和本机回环服务，检查 TLS 1.2/1.3、单独指定 TLS 1.3 套件、HTTP/2、gzip、代理隧道、连接复用与隔离，以及协议不兼容、证书不受信、主机名不符时的失败。它还检查响应停顿与持续读取的区别、操作超时和取消关闭后的连接释放。套件范围脚本逐项写入后端识别的 TLS 1.2/1.3 列表，通过抓取 ClientHello 确认是否实际发送，并尝试使用匹配的本地服务端套件完成握手。报告将 ClientHello 可见性、握手成功和服务端/套件不兼容分开记录；当前 wreq 没有 PSK 密钥回调，因此 PSK 套件会被后端在 ClientHello 之前停用并单独计数。
 
 结果中 `protocols` 与 `tls13_independent` 是服务端实际协商结果。`client_hello.extended` 记录自定义预设及覆盖值。服务端每次响应后关闭 TCP，`first`、`resumed`、`isolated` 通过服务端的 `session_reused` 区分首次握手、同一 Profile 恢复、新 Profile 独立握手。`protocols` 子项检查强制 ALPN 后实际使用的 HTTP 版本。ALPS、ECH GREASE、OCSP/SCT 请求、委托凭据、信任锚、记录大小与填充验证的是 ClientHello 声明，不表示服务端协商或履行了这些请求。
 
-另有两项专项验证，以下命令使用同一个已安装 wheel 的环境；切换 `verify-315t` 可复测自由线程模式。
+另有两项专项验证，以下命令使用同一个已安装 wheel 的环境；切换 `verify-311` 可复测最低支持版本。
 
 ```powershell
 python tools/tls/verify_mldsa.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/mldsa-315.json

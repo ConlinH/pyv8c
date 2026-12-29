@@ -1,38 +1,135 @@
 {
-  "device": {
-    "device_memory": 16,
-    "hardware_concurrency": 16,
-    "max_touch_points": 0
-  },
-  "locale": {
+  "navigator": {
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
+    "app_version": "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
+    "vendor": "Google Inc.",
+    "platform": "Win32",
+    "webdriver": false,
+    "on_line": true,
     "language": "zh-CN",
     "languages": [
       "zh-CN",
       "zh"
     ],
-    "timezone": "Asia/Shanghai"
+    "hardware_concurrency": 16,
+    "device_memory": 16,
+    "max_touch_points": 0,
+    "connection": {
+      "effective_type": "4g",
+      "rtt": 100,
+      "downlink": 1.35,
+      "save_data": false
+    },
+    "battery": {
+      "charging": true,
+      "charging_time": 0,
+      "discharging_time": null,
+      "level": 1
+    },
+    "plugins": [
+      {
+        "name": "PDF Viewer",
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mime_types": [
+          {
+            "type": "application/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          },
+          {
+            "type": "text/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          }
+        ]
+      },
+      {
+        "name": "Chrome PDF Viewer",
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mime_types": [
+          {
+            "type": "application/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          },
+          {
+            "type": "text/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          }
+        ]
+      },
+      {
+        "name": "Chromium PDF Viewer",
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mime_types": [
+          {
+            "type": "application/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          },
+          {
+            "type": "text/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          }
+        ]
+      },
+      {
+        "name": "Microsoft Edge PDF Viewer",
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mime_types": [
+          {
+            "type": "application/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          },
+          {
+            "type": "text/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          }
+        ]
+      },
+      {
+        "name": "WebKit built-in PDF",
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mime_types": [
+          {
+            "type": "application/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          },
+          {
+            "type": "text/pdf",
+            "suffixes": "pdf",
+            "description": "Portable Document Format"
+          }
+        ]
+      }
+    ]
   },
-  "navigator": {
-    "app_version": "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
-    "on_line": true,
-    "platform": "Win32",
-    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
-    "vendor": "Google Inc.",
-    "webdriver": false
+  "window": {
+    "inner_width": 1280,
+    "inner_height": 720,
+    "outer_width": 1280,
+    "outer_height": 720,
+    "device_pixel_ratio": 1
   },
   "screen": {
-    "avail_height": 720,
+    "width": 1280,
+    "height": 720,
     "avail_width": 1280,
+    "avail_height": 720,
     "color_depth": 24,
-    "height": 720,
-    "pixel_depth": 24,
-    "width": 1280
+    "pixel_depth": 24
   },
-  "viewport": {
-    "device_scale_factor": 1,
-    "height": 720,
-    "outer_height": 720,
-    "outer_width": 1280,
-    "width": 1280
+  "intl": {
+    "timezone": "Asia/Shanghai"
   }
 }

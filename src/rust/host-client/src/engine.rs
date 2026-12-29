@@ -380,6 +380,8 @@ pub struct Session {
     _wake: Box<Wake>,
     _profile: Option<Arc<ProfileState>>,
     _logs: Option<Arc<LogContext>>,
+    child_trace: std::cell::RefCell<Option<Arc<str>>>,
+    trace_enabled: std::cell::Cell<bool>,
 }
 pub struct Interrupt(NonNull<c_void>);
 // The owner unpublishes this under the same mutex before resetting or dropping
@@ -459,37 +461,22 @@ impl Session {
                     );
                     return context.publish_auto(event, Duration::from_secs(30)).is_ok();
                 }
-                let trace = level == 0;
-                let Some(parsed_level) = (match level {
-                    0 => Some(LogLevel::Trace),
-                    1 => Some(LogLevel::Debug),
-                    2 => Some(LogLevel::Info),
-                    3 => Some(LogLevel::Warning),
-                    4 => Some(LogLevel::Error),
-                    _ => return false,
-                }) else {
-                    return false;
-                };
                 let bytes = if len == 0 {
                     &[]
                 } else {
                     unsafe { std::slice::from_raw_parts(text.cast(), len) }
                 };
+                let parsed_level = match level {
+                    0 => return context.publish_trace(bytes).is_ok(),
+                    1 => LogLevel::Debug,
+                    2 => LogLevel::Info,
+                    3 => LogLevel::Warning,
+                    4 => LogLevel::Error,
+                    _ => return false,
+                };
                 let Ok(message) = std::str::from_utf8(bytes) else {
                     return false;
                 };
-                let context = unsafe { &*data.cast::<LogContext>() };
-                if trace {
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
-                        return false;
-                    };
-                    let Some(fields) = value.as_object() else {
-                        return false;
-                    };
-                    return context
-                        .publish_trace(fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                        .is_ok();
-                }
                 let event = LogEvent::new(
                     parsed_level,
                     "pyv8c.bindings",
@@ -548,6 +535,8 @@ impl Session {
                 _wake: wake,
                 _profile: profile,
                 _logs: logs,
+                child_trace: Default::default(),
+                trace_enabled: Default::default(),
             })
             .ok_or_else(|| "Empty session".into())
     }
@@ -558,9 +547,30 @@ impl Session {
         self.call(|p, sink, data| unsafe { nr_engine_diagnostics(p, reset, sink, data) })
     }
     pub fn trace(&self, command: &str) -> Result<String, String> {
-        self.call(|p, sink, data| unsafe {
+        let mut input: serde_json::Value =
+            serde_json::from_str(command).map_err(|e| e.to_string())?;
+        let result = self.call(|p, sink, data| unsafe {
             nr_engine_trace(p, command.as_ptr(), command.len(), sink, data)
-        })
+        })?;
+        // Update inheritance only after the engine has accepted the command.
+        if let Some(enabled) = input["enabled"].as_bool() {
+            self.trace_enabled.set(enabled);
+            let mut child = self.child_trace.borrow_mut();
+            if input["op"] == "configure" {
+                input["enabled"] = true.into();
+                *child = Some(input.to_string().into());
+            } else if enabled && child.is_none() {
+                *child = Some(command.into());
+            }
+        }
+        Ok(result)
+    }
+    pub(crate) fn worker_trace(&self) -> Option<Arc<str>> {
+        if self.trace_enabled.get() {
+            self.child_trace.borrow().clone()
+        } else {
+            None
+        }
     }
     pub fn task_wait(&self) -> TaskWait {
         let value = unsafe { nr_engine_task_wait(self.ptr.as_ptr()) };

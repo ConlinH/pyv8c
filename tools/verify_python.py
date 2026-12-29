@@ -1,4 +1,4 @@
-"""用同一个本地 wheel 在独立的 CPython 3.15 和 3.15t venv 中验证公开 API。"""
+"""用同一个本地 wheel 在独立的常规 CPython 3.11+ venv 中验证公开 API。"""
 
 import argparse
 import hashlib
@@ -65,10 +65,14 @@ def wheel_inputs(path):
 
 def installed_tests(wheel, sha256, dependencies, report):
     # Load and verify the actual wheel before exposing the visit environment.
-    if sys.version_info[:2] != (3, 15) or digest(wheel) != sha256:
+    if (
+        sys.implementation.name != "cpython"
+        or sys.version_info[:2] < (3, 11)
+        or digest(wheel) != sha256
+    ):
         raise RuntimeError("Unexpected Python version or wheel changed during installation")
-    before = sys._is_gil_enabled()
-    free = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        raise RuntimeError("abi3 requires standard CPython")
     package = Path(sysconfig.get_path("platlib")).resolve() / "pyv8c"
     if not package.is_relative_to(Path(sys.prefix).resolve()) or sys.prefix == sys.base_prefix:
         raise RuntimeError("Expected an isolated installation")
@@ -85,10 +89,8 @@ def installed_tests(wheel, sha256, dependencies, report):
     if (
         Path(pyv8c.__file__).resolve() != package / "__init__.py"
         or extension != package / extension_name
-        or before == free
-        or sys._is_gil_enabled() != before
     ):
-        raise RuntimeError("Unexpected pyv8c import location or GIL state")
+        raise RuntimeError("Unexpected pyv8c import location")
     sys.path.append(str(dependencies))
     import pytest
 
@@ -106,9 +108,7 @@ def installed_tests(wheel, sha256, dependencies, report):
         installed=sys.executable,
         package=str(package),
         version=sys.version,
-        free_threaded=free,
-        gil_before=before,
-        gil_after=sys._is_gil_enabled(),
+        python="%d.%d" % sys.version_info[:2],
         extension=str(extension),
         extension_sha256=inputs[extension_name],
         abi=_pyv8c.__name__,
@@ -117,8 +117,8 @@ def installed_tests(wheel, sha256, dependencies, report):
         tests=passed,
     )
     report.write_text(json.dumps(metadata), encoding="utf-8")
-    if not passed or metadata["gil_after"] != before:
-        raise RuntimeError("No tests passed or GIL mode changed during pytest")
+    if not passed:
+        raise RuntimeError("No tests passed")
     return int(code)
 
 
@@ -229,8 +229,6 @@ def main():
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if len(args.python) != 2:
-        parser.error("Specify both visit interpreters with --python")
     wheel = args.wheel.resolve(strict=True)
     out = args.output.resolve()
     out.parent.mkdir(exist_ok=True, parents=True)
@@ -256,15 +254,13 @@ def main():
             record["runs"].append(entry)
             with tempfile.TemporaryDirectory(dir=out.parent, prefix="pytest-") as work:
                 run(interpreter_path, wheel, record["sha256"], Path(work), env, entry)
-        a, b = record["runs"]
-        if {a["free_threaded"], b["free_threaded"]} != {True, False}:
-            raise AssertionError("Expected standard and free-threaded interpreters")
-        if (
-            a["tests"] != b["tests"]
-            or a["inputs"] != b["inputs"]
-            or digest(wheel) != record["sha256"]
+        runs = record["runs"]
+        if len({r["python"] for r in runs}) != len(runs):
+            raise AssertionError("Duplicate CPython minor version")
+        if digest(wheel) != record["sha256"] or any(
+            r["tests"] != runs[0]["tests"] or r["inputs"] != runs[0]["inputs"] for r in runs
         ):
-            raise AssertionError("Tests or wheel files differ between modes")
+            raise AssertionError("Tests or wheel files differ between interpreters")
         record["passed"] = True
     except Exception as error:
         record["error"] = str(error)

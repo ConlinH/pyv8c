@@ -175,7 +175,6 @@ def probe(openssl, work):
         results[scheme] = {case: exchange(directory, scheme, case, ca) for case in cases}
     return {
         "python": sys.version.split()[0],
-        "gil": sys._is_gil_enabled(),
         "server": ssl.OPENSSL_VERSION,
         "results": results,
         "passed": True,

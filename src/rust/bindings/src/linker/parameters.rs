@@ -200,7 +200,7 @@ impl Builder<'_> {
             );
             if owner.name == "Window" {
                 slot.cache = match self.plan.name(slot.member) {
-                    "navigator" => 1,
+                    "navigator" | "clientInformation" => 1,
                     "screen" => 2,
                     "performance" => 3,
                     "customElements" => 4,

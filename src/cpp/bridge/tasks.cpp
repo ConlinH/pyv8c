@@ -62,6 +62,33 @@ void ReturnPromise(State& state, Local<Context> owner, const Info& info, std::ui
   info.GetReturnValue().Set(resolver->GetPromise());
 }
 
+void StoreCallback(State& state, Local<Context> ctx, const Info& info, const DataReply& out) {
+  if (!out.handle) return;
+  auto fn = info[static_cast<int>(out.brand)];
+  if (!fn->IsFunction() ||
+      Pending(state, ctx)->Set(ctx, BigInt::NewFromUnsigned(state.vm, out.handle), fn).IsEmpty())
+    bindings_discard_delivery(state.session, state.RealmId(ctx), out.handle);
+}
+
+static bool InvokeCallback(State& state, Local<Context> ctx, std::uint64_t ticket, const DataReply& out) {
+  auto* vm = state.vm;
+  auto table = Pending(state, ctx);
+  auto key = BigInt::NewFromUnsigned(vm, ticket);
+  Local<Value> fn, args;
+  Local<String> json;
+  if (!table->Get(ctx, key).ToLocal(&fn) || !table->Delete(ctx, key).FromMaybe(false) ||
+      !fn->IsFunction() || !String::NewFromTwoByte(vm, static_cast<const uint16_t*>(out.data),
+          NewStringType::kNormal, static_cast<int>(out.size)).ToLocal(&json) ||
+      !JSON::Parse(ctx, json).ToLocal(&args) || !args->IsArray()) return false;
+  LocalVector<Value> values(vm);
+  for (uint32_t i = 0; i < args.As<Array>()->Length(); ++i) {
+    Local<Value> value;
+    if (!args.As<Array>()->Get(ctx, i).ToLocal(&value)) return false;
+    values.push_back(value);
+  }
+  return !fn.As<Function>()->Call(ctx, Null(vm), static_cast<int>(values.size()), values.data()).IsEmpty();
+}
+
 bool RejectPending(State& state, Id realm, std::uint64_t ticket, Local<Value> reason) {
   auto ctx = state.FindContext(realm);
   if (ctx.IsEmpty()) return true;  // Retired while an earlier action ran JS.
@@ -344,6 +371,8 @@ Result Bindings::RunTask(Realm& realm) {
     ok = bridge::ApplyActions(*state_, payload, true);
   } else if (payload.kind == bridge::DataReply::Deadline) {
     ok = bridge::DeliverDeadline(*state_, payload.handle);
+  } else if (payload.kind == bridge::DataReply::Callback) {
+    ok = bridge::InvokeCallback(*state_, ctx, task.resolver, payload);
   } else if (task.resolver) {
     ok = bridge::Settle(*state_, ctx, task.resolver, payload);
   } else {

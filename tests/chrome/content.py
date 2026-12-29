@@ -180,11 +180,11 @@ def run_pyv8c(base: str, state: dict) -> dict:
                 }
 
 
-def run():
+def run(trial):
     handler, state = handlers()
-    with fixture.serve(handler) as server:
+    with trial.serve(handler) as server:
         base = fixture.origin(server)
-        chrome = fixture.capture(base + "/dir/page.html", state)
+        chrome = trial.observe(fixture.capture, base + "/dir/page.html", state)
         pyv8c = run_pyv8c(base, state)
 
     diffs: list[str] = []

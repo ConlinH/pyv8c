@@ -1,5 +1,6 @@
 //! An owner-local recorder. No JS handles, Python callbacks or mutable state
-//! in the shared binding plan. Complete snapshots publish to the Browser log ring.
+//! in the shared binding plan. Complete snapshots publish to the Browser log queue.
+mod defaults;
 mod filter;
 mod record;
 mod value;
@@ -20,15 +21,26 @@ use value::Input;
 
 static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Bindings,
     Deep,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Style {
+    #[default]
+    Standard,
+    Compact,
+    Detailed,
+}
+
+#[derive(Deserialize, serde::Serialize)]
 struct Config {
+    #[serde(default)]
+    style: Style,
     mode: Mode,
     enabled: bool,
     #[serde(default)]
@@ -39,15 +51,27 @@ struct Config {
     events: Vec<String>,
     #[serde(default)]
     routes: Vec<String>,
+    #[serde(default = "enabled_by_default")]
+    default_filter: bool,
+    #[serde(default)]
+    exclude_interfaces: Vec<String>,
+    #[serde(default)]
+    exclude_members: Vec<String>,
+    #[serde(default)]
+    keep_members: Vec<String>,
     max_string_length: u32,
     #[serde(default)]
     record_calls: bool,
 }
 
+fn enabled_by_default() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Command {
-    Configure(Config),
+    Configure(Box<Config>),
     Set { enabled: bool },
     Enabled,
 }
@@ -124,12 +148,13 @@ impl Recorder {
             return;
         };
         self.scratch.clear();
-        if serde_json::to_writer(&mut self.scratch, &record.event(self.page_id, plan)).is_err() {
+        if serde_json::to_writer(
+            &mut self.scratch,
+            &record.event(self.page_id, plan, self.config.style),
+        )
+        .is_err()
+        {
             self.failed = Some("Trace event serialization failed".to_owned());
-            return;
-        }
-        if self.scratch.len() > 60 * 1024 {
-            self.failed = Some("Trace event exceeds the shared log frame limit".to_owned());
             return;
         }
         if !unsafe {
@@ -175,7 +200,7 @@ impl State {
             Command::Configure(config) => {
                 ensure!(self.recorder.is_none(), "Trace is already configured");
                 self.failed = false;
-                self.recorder = Some(Box::new(Recorder::new(config, plan)?));
+                self.recorder = Some(Box::new(Recorder::new(*config, plan)?));
             }
             Command::Enabled => {
                 let enabled = self.recorder.as_ref().is_some_and(|r| r.config.enabled);
@@ -191,11 +216,16 @@ impl State {
                     self.recorder = Some(Box::new(Recorder::new(
                         Config {
                             mode: Mode::Bindings,
+                            style: Style::Standard,
                             enabled,
                             scripts: vec![],
                             interfaces: vec![],
                             events: vec![],
                             routes: vec![],
+                            default_filter: true,
+                            exclude_interfaces: vec![],
+                            exclude_members: vec![],
+                            keep_members: vec![],
                             max_string_length: 4096,
                             record_calls: false,
                         },
@@ -216,8 +246,9 @@ struct Control {
     max_string: u32,
     filtered: u32,
     probes: *const u8,
+    slots: *const u8,
 }
-const _: () = assert!(size_of::<Control>() == 16);
+const _: () = assert!(size_of::<Control>() == 24);
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bindings_trace_control(
@@ -246,9 +277,14 @@ unsafe extern "C" fn bindings_trace_control(
         } else {
             0
         };
-        reply.filtered = u32::from(!r.mask.is_empty())
-            | (u32::from(!r.config.scripts.is_empty()) << 1)
-            | (u32::from(r.config.record_calls) << 2);
+        reply.slots = if r.mask.is_empty() {
+            std::ptr::null()
+        } else {
+            r.mask.as_ptr()
+        };
+        reply.filtered = (u32::from(!r.config.scripts.is_empty()) << 1)
+            | (u32::from(r.config.record_calls) << 2)
+            | (u32::from(r.config.style == Style::Detailed) << 3);
         if !r.probes.is_empty() {
             reply.probes = r.probes.as_ptr();
         }
@@ -264,22 +300,18 @@ unsafe fn source<'a>(data: *const u8, n: usize) -> Option<&'a str> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn bindings_trace_select(
-    s: &Session,
-    slot: u32,
-    target: u32,
-    script: *const u8,
-    len: usize,
-) -> bool {
+unsafe extern "C" fn bindings_trace_property(s: &Session, property: &value::Property) -> bool {
+    s.trace
+        .recorder
+        .as_ref()
+        .is_some_and(|r| filter::property(&r.config, &s.plan, property))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bindings_trace_script(s: &Session, script: *const u8, len: usize) -> bool {
     let Some(r) = &s.trace.recorder else {
         return false;
     };
-    if script.is_null() {
-        return r
-            .mask
-            .get(slot as usize)
-            .is_some_and(|mask| target < 4 && mask & (1 << target) != 0);
-    }
     filter::script(
         &r.config.scripts,
         unsafe { source(script, len) }.unwrap_or_default(),
@@ -294,6 +326,14 @@ extern "C" fn bindings_trace_record(s: &mut Session, input: &Input) {
         }));
         if result.is_err() {
             recorder.failed = Some("Trace observer panicked".to_owned());
+        }
+        if recorder.failed.is_some()
+            && !s.trace.failed
+            && let Some(log) = s.log
+        {
+            // An empty frame cannot be a JSON event. Notify the Browser even
+            // when the owner is a Worker without a trace control client.
+            unsafe { log(s.log_data, 0, std::ptr::null(), 0) };
         }
         recorder.failed.is_some()
     } else {

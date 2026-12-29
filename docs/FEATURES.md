@@ -20,6 +20,12 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 支持普通 light DOM 节点的创建、插入、移动、移除、替换、克隆、导入、跨文档收养、`normalize`、`isEqualNode`、`compareDocumentPosition` 及命名空间查询（`lookupNamespaceURI` / `lookupPrefix` / `isDefaultNamespace`），节点身份在移动和收养时保留。支持常规属性、`getAttributeNames()`（返回可变数组）、`*AttributeNS`、文本、邻接遍历、选择器、`classList`（`DOMTokenList`，含 `[PutForwards=value]`、索引与迭代；`supports()` 按空支持表抛 `TypeError`）、`dataset`（`DOMStringMap`，含 camelCase 互转、删除、枚举、`SyntaxError`/`InvalidCharacterError` 校验及变更通知）、`innerHTML` / `outerHTML` / `insertAdjacentHTML` / `insertAdjacentElement` / `insertAdjacentText`（HTML 片段解析会标记 `<script>` 不执行）以及 `HTMLElement.{title, lang, dir}`。
 
+`window.clientInformation` 和 `window.navigator` 在同一个 Window 中返回同一个 Navigator。各 iframe 使用各自的 Navigator。这里只实现了读取，尚未实现给 `clientInformation` 赋值时用普通自有属性替换访问器的行为。
+
+`navigator.plugins`、`navigator.mimeTypes` 和 `navigator.pdfViewerEnabled` 由[环境配置](ENVIRONMENT.md#插件和设备快照)共同决定。支持 `PluginArray`、`Plugin`、`MimeTypeArray` 的索引、具名访问、迭代及只读属性，`MimeType.enabledPlugin` 返回所属插件。`refresh()` 保留静态快照。`navigator.connection` 和 `navigator.getBattery()` 分别读取 `navigator.connection` 和 `navigator.battery` 配置，不生成设备变化事件。同一个 Navigator 的 `getBattery()` 复用同一 Promise，不同 Window 的对象和 Promise 相互独立。
+
+`HTMLAnchorElement` 的 `href` 与字符串转换按所属文档当前的基准 URL 解析，`getAttribute("href")` 保留属性原文。支持读取 `origin`，读写 `protocol`、`username`、`password`、`host`、`hostname`、`port`、`pathname`、`search`、`hash`。允许写入的组件会把序列化地址写回 `href`，即使序列化值没变。`mailto:` 等不透明 URL 不接受主机、端口和路径写入，也不产生对应属性变更通知。缺少 `href` 或地址无法解析时，写入组件不会创建或覆盖链接。支持 `HTMLMetaElement.content` 属性反射。
+
 `Document` 支持 `characterSet`/`charset`/`inputEncoding`、`contentType`、`compatMode`、`scrollingElement`、`domain`、`referrer`、`hidden`/`visibilityState`/`hasFocus`、`dir`、`location` 以及实时 `[SameObject]` 的 `scripts`/`forms`/`images`/`links`。`Window` 支持 `origin`、`isSecureContext`、`name`、`location` 与 `history`；`Location` 支持地址分量读取、`toString()` 和 `hash` 写入（同步更新 `document.URL`/`documentURI`/`location.href`），`History` 支持 `length`、`state` 和 `scrollRestoration`。
 
 `document.all` 是可直接调用的实时 `HTMLAllCollection`。它有独立原型，`typeof document.all` 返回 `"undefined"`，布尔值为假，与 `null` 宽松相等，与 `undefined` 严格不等。直接调用和 `item()` 优先按数组索引查询，`namedItem()` 始终按名称查询。多个元素命中同一名称时，返回实时 `HTMLCollection`。查无结果时，方法返回 `null`，属性访问得到 `undefined`。
@@ -86,6 +92,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 | 功能 | 支持范围 | 限制 |
 | --- | --- | --- |
 | localStorage/sessionStorage | 按来源隔离、字符串键值、具名和数字属性、查询/删除/清空；同一 Profile 同源共享 localStorage，sessionStorage 按顶层页面隔离；指定 `user_data_dir` 后可经 `profile.flush()` / `profile.close()` 原子持久化并恢复 HTTP(S) `localStorage` 与 Cookie（支持独占目录锁、失败重试与 `persist_session_cookies` 开关） | 每来源 10 MiB 配额；默认内存模式，无第三方分区和 storage 事件；键序可能与 Chrome 不同；`sessionStorage` 不落盘 |
+| DeprecatedStorageQuota | 同一 Navigator 的 `webkitTemporaryStorage` 和 `webkitPersistentStorage` 共用对象，无全局构造器。`queryUsageAndQuota()` 按当前来源返回用量和配额；`requestQuota()` 返回请求量与上限的较小值，不改变配额。 | 使用 Storage 的 10 MiB 模型，不查询真实磁盘；错误回调只提供错误名。 |
 | StorageManager | `navigator.storage`（`[SameObject]`，`Window`/`WorkerNavigator`）：`estimate()`（实时来源用量与 10 MiB 配额）、`persisted()` / `persist()`（返回 `false`）；不透明来源与已退役文档拒绝为 `TypeError` | `getDirectory()` 仍为占位 |
 | Crypto / SubtleCrypto | `window.crypto` / `self.crypto`、`crypto.subtle`（`[SameObject]`）：`randomUUID()`、`getRandomValues()`（整数视图校验与 64 KiB 上限）、`subtle.digest()`（异步 `SHA-1`/`SHA-256`/`SHA-384`/`SHA-512`，非法算法拒为 `NotSupportedError`） | 仅支持 `digest()`；其余 `SubtleCrypto` 操作及 `NavigatorUAData` 仍为占位 |
 | 几何值对象 | `DOMPoint`/`DOMPointReadOnly`（含 `matrixTransform`）、`DOMRect`/`DOMRectReadOnly`、`DOMMatrix`/`DOMMatrixReadOnly`（2D/4x4、CSS transform 解析、序列化、Float32/64 转换、不可逆 NaN 矩阵与结构化克隆）及 `DOMQuad`（`[SameObject]` `p1`–`p4`、`getBounds()`、`toJSON()` 与结构化克隆） | `DOMMatrix` 仅解析绝对 CSS 长度（px/cm/mm/Q/in/pt/pc），拒绝百分比与相对单位 |

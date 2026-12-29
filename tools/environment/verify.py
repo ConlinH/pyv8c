@@ -23,8 +23,7 @@ def verify(version):
     with zipfile.ZipFile(archive) as package:
         exposure = json.loads(package.read("exposure.json"))
     settings = json.loads(env.read_bytes())
-    if set(settings) != {"navigator", "device", "locale", "viewport", "screen"}:
-        raise ValueError(f"{env}: invalid archived environment groups")
+    plan = run("coverage", archive, env)
     if f"Chrome/{version.split('.')[0]}." not in settings["navigator"]["user_agent"]:
         raise ValueError(f"{env}: wrong default user agent version")
     observations = run("inspect", archive, "--expand")
@@ -32,7 +31,6 @@ def verify(version):
     if run("inspect", archive, "--compact", data=expanded) != exposure:
         raise ValueError(f"{archive}: exposure round trip mismatch")
     counts = {realm["name"]: len(realm["interfaces"]) for realm in observations}
-    plan = run("coverage", archive, env)
     if set(counts) != {"Window", "DedicatedWorker"} or counts["Window"] != plan["interfaces"]:
         raise ValueError(f"{archive}: incomplete exposure")
     print(version, counts, plan["installed_members"], "Window properties")

@@ -86,6 +86,8 @@ impl Input {
             }
             Boolean => named(ty, "boolean") || named(ty, "optional boolean"),
             Integer => named(ty, "long long"),
+            UnsignedInteger => named(ty, "unsigned long long"),
+            Callback(name) => named(ty, name) || optional_named(ty, name),
             ClampedInteger => {
                 ty.kind == "named"
                     && ty.name.as_deref() == Some("long long")
@@ -149,7 +151,6 @@ impl Input {
             AnyNull => named(ty, "any") || optional_named(ty, "any"),
             Overloads(_) => false,
             Callable => false, // synthetic forEach, not an ordinary IDL overload
-            Callback(name) => named(ty, name),
         }
     }
     fn accepts(self, ty: &Type, optional: bool, fallback: Option<&str>) -> bool {
@@ -441,7 +442,7 @@ impl Builder<'_> {
                 node
             }
             Text | ByteString | Short | Double | Float | UnrestrictedDouble | EnforceRangeLong
-            | Long | Unsigned | Integer | ClampedInteger => {
+            | Long | Unsigned | UnsignedInteger | Integer | ClampedInteger => {
                 let mut p = leaf(if matches!(input, ByteString) {
                     C::ByteString
                 } else if matches!(input, Text) {

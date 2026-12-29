@@ -18,6 +18,14 @@ pub enum ResourceChange {
 
 pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Param]> {
     let input = match (owner, key) {
+        ("HTMLAnchorElement", "origin") if action == Action::Get => return Some(&[]),
+        ("HTMLAnchorElement", "toString") if action == Action::Method => return Some(&[]),
+        (
+            "HTMLAnchorElement",
+            "href" | "protocol" | "username" | "password" | "host" | "hostname" | "port"
+            | "pathname" | "search" | "hash",
+        ) => &[Param::UsvString],
+        ("HTMLMetaElement", "content") => &[Param::String],
         ("HTMLScriptElement", "src") => &[Param::ScriptUrl],
         ("HTMLScriptElement", "text") => &[Param::ScriptText],
         ("HTMLScriptElement", "textContent" | "crossOrigin" | "referrerPolicy") => {
@@ -118,6 +126,47 @@ impl Tree {
 
     pub fn mark_script_started(&mut self, id: NodeId) {
         self[id].started = true;
+    }
+
+    pub(super) fn anchor_property(
+        &mut self,
+        id: NodeId,
+        key: &str,
+        write: bool,
+        args: &[Argument],
+    ) -> Option<ResultValue> {
+        use crate::primitives::values::Address;
+        use ResultValue::{Text, Undefined};
+
+        if write && key == "href" {
+            self.set_attr(id, "href", Some(args.first()?.text()?));
+            return Some(Undefined);
+        }
+
+        // Resolve the current content attribute against its owning document.
+        // A missing href has no URL, whereas href="" resolves to the base.
+        let raw = self[id].attr("href");
+        let Some(mut address) = raw.and_then(|s| Address::anchor(s, &self.base_uri(id))) else {
+            return Some(if write {
+                Undefined
+            } else {
+                Text(
+                    match key {
+                        "href" | "toString" => raw.unwrap_or_default(),
+                        "protocol" => ":",
+                        _ => "",
+                    }
+                    .into(),
+                )
+            });
+        };
+        if !write {
+            return Some(Text(address.component(key)?.into_owned()));
+        }
+        if let Some(href) = address.write_anchor(key, args.first()?.text()?) {
+            self.set_attr(id, "href", Some(&href));
+        }
+        Some(Undefined)
     }
 
     pub(super) fn resource_property(

@@ -11,7 +11,6 @@ import math
 import statistics
 import subprocess
 import sys
-import sysconfig
 from pathlib import Path
 from time import perf_counter_ns as clock
 
@@ -48,8 +47,6 @@ def run(samples):
     report = {
         "interpreter": sys.executable,
         "version": sys.version,
-        "free_threaded": bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
-        "gil": sys._is_gil_enabled(),
         "extension": str(binary),
         "sha256": digest,
     }
@@ -128,8 +125,8 @@ def main():
             pair[str(python)] = json.loads(result)
         if len(pair) == 2:
             a, b = pair.values()
-            if any(a[k] != b[k] for k in ("idl", "version", "gil", "free_threaded")):
-                raise ValueError("versions and threading mode must match within a pair")
+            if any(a[k] != b[k] for k in ("idl", "version")):
+                raise ValueError("IDL and Python versions must match within a pair")
         rows.append(pair)
     report = json.dumps({"samples": args.samples, "rounds": rows}, indent=2)
     if args.output:

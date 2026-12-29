@@ -75,6 +75,7 @@ pub(crate) enum Input {
     WriteBack(&'static str, [&'static str; 2]),
     Callable,
     Callback(&'static str),
+    UnsignedInteger,
     Serialize,
     Publish(Inputs),
     Object,

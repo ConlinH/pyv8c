@@ -1,10 +1,12 @@
 """HTTP request/response snapshots and Profile transport settings."""
 
+from __future__ import annotations
+
 import codecs
 import json
 from collections.abc import Callable, Mapping, Sequence
 from os import PathLike
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, TypeAlias, TypedDict
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 _EchGrease = Literal["default", "aes_128_gcm", "chacha20_poly1305", "nss_pre_3_127", "nss_3_127"]
@@ -57,7 +59,7 @@ class Transport(TypedDict, total=False):
     proxy: str | None
 
 
-type TransportInput = str | PathLike[str] | Transport | None
+TransportInput: TypeAlias = str | PathLike[str] | Transport | None
 
 
 class TransportCapabilities(TypedDict):
@@ -81,9 +83,9 @@ class TransportCapabilities(TypedDict):
     notes: dict[str, str]
 
 
-type HeaderInput = Mapping[str, str] | Sequence[tuple[str, str]]
-type QueryScalar = str | int | float | bool
-type QueryParams = (
+HeaderInput: TypeAlias = Mapping[str, str] | Sequence[tuple[str, str]]
+QueryScalar: TypeAlias = str | int | float | bool
+QueryParams: TypeAlias = (
     Mapping[str, QueryScalar | Sequence[QueryScalar]] | Sequence[tuple[str, QueryScalar]]
 )
 
@@ -352,7 +354,7 @@ class FetchOptions(TypedDict, total=False):
     timeout: float
 
 
-type Hook = Callable[[Request], Response | None]
+Hook: TypeAlias = Callable[[Request], Response | None]
 
 
 def _bind(callback: Hook | None):

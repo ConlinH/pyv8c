@@ -77,7 +77,8 @@ pub(super) fn drain(session: &Session, shared: &Shared, settings: &Settings) -> 
                 state.resources.insert(id, Ticket::Loading(cancel.clone()));
                 (state.generation, deadline)
             };
-            if let Work::Worker(entry) = work {
+            if let Work::Worker(mut entry) = work {
+                entry.trace = session.worker_trace();
                 if !entry.submit(shared, settings, id, generation, deadline, cancel) {
                     shared.lock().unwrap().resources.remove(&id);
                     if !session.resource_complete(id, ResourceReply::status(false, false)) {
@@ -144,6 +145,7 @@ fn decode(cmd: crate::engine::Resource) -> Option<Work> {
         abi::WORKER if cmd.worker_id != 0 => {
             return Some(Work::Worker(worker::Entry {
                 id: cmd.worker_id,
+                trace: None,
                 url: cmd.url,
                 referrer: cmd.referrer,
                 source: cmd.inline.then_some(cmd.body),

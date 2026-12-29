@@ -24,6 +24,7 @@ pub(crate) enum Return {
     Encoded { read: usize, bytes: Vec<u8> },
     Date(f64),
     Deferred(Read),
+    Callback(u32, String),
     Pending(u64, Option<u64>),
     RejectReason(u64),
     Payload(Read, u64),
@@ -86,6 +87,7 @@ pub(crate) enum Read {
     Buffer(Blob),
     Bytes(Blob),
     Json(String),
+    Callback(String),
     Boolean(bool),
 }
 
@@ -131,6 +133,7 @@ enum Kind {
     CancelCallback,
     FrozenNumbers,
     FrozenObjects,
+    Callback,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -207,6 +210,9 @@ impl Read {
             Self::Text(b) => DataReply::payload(Kind::Text, Storage::Text(b.text())),
             Self::Buffer(b) => DataReply::payload(Kind::Buffer, Storage::Blob(b)),
             Self::Bytes(b) => DataReply::payload(Kind::Bytes, Storage::Blob(b)),
+            Self::Callback(text) => {
+                DataReply::payload(Kind::Callback, Storage::Text(text.encode_utf16().collect()))
+            }
             Self::Json(text) => {
                 DataReply::payload(Kind::Json, Storage::Text(text.encode_utf16().collect()))
             }
@@ -494,6 +500,15 @@ impl Return {
             Self::RunScripts(cursor) => {
                 out.handle = cursor;
                 Kind::RunScripts
+            }
+            Self::Callback(argument, args) => {
+                let ticket = session.allocate_id();
+                if let Some(timeline) = session.timelines.get_mut(&realm) {
+                    timeline.reads.push_back((ticket, Read::Callback(args)));
+                    out.handle = ticket;
+                    out.brand = argument;
+                }
+                Kind::Callback
             }
             Self::Deferred(read) => {
                 // A retained method of a retired Realm has no task destination.

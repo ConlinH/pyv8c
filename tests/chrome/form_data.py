@@ -212,5 +212,5 @@ class Handler(PageHandler):
             super().do_GET()
 
 
-def run():
-    return run_probe(SCRIPT, Handler)
+def run(trial):
+    return run_probe(trial, SCRIPT, Handler)

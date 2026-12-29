@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="308" viewBox="0 0 1120 308" font-family="Segoe UI, Microsoft YaHei, sans-serif"><rect width="100%" height="100%" rx="16" fill="#101827"/>
+<path d="M560 28L560 280" stroke="#304054" stroke-width="1"/>
+<text x="32" y="46" text-anchor="start" font-weight="600" font-size="23" font-family="Consolas, monospace" fill="#ffc678">default_filter=False</text>
+<text x="522" y="46" text-anchor="end" font-weight="400" font-size="18" fill="#97aec5">6 events</text>
+<text x="32" y="93" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="93" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#97aec5">Window.window → Window</text>
+<text x="32" y="129" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="129" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#97aec5">Window.parseInt → ƒ parseInt()</text>
+<text x="32" y="165" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="165" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#97aec5">Window.window → Window</text>
+<text x="32" y="201" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="201" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#97aec5">Window.Array → ƒ Array()</text>
+<text x="32" y="237" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="237" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#edf3fc">Window.navigator → Navigator#3</text>
+<text x="32" y="273" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="92" y="273" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#edf3fc">Navigator#3.language → &quot;zh-CN&quot;</text>
+<text x="592" y="46" text-anchor="start" font-weight="600" font-size="23" font-family="Consolas, monospace" fill="#61e6c0">default_filter=True</text>
+<text x="1082" y="46" text-anchor="end" font-weight="400" font-size="18" fill="#97aec5">2 events</text>
+<text x="592" y="93" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="652" y="93" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#edf3fc">Window.navigator → Navigator#3</text>
+<text x="592" y="129" text-anchor="start" font-weight="600" font-size="20" font-family="Consolas, monospace" fill="#8eb9ff">GET</text>
+<text x="652" y="129" text-anchor="start" font-weight="400" font-size="20" font-family="Consolas, monospace" fill="#edf3fc">Navigator#3.language → &quot;zh-CN&quot;</text>
+</svg>

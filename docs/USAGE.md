@@ -2,7 +2,7 @@
 
 ## 安装与运行环境
 
-当前目标平台为 Windows x64，支持 CPython 3.15 和 3.15t，同一个 wheel 可用于这两种解释器。将 `<wheel路径>` 替换为实际产物：
+当前目标平台为 Windows x64，使用常规 CPython 3.15 开发和构建。`cp311-abi3-win_amd64` 是一份跨版本 wheel，支持常规 CPython 3.11、3.12、3.13、3.14、3.15。`cp311` 是运行下限，不要求安装 3.11。将 `<wheel路径>` 替换为实际产物：
 
 ```powershell
 python -m pip install "<wheel路径>"

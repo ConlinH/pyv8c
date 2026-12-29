@@ -24,22 +24,61 @@ Browser 提供默认值，Profile 可按字段覆盖。`environment` 接受字�
 ```python
 from pyv8c import Browser
 
-with Browser(environment={"locale": {"language": "en-US", "languages": ["en-US", "en"]}}) as browser:
-    with browser.new_profile(environment={"viewport": {"width": 1024, "height": 768}}) as profile:
+with Browser(environment={"navigator": {"languages": ["en-US", "en"]}}) as browser:
+    with browser.new_profile(environment={
+        "navigator": {"connection": {"rtt": 250}},
+        "window": {"inner_width": 1024, "inner_height": 768},
+    }) as profile:
         page = profile.new_page()
-        print(page.evaluate("navigator.language"))
-        print(page.evaluate("innerWidth + 'x' + innerHeight"))
+        print(page.evaluate("navigator.language"))  # en-US
+        print(page.evaluate("navigator.connection.rtt"))  # 250
+        print(page.evaluate("innerWidth + 'x' + innerHeight"))  # 1024x768
 ```
 
-| 配置组 | 常用字段 |
+配置按 Web API 归属组织。对象按字段合并，例如上例只覆盖 `rtt`，保留 Browser 的 `downlink`、`effective_type` 和 `save_data`。数组整体替换。以下点号表示嵌套路径，JSON 中需逐层写成对象。
+
+| 配置路径 | 字段 |
 | --- | --- |
-| `locale` | `language`、`languages`、`timezone` |
-| `navigator` | `user_agent`、`app_version`、`platform`、`vendor`、`on_line`、`webdriver` |
-| `device` | `device_memory`、`hardware_concurrency`、`max_touch_points` |
+| `navigator` | `user_agent`、`app_version`、`vendor`、`platform`、`webdriver`、`on_line`、`language`、`languages`、`hardware_concurrency`、`device_memory`、`max_touch_points`、`plugins` |
+| `navigator.connection` | `effective_type`、`rtt`（毫秒）、`downlink`（Mbps）、`save_data` |
+| `navigator.battery` | `charging`、`charging_time`（秒）、`discharging_time`（秒）、`level`（0 到 1）；通过 `navigator.getBattery()` 读取 |
+| `window` | `inner_width`、`inner_height`、`outer_width`、`outer_height`、`device_pixel_ratio` |
 | `screen` | `width`、`height`、`avail_width`、`avail_height`、`color_depth`、`pixel_depth` |
-| `viewport` | `width`、`height`、`outer_width`、`outer_height`、`device_scale_factor` |
+| `intl` | `timezone`，记录采集时区，暂不支持按 Profile 切换 |
+
+仅设置 `navigator.languages` 时，首项成为 `navigator.language`；只设置 `language` 时会生成单项列表。两者同时设置时首项必须一致。
 
 完整配置示例见 [envs](../envs/)。环境值受字段和类型校验；修改 Environment 不会增加 IDL 接口，也不会实现缺失的 Web API。User-Agent 和语言相关设置还会影响对应请求头。
+
+### 插件和设备快照
+
+[Chrome 145](../envs/145.0.7632.162.json) 与 [Chrome 154](../envs/154.0.8030.0.json) 的默认配置各有 5 个 PDF 插件。只需配置 `navigator.plugins`，Rust 会按首次出现的顺序生成 `navigator.mimeTypes`。相同类型出现在多个插件时，全局 MIME 项的 `enabledPlugin` 指向第一个提供该类型的插件。单个插件中的 MIME 项指回它自己。只要声明了 `application/pdf`，`pdfViewerEnabled` 就为真。插件条目只提供浏览器元数据，不会加载本机插件或渲染 PDF。
+
+```python
+from pyv8c import Browser
+
+with Browser(environment="envs/154.0.8030.0.json") as browser:
+    profile = browser.new_profile(environment={
+        "navigator": {
+            "plugins": [{
+                "name": "Reader",
+                "filename": "reader",
+                "description": "Document reader",
+                "mime_types": [{"type": "application/example", "suffixes": "ex"}],
+            }],
+            "connection": {"effective_type": "3g", "rtt": 250, "downlink": 0.8},
+            "battery": {
+                "charging": False, "level": 0.5, "charging_time": None, "discharging_time": 3600,
+            },
+        },
+    })
+    page = profile.new_page()
+    print(page.evaluate("navigator.mimeTypes[0].enabledPlugin.name"))  # Reader
+```
+
+Profile 覆盖会整体替换插件列表。传入 `{"navigator": {"plugins": []}}` 可清空两个集合。插件名和同一插件内的 MIME 类型必须非空且唯一。省略 `mime_types` 表示没有关联类型，省略文件名、说明或后缀时读取为空字符串。
+
+`navigator.connection.effective_type` 支持 `slow-2g`、`2g`、`3g` 和 `4g`。连接数据是采集时的估计值，修改它不会改变传输限速或延迟。电池时间使用非负秒数，JSON 中的 `null` 在 JavaScript 中读作 `Infinity`。连接和电池状态在 Profile 生命周期内保持固定，不监听真实设备变化。iframe 继承配置并使用自己的包装器。运行时的文档焦点、iframe 尺寸、存储实际用量和写入限额仍由相应组件管理。
 
 ## 显式覆盖 Web API
 

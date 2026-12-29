@@ -16,6 +16,7 @@ pub(crate) enum Cleanup {
     Storage,
     Performance,
     Navigator,
+    NavigatorSub,
     Crypto,
     Geometry,
     Registry,

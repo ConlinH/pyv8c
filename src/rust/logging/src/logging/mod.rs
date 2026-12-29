@@ -158,7 +158,7 @@ impl Error {
 const QUEUE_CAPACITY: usize = 4096;
 
 enum Command {
-    Event(Event),
+    Event(Event, Option<Box<[u8]>>),
     Flush(mpsc::Sender<Result<u64, Error>>),
 }
 #[derive(Default, PartialEq)]
@@ -213,7 +213,7 @@ impl Queue {
             }
             state = self.space.wait_timeout(state, left).unwrap().0;
         }
-        if let Command::Event(event) = &mut command {
+        if let Command::Event(event, _) = &mut command {
             state.published += 1;
             event.local = state.published;
         }
@@ -317,9 +317,21 @@ impl LogContext {
     }
     pub fn publish_explicit(
         &self,
-        mut event: Event,
+        event: Event,
         timeout: Option<Duration>,
     ) -> Result<Receipt, Error> {
+        let sequence = self.enqueue(event, None, timeout)?;
+        Ok(Receipt {
+            event_id: format!("{}:1:{sequence}", self.run),
+            publish_sequence: sequence,
+        })
+    }
+    fn enqueue(
+        &self,
+        mut event: Event,
+        trace: Option<Box<[u8]>>,
+        timeout: Option<Duration>,
+    ) -> Result<u64, Error> {
         if event.thread.is_empty() {
             event.thread = current_thread_label();
         }
@@ -329,14 +341,17 @@ impl LogContext {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-        let sequence = self.queue.push(Command::Event(event), timeout)?;
-        Ok(Receipt {
-            event_id: format!("{}:1:{sequence}", self.run),
-            publish_sequence: sequence,
-        })
+        self.queue.push(Command::Event(event, trace), timeout)
     }
-    pub fn publish_trace(&self, fields: BTreeMap<String, Value>) -> Result<Receipt, Error> {
-        let result = self.publish_explicit(
+    // The engine's borrowed bytes expire when its sink returns. Copy once;
+    // decode the complete frame off the page owner, before either output.
+    pub fn publish_trace(&self, frame: &[u8]) -> Result<u64, Error> {
+        if frame.is_empty() {
+            let error = Error::new("trace", "Trace recorder failed before publication");
+            let _ = self.automatic_failure.set(error.clone());
+            return Err(error);
+        }
+        let result = self.enqueue(
             Event::new(
                 Level::Trace,
                 "pyv8c.trace",
@@ -344,8 +359,9 @@ impl LogContext {
                 0,
                 "web_api.trace",
                 "",
-                fields,
+                BTreeMap::new(),
             ),
+            Some(frame.into()),
             Some(Duration::from_secs(30)),
         );
         if let Err(e) = &result {
@@ -460,21 +476,29 @@ fn writer_loop(
     mut console: Option<console::Console>,
 ) -> Result<(), Error> {
     let mut batch = Vec::new();
+    let mut pending = Vec::new();
     loop {
         let mut state = queue.state.lock().unwrap();
         while state.queue.is_empty() && state.phase == Phase::Open {
             state = queue.ready.wait(state).unwrap();
         }
         let command = state.queue.pop_front();
-        if let Some(Command::Event(event)) = command {
-            batch.push(event);
-            while batch.len() < 64 && matches!(state.queue.front(), Some(Command::Event(_))) {
-                if let Some(Command::Event(event)) = state.queue.pop_front() {
-                    batch.push(event);
+        if let Some(Command::Event(event, trace)) = command {
+            pending.push((event, trace));
+            while pending.len() < 64 && matches!(state.queue.front(), Some(Command::Event(..))) {
+                if let Some(Command::Event(event, trace)) = state.queue.pop_front() {
+                    pending.push((event, trace));
                 }
             }
             drop(state);
             queue.space.notify_all();
+            for (mut event, trace) in pending.drain(..) {
+                if let Some(bytes) = trace {
+                    event.fields = serde_json::from_slice(&bytes)
+                        .map_err(|e| Error::new("trace", e.to_string()))?;
+                }
+                batch.push(event);
+            }
             let count = batch.len() as u64;
             if let Some(file) = &mut file {
                 file.append_buffered(&batch)
@@ -523,15 +547,10 @@ mod tests {
     fn full_queue_never_consumes_a_sequence_or_blocks_shutdown() {
         let q = Queue::default();
         let event = || {
-            Command::Event(Event::new(
-                Level::Info,
-                "test",
-                "",
-                0,
-                "app",
-                "",
-                BTreeMap::new(),
-            ))
+            Command::Event(
+                Event::new(Level::Info, "test", "", 0, "app", "", BTreeMap::new()),
+                None,
+            )
         };
         for i in 1..=QUEUE_CAPACITY {
             assert_eq!(q.push(event(), None).unwrap(), i as u64);

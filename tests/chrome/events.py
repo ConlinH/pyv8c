@@ -41,6 +41,8 @@ HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 <script>
 window.__runProbe = () => {
   const out = {};
+  // This scenario always uses a live foreground tab, even when DOM is cached.
+  out.activeDocument = [document.hidden, document.visibilityState, document.hasFocus()];
   const tagId = el => el ? (el.id || el.tagName) : null;
 
   // 1. Hit-testing (elementFromPoint / elementsFromPoint)
@@ -191,5 +193,5 @@ if (location.search.includes("chrome")) {
 </script></body></html>"""
 
 
-def run():
-    return fixture.compare_html(HTML, foreground=True, synchronous=True)
+def run(trial):
+    return fixture.compare_html(trial, HTML, foreground=True, synchronous=True)

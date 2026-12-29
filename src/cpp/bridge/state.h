@@ -75,6 +75,7 @@ struct State {
   void ProbeProperty(v8::Local<v8::Context>, v8::Local<v8::Object>, Id, TraceProperty::Kind,
                      v8::Local<v8::String>, v8::Local<v8::Value>, bool) noexcept;
   const std::uint8_t* trace_probes = nullptr;
+  const std::uint8_t* trace_slots = nullptr;
   bool probing = false;
   Id trace_limit = 0;
   Id trace_filters = 0;

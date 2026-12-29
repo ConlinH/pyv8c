@@ -11,5 +11,6 @@
 | [TLS 配置与预设](NETWORK-TLS-PRESETS.md) | JSON 目录、Chrome 预设、套件、扩展、证书与会话选项 |
 | [运行日志](LOGGING.md) | 控制台、文件、JSONL、发布回执、背压与同步 |
 | [Web API Trace](TRACE.md) | 调用采集、过滤、深度属性跟踪及离线读取 |
+| [性能实测与复现](BENCHMARKS.md) | 并发导航、CPU 和内存、脚本调用与 Trace 开销 |
 
 修改框架请先读 [AGENTS.md](../AGENTS.md)。内部架构、ABI、IDL 生成、构建和测试统一放在[开发文档](development/README.md)中。

@@ -128,7 +128,11 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
         {
             assert_eq!(plan.slots[member.slot as usize].kind, DATA);
         }
-        assert_eq!(plan.interfaces.len(), count);
+        assert_eq!(plan.interfaces.len(), count + 1);
+        assert_eq!(
+            plan.interfaces[plan.classes["DeprecatedStorageQuota"] as usize].shape,
+            3
+        );
         assert_eq!(plan.slots.len(), plan.calls.len());
         assert!(
             plan.slots

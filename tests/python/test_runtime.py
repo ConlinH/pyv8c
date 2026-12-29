@@ -26,6 +26,78 @@ test_messaging = wheel.check_messaging
 test_stylesheets = wheel.check_stylesheets
 
 
+def test_navigator_profile_environment():
+    mime = {"type": "application/example", "suffixes": "ex"}
+    plugins = [
+        {"name": "Reader", "mime_types": [mime]},
+        {"name": "备用", "mime_types": [mime, {"type": "text/example"}]},
+    ]
+    defaults = {
+        "navigator": {
+            "plugins": plugins,
+            "connection": {"rtt": 150, "downlink": 0.4, "effective_type": "2g", "save_data": True},
+            "battery": {"charging": False, "charging_time": None, "discharging_time": 600},
+        }
+    }
+    with Browser(environment=defaults) as browser:
+        with pytest.raises(NativeError, match="duplicate"):
+            browser.new_profile(environment={"navigator": {"plugins": plugins * 2}})
+        with pytest.raises(NativeError, match="duplicate"):
+            browser.new_profile(
+                environment={"navigator": {"plugins": [{"name": "X", "mime_types": [mime, mime]}]}}
+            )
+        with pytest.raises(NativeError, match=r"navigator\.battery\.level"):
+            browser.new_profile(environment={"navigator": {"battery": {"level": 2}}})
+        with pytest.raises(NativeError, match=r"navigator\.connection"):
+            browser.new_profile(environment={"navigator": {"connection": None}})
+        base = browser.new_page()
+        profile = browser.new_profile(
+            environment={
+                "navigator": {
+                    "plugins": [],
+                    "connection": {"rtt": 320},
+                    "battery": {"level": 0.35},
+                },
+                "window": {"inner_width": 960, "inner_height": 640, "device_pixel_ratio": 1.5},
+                "screen": {"width": 1920},
+            }
+        )
+        assert base.evaluate("navigator.connection.rtt") == "150"
+        page = profile.new_page()
+        assert page.evaluate_json("[innerWidth, innerHeight, devicePixelRatio, screen.width]") == [
+            960,
+            640,
+            1.5,
+            1920,
+        ]
+        page.set_content("<body></body>", url="https://fixture.invalid/")
+        assert page.evaluate_json(
+            "[...navigator.plugins, ...navigator.mimeTypes, navigator.pdfViewerEnabled]"
+        ) == [False]
+        assert page.evaluate_json("""(() => {
+            const c = navigator.connection;
+            return [c.rtt, c.downlink, c.effectiveType, c.saveData];
+        })()""") == [320, 0.4, "2g", True]
+        page.evaluate("""navigator.getBattery().then(b => globalThis.batteryState = [
+            b instanceof BatteryManager, b.charging, b.level, b.chargingTime === Infinity,
+            b.dischargingTime]); void 0""")
+        assert page.evaluate_json("batteryState") == [True, False, 0.35, True, 600]
+        assert base.evaluate_json("""(() => {
+            const m = navigator.mimeTypes, p = navigator.plugins;
+            return [[...p].map(x => x.name), [...m].map(x => x.type), m[0].enabledPlugin === p.Reader,
+                m[1].enabledPlugin === p['备用'], p[1][0].enabledPlugin === p[1], m[0].suffixes,
+                navigator.pdfViewerEnabled];
+        })()""") == [
+            ["Reader", "备用"],
+            ["application/example", "text/example"],
+            True,
+            True,
+            True,
+            "ex",
+            False,
+        ]
+
+
 def test_resource_handoff_keeps_clone_bytes_and_headers_after_consumption():
     completed = threading.Event()
     payload = bytes([0, 1, 128, 255]) * (256 * 1024)
@@ -1848,6 +1920,7 @@ def test_wapi1_dom_window_location_and_history():
         try:
             with Browser() as browser:
                 blank = browser.new_page()
+                assert blank.evaluate("navigator === clientInformation") == "true"
                 assert blank.evaluate_json(
                     "[window.origin, window.isSecureContext, document.domain]"
                 ) == ["null", False, ""]
@@ -1859,6 +1932,19 @@ def test_wapi1_dom_window_location_and_history():
                     """
                     (() => {
                         const out = {};
+                        // Read the alias first on a fresh Window. Neither getter may
+                        // replace the cached Document or the child Realm's Navigator.
+                        const alias = window.clientInformation;
+                        const child = document.getElementById("same").contentWindow;
+                        out.alias = alias === navigator && alias instanceof Navigator &&
+                            child.navigator === child.clientInformation && child.navigator !== alias;
+                        const link = document.createElement("a");
+                        const changes = new MutationObserver(() => {});
+                        changes.observe(link, {attributes:true, attributeOldValue:true});
+                        link.href = "../a b?q=1#frag";
+                        link.pathname = "/updated path";
+                        out.anchor = [link.href, link.getAttribute("href"),
+                            changes.takeRecords().map(r => [r.attributeName, r.oldValue])];
                         // Window, Location, History
                         out.winOrigin = window.origin;
                         out.secure = window.isSecureContext;
@@ -2089,6 +2175,13 @@ def test_wapi1_dom_window_location_and_history():
                     """
                 )
 
+                assert result["alias"] is True
+                updated = base + "/updated%20path?q=1#frag"
+                assert result["anchor"] == [
+                    updated,
+                    updated,
+                    [["href", None], ["href", "../a b?q=1#frag"]],
+                ]
                 assert result["winOrigin"] == base
                 assert result["secure"] is True
                 assert result["winName"] == "main-win"

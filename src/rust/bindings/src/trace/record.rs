@@ -1,6 +1,6 @@
 use super::{
     Plan, identity, source,
-    value::{Input, Snapshot, Value},
+    value::{Frame, Input, Snapshot, Value},
 };
 use serde::Serialize;
 use std::{rc::Rc, slice};
@@ -39,6 +39,50 @@ impl Origin {
     }
 }
 
+#[derive(Default, Serialize)]
+struct Location {
+    #[serde(serialize_with = "serialize_script")]
+    script: Option<Rc<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_eval: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function: Option<Box<str>>,
+}
+
+fn serialize_script<S: serde::Serializer>(
+    script: &Option<Rc<str>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    script.as_deref().serialize(s)
+}
+
+impl Location {
+    fn capture(frame: &Frame, last: &mut Option<Rc<str>>) -> Self {
+        Self {
+            script: cached_script(unsafe { source(frame.script, frame.script_length) }, last),
+            script_id: (frame.script_id > 0).then_some(frame.script_id),
+            line: (frame.line > 0).then_some(frame.line),
+            column: (frame.column > 0).then_some(frame.column),
+            is_eval: Some(frame.is_eval != 0),
+            function: unsafe { source(frame.function, frame.function_length) }.map(Into::into),
+        }
+    }
+}
+
+fn cached_script(url: Option<&str>, last: &mut Option<Rc<str>>) -> Option<Rc<str>> {
+    let url = url?;
+    if last.as_deref() != Some(url) {
+        *last = Some(url.into());
+    }
+    last.clone()
+}
+
 pub(super) struct Record {
     sequence: u64,
     call_id: u64,
@@ -51,7 +95,8 @@ pub(super) struct Record {
     receiver: Snapshot,
     value: Snapshot,
     error: Option<Snapshot>,
-    script: Option<Rc<str>>,
+    location: Location,
+    caller: Option<Location>,
 }
 
 #[derive(Serialize)]
@@ -75,7 +120,11 @@ pub(super) struct Event<'a> {
     is_construct: bool,
     truncated: bool,
     phase: &'static str,
-    script: Option<&'a str>,
+    #[serde(flatten)]
+    location: &'a Location,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller: Option<&'a Location>,
+    style: super::Style,
 }
 
 impl Record {
@@ -116,16 +165,22 @@ impl Record {
                 v.snapshot()
             }
         };
-        let script = unsafe { source(input.script, input.script_length) }.map(|url| {
-            if let Some(previous) = last
-                && previous.as_ref() == url
-            {
-                return previous.clone();
-            }
-            let url: Rc<str> = url.into();
-            *last = Some(url.clone());
-            url
-        });
+        // All frame and UTF-8 pointers are borrowed only for this callback.
+        let (location, caller) = if let Some([top, outer]) = unsafe { input.frames.as_ref() } {
+            let top = Location::capture(top, last);
+            let caller = (top.script.is_none() && outer.script_length > 0)
+                .then(|| Location::capture(outer, last));
+            (top, caller)
+        } else {
+            let script = cached_script(unsafe { source(input.script, input.script_length) }, last);
+            (
+                Location {
+                    script,
+                    ..Location::default()
+                },
+                None,
+            )
+        };
         use pyv8c_web::Action;
         let value = if let Origin::Binding {
             slot, arguments, ..
@@ -158,11 +213,17 @@ impl Record {
             receiver: input.receiver.snapshot(),
             value,
             error: (input.flags & 2 != 0).then(|| preview(&input.error)),
-            script,
+            location,
+            caller,
         }
     }
 
-    pub(super) fn event<'a>(&'a self, page_id: u64, plan: &'a Plan) -> Event<'a> {
+    pub(super) fn event<'a>(
+        &'a self,
+        page_id: u64,
+        plan: &'a Plan,
+        style: super::Style,
+    ) -> Event<'a> {
         let (interface, member, kind, route) = self.origin.identify(plan);
         Event {
             sequence: self.sequence,
@@ -201,7 +262,9 @@ impl Record {
             } else {
                 "complete"
             },
-            script: self.script.as_deref(),
+            location: &self.location,
+            caller: self.caller.as_ref(),
+            style,
         }
     }
 }

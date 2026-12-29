@@ -1,12 +1,15 @@
 //! URL owns its serialized query. Only the first searchParams read needs to
 //! materialize a live list. Handles link the two objects without Rust roots.
 use crate::{Object, primitives::binary::Blob};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 use url::{Url, quirks};
 
 pub struct Address {
     url: Url,
     pub params: Option<u64>,
+    // KURL accepts escaped spaces in special hosts; url::Url rejects them.
+    // Used only by hyperlink reflection, never by transport or URL objects.
+    reflected_host: Option<String>,
 }
 
 impl Address {
@@ -19,7 +22,71 @@ impl Address {
             .base_url(base.as_ref())
             .parse(input)
             .map_err(|_| "Invalid URL")?;
-        Ok(Self { url, params: None })
+        Ok(Self {
+            url,
+            params: None,
+            reflected_host: None,
+        })
+    }
+
+    pub(crate) fn anchor(raw: &str, base: &str) -> Option<Self> {
+        let raw = raw.trim_matches(|c: char| c <= ' ');
+        #[cfg(windows)]
+        if let [drive, b':', ..] = raw.as_bytes()
+            && drive.is_ascii_alphabetic()
+        {
+            let path = &raw[2..];
+            let separator = if path.starts_with(['/', '\\']) {
+                ""
+            } else {
+                "/"
+            };
+            return Self::parse(
+                &format!(
+                    "file:///{drive}:{separator}{path}",
+                    drive = drive.to_ascii_uppercase() as char
+                ),
+                None,
+            )
+            .ok();
+        }
+        if let Ok(addr) = Self::parse(raw, Some(base)) {
+            return Some(addr);
+        }
+        let (scheme, rest) = raw.split_once("//")?;
+        if !scheme.is_empty() && !scheme.ends_with(':') {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#', '\\']).next()?;
+        let host_port = authority.rsplit('@').next()?;
+        let host = host_port.split(':').next()?;
+        let (safe, reflected) = Self::space_host(host)?;
+        let start = scheme.len() + 2 + authority.len() - host_port.len();
+        let mut normalized = raw.to_owned();
+        normalized.replace_range(start..start + host.len(), &safe);
+        let mut addr = Self::parse(&normalized, Some(base)).ok()?;
+        addr.reflected_host = Some(reflected);
+        Some(addr)
+    }
+
+    fn space_host(host: &str) -> Option<(String, String)> {
+        let host = host.replace("%20", " ");
+        if !host.contains(' ') {
+            return None;
+        }
+        let labels = host
+            .split(' ')
+            .map(|part| {
+                if part.is_empty() {
+                    return Some(String::new());
+                }
+                match url::Host::parse(part).ok()? {
+                    url::Host::Domain(name) => Some(name),
+                    _ => Some(part.to_owned()),
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((labels.join("-"), labels.join("%20")))
     }
 
     pub fn object(self) -> Object {
@@ -39,11 +106,42 @@ impl Address {
     }
 
     pub fn read(&self, key: &str) -> Option<Vec<u16>> {
+        Some(self.component(key)?.encode_utf16().collect())
+    }
+
+    pub(crate) fn component(&self, key: &str) -> Option<Cow<'_, str>> {
         let url = &self.url;
+        if let Some(host) = &self.reflected_host {
+            use url::Position::{AfterHost, BeforeHost};
+            match key {
+                "href" | "toString" => {
+                    return Some(Cow::Owned(format!(
+                        "{}{host}{}",
+                        &url[..BeforeHost],
+                        &url[AfterHost..]
+                    )));
+                }
+                "hostname" => return Some(Cow::Borrowed(host)),
+                "host" => {
+                    return Some(Cow::Owned(format!(
+                        "{host}{}",
+                        &url[AfterHost..url::Position::AfterPort]
+                    )));
+                }
+                "origin" if url.scheme() != "file" => {
+                    return Some(Cow::Owned(format!(
+                        "{}://{}",
+                        url.scheme(),
+                        self.component("host")?
+                    )));
+                }
+                _ => {}
+            }
+        }
         let text = match key {
             "href" | "toString" | "toJSON" => quirks::href(url),
             "origin" if url.scheme() == "file" => "file://",
-            "origin" => return Some(quirks::origin(url).encode_utf16().collect()),
+            "origin" => return Some(Cow::Owned(quirks::origin(url))),
             "protocol" => quirks::protocol(url),
             "username" => quirks::username(url),
             "password" => quirks::password(url),
@@ -55,7 +153,44 @@ impl Address {
             "hash" => quirks::hash(url),
             _ => return None,
         };
-        Some(text.encode_utf16().collect())
+        Some(Cow::Borrowed(text))
+    }
+
+    // Blink's URLUtils setters may write the serialized URL even when the
+    // component itself did not change. Opaque paths and protected hosts skip it.
+    pub(crate) fn write_anchor(&mut self, key: &str, value: &str) -> Option<String> {
+        let url = &self.url;
+        if matches!(key, "host" | "hostname" | "port" | "pathname") && url.cannot_be_a_base() {
+            return None;
+        }
+        if matches!(key, "host" | "hostname")
+            && value.is_empty()
+            && (!url.username().is_empty()
+                || url.password().is_some()
+                || url.port().is_some()
+                || matches!(url.scheme(), "http" | "https" | "ftp" | "ws" | "wss"))
+        {
+            return None;
+        }
+        if matches!(key, "hostname" | "host") {
+            let name = value.split(':').next()?;
+            let space = Self::space_host(name);
+            let normalized = space
+                .as_ref()
+                .map(|(host, _)| format!("{host}{}", &value[name.len()..]));
+            let input = normalized.as_deref().unwrap_or(value);
+            let applied = if key == "host" {
+                quirks::set_host(&mut self.url, input)
+            } else {
+                quirks::set_hostname(&mut self.url, input)
+            };
+            if applied.is_ok() {
+                self.reflected_host = space.map(|(_, host)| host);
+            }
+        } else {
+            self.write(key, value, None).ok()?;
+        }
+        Some(self.component("href")?.into_owned())
     }
 
     pub fn write(

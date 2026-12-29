@@ -834,9 +834,10 @@ impl Tree {
             {
                 return self.shadow_property(id, key, write, args);
             }
+            _ if n.name == "a" => return self.anchor_property(id, key, write, args),
             _ if matches!(
                 n.name.as_str(),
-                "script" | "iframe" | "base" | "link" | "style"
+                "script" | "iframe" | "base" | "link" | "style" | "meta"
             ) =>
             {
                 return self.resource_property(id, key, write, args);

@@ -1,4 +1,55 @@
-use super::{Config, Plan, identity};
+use super::{Config, Plan, defaults, identity};
+
+// Bit 7 requests a key check before V8 inspects the property or captures a stack.
+const CHECK_KEY: u8 = 1 << 7;
+
+fn interface_enabled(config: &Config, interface: &str) -> bool {
+    matches(&config.interfaces, interface)
+        && !config
+            .exclude_interfaces
+            .iter()
+            .any(|name| name == interface)
+}
+
+fn member_matches(patterns: &[String], interface: &str, member: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        pattern
+            .split_once('.')
+            .is_some_and(|(owner, key)| glob(owner, interface) && glob(key, member))
+    })
+}
+
+fn quiet(config: &Config, interface: &str, member: &str) -> bool {
+    config.default_filter
+        && defaults::noisy(member)
+        && !member_matches(&config.keep_members, interface, member)
+}
+
+pub(super) fn property(config: &Config, plan: &Plan, property: &super::value::Property) -> bool {
+    let Some(row) = plan.interfaces.get(property.brand as usize) else {
+        return false;
+    };
+    let global_read = property.brand == plan.global && property.kind <= 2;
+    if config.exclude_members.is_empty() && !global_read {
+        return true;
+    }
+    let interface = plan.name(row.name);
+    let selected = |key: &str| {
+        !(member_matches(&config.exclude_members, interface, key)
+            || (global_read && quiet(config, interface, key)))
+    };
+    // The synchronous bridge lends the key. Common global names need no allocation.
+    let key = unsafe { std::slice::from_raw_parts(property.key, property.length) };
+    let mut ascii = [0u8; 64];
+    if key.len() <= ascii.len() && key.iter().all(|&c| c < 128) {
+        for (dst, &src) in ascii.iter_mut().zip(key) {
+            *dst = src as u8;
+        }
+        std::str::from_utf8(&ascii[..key.len()]).is_ok_and(selected)
+    } else {
+        config.exclude_members.is_empty() || selected(&String::from_utf16_lossy(key))
+    }
+}
 
 // Index order matches TraceProperty::Kind in trace.h.
 pub(super) const PROBES: [&str; 6] = ["has", "descriptor", "get", "set", "define", "delete"];
@@ -18,17 +69,26 @@ pub(super) fn properties(config: &Config, plan: &Plan) -> Vec<u8> {
     }
     plan.interfaces
         .iter()
-        .map(|row| {
-            if matches(&config.interfaces, plan.name(row.name)) {
-                mask
+        .enumerate()
+        .map(|(brand, row)| {
+            let interface = plan.name(row.name);
+            if !interface_enabled(config, interface) {
+                return 0;
+            }
+            let custom = config.exclude_members.iter().any(|p| {
+                p.split_once('.')
+                    .is_some_and(|(owner, _)| glob(owner, interface))
+            });
+            if custom || (config.default_filter && brand == plan.global as usize) {
+                mask | CHECK_KEY
             } else {
-                0
+                mask
             }
         })
         .collect()
 }
 
-// Anchored, case-sensitive URL glob. '?' consumes a Unicode scalar, including
+// Anchored, case-sensitive glob. '?' consumes a Unicode scalar, including
 // a query delimiter. A '*' backtracks by one scalar without recursive calls.
 fn glob(mut pattern: &str, mut input: &str) -> bool {
     let mut star = None;
@@ -58,7 +118,13 @@ fn matches(items: &[String], name: &str) -> bool {
 // Bits match TraceInput.target. A call without new fails before override lookup.
 // Only filtered pages allocate this table. The shared IDL plan is immutable.
 pub(super) fn slots(config: &Config, plan: &Plan) -> Vec<u8> {
-    if config.interfaces.is_empty() && config.events.is_empty() && config.routes.is_empty() {
+    if !config.default_filter
+        && config.exclude_interfaces.is_empty()
+        && config.exclude_members.is_empty()
+        && config.interfaces.is_empty()
+        && config.events.is_empty()
+        && config.routes.is_empty()
+    {
         return Vec::new();
     }
     let alternatives = (u8::from(matches(&config.routes, "python_override")) << 1)
@@ -66,11 +132,23 @@ pub(super) fn slots(config: &Config, plan: &Plan) -> Vec<u8> {
         | (u8::from(matches(&config.routes, "illegal_constructor")) << 3);
     (0..plan.slots.len())
         .map(|i| {
-            let (interface, _, kind, route) = identity(plan, i, 0);
-            if matches(&config.interfaces, interface) && matches(&config.events, kind) {
-                alternatives | u8::from(matches(&config.routes, route))
+            let (interface, member, kind, route) = identity(plan, i, 0);
+            if !interface_enabled(config, interface)
+                || !matches(&config.events, kind)
+                || member_matches(&config.exclude_members, interface, member)
+            {
+                return 0;
+            }
+            let targets = alternatives | u8::from(matches(&config.routes, route));
+            if kind == "get"
+                && plan.slots[i].owner == plan.global
+                && quiet(config, interface, member)
+                && !matches!(route, "unimplemented" | "unimplemented_promise")
+            {
+                // High nibble: only keep a binding if it throws.
+                targets << 4
             } else {
-                0
+                targets
             }
         })
         .collect()

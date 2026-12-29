@@ -11,6 +11,24 @@ DATA_B64 = base64.b64encode(b"window.__scriptLog.push('data-b64');").decode("asc
 SCRIPT = f"""(async () => {{
   const out = {{}};
 
+  const connection = navigator.connection;
+  const pendingBattery = navigator.getBattery();
+  out.batteryPromise = pendingBattery === navigator.getBattery();
+  const battery = await pendingBattery;
+  const quota = navigator.webkitPersistentStorage;
+  let syncQuota = true;
+  const usage = new Promise((resolve, reject) => quota.queryUsageAndQuota((used, limit) =>
+    resolve([syncQuota, typeof used, used >= 0, typeof limit, limit > 0]), reject));
+  syncQuota = false;
+  out.quota = [String(quota), quota === navigator.webkitTemporaryStorage,
+    typeof globalThis.DeprecatedStorageQuota, Reflect.ownKeys(Object.getPrototypeOf(quota)).map(String),
+    await usage, await new Promise((resolve, reject) => quota.requestQuota(1234, resolve, reject))];
+  out.device = [connection === navigator.connection, connection instanceof NetworkInformation,
+    typeof connection.effectiveType, typeof connection.rtt, typeof connection.downlink,
+    typeof connection.saveData, battery instanceof BatteryManager,
+    battery === await navigator.getBattery(), typeof battery.charging, typeof battery.chargingTime,
+    typeof battery.dischargingTime, typeof battery.level];
+
   // 1. Performance Timeline
   performance.clearMarks();
   performance.clearMeasures();
@@ -333,5 +351,5 @@ class Handler(PageHandler):
         self.respond(body, ctype)
 
 
-def run():
-    return run_probe(SCRIPT, Handler)
+def run(trial):
+    return run_probe(trial, SCRIPT, Handler)

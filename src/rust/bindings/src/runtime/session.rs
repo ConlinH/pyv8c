@@ -35,6 +35,7 @@ pub(crate) struct Session {
     pub(crate) navigator_realms: HashMap<u64, u32>,
     pub(crate) performance: crate::api::performance::State,
     pub(crate) crypto: crate::api::crypto::State,
+    pub(crate) navigator: crate::api::navigator::State,
     pub(crate) geometry: crate::api::geometry::State,
     pub(crate) messages: crate::api::messaging::State,
     pub(crate) observers: crate::api::observers::State,
@@ -110,7 +111,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::api::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 18,
+            version: 19,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,
@@ -135,6 +136,7 @@ unsafe extern "C" fn bindings_open(
             navigator_realms: Default::default(),
             performance: Default::default(),
             crypto: Default::default(),
+            navigator: Default::default(),
             geometry: Default::default(),
             messages,
             observers: Default::default(),

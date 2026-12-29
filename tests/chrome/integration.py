@@ -6,8 +6,6 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from time import monotonic, sleep
 
-from .fixture import serve
-
 HTML = b"""<!doctype html><html><head><title> N4 &amp; test </title></head>
 <body><div id="fixture" data-count="2">one<span>two</span></div>
 <script>
@@ -63,8 +61,7 @@ PROBE_PAGE = """(() => {
 })()"""
 
 
-# Use a synchronous starter and poll a JSON snapshot. Playwright would await a
-# returned Promise, while the Host returns the immediate JS evaluation result.
+# Both engines start synchronously and poll the same JSON snapshot.
 PROBE_TIMERS = """(() => {
   const p = performance, origin = p.timeOrigin, start = p.now(), token = {};
   const order = [], times = [];
@@ -1060,8 +1057,8 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def local_page():
-    with serve(Fixture) as server, serve(Fixture) as peer:
+def local_page(trial):
+    with trial.serve(Fixture) as server, trial.serve(Fixture) as peer:
         server.peer = f"http://127.0.0.1:{peer.server_port}"
         yield f"http://127.0.0.1:{server.server_port}/start"
 

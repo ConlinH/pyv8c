@@ -349,7 +349,6 @@ def probe(ca, cert_path, key_path, port, limited, proxy, secure, stalled, profil
         rejected(browser.new_page(), origin)
     return {
         "python": sys.version.split()[0],
-        "gil": sys._is_gil_enabled(),
         "protocols": observed,
         "presets": presets,
         "tls13_independent": independent,

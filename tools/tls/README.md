@@ -38,13 +38,13 @@ foreach ($version in 145,154) {
 }
 ```
 
-在仓库根目录运行。下面示例使用独立的 3.15 与 3.15t wheel 环境：
+在仓库根目录运行。下面示例使用独立的 3.15 与 3.11 wheel 环境：
 
 ```powershell
 python tools/tls/verify_transport.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/transport-315.json
-python tools/tls/verify_transport.py --python build/runtime-ninja/verify-315t/Scripts/python.exe --output build/transport-315t.json
+python tools/tls/verify_transport.py --python build/runtime-ninja/verify-311/Scripts/python.exe --output build/transport-311.json
 python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/cipher-suites-315.json
-python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-315t/Scripts/python.exe --output build/cipher-suites-315t.json
+python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-311/Scripts/python.exe --output build/cipher-suites-311.json
 python tools/tls/verify_mldsa.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/mldsa-315.json
 python tools/tls/verify_certificate.py --python build/runtime-ninja/verify-315/Scripts/python.exe --output build/certificate-315.json
 ```

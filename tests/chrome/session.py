@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
@@ -54,6 +55,44 @@ _CONTROLLER = b"""<!doctype html><meta name=referrer content=no-referrer>
   }
 })();
 </script>"""
+
+
+class StartupError(RuntimeError):
+    """The browser could not execute the loopback controller."""
+
+
+def _preflight(process, ready, log):
+    deadline = time.monotonic() + 15
+    while True:
+        started = ready(min(0.1, max(0, deadline - time.monotonic())))
+        if log.is_file():
+            with log.open("rb") as stream:
+                if b"Sandbox cannot access executable" in stream.read(65536):
+                    raise StartupError(
+                        f"Chrome sandbox cannot read/execute {process.args[0]}. "
+                        "Use an accessible installation of the same version."
+                    )
+        if process.poll() is not None:
+            raise StartupError(f"Chrome exited during startup ({process.returncode})")
+        if started:
+            return
+        if time.monotonic() >= deadline:
+            raise StartupError("Chrome controller did not answer on 127.0.0.1 within 15s")
+
+
+@contextmanager
+def checked_launch(executable, url, profile, ready, *, foreground=False, extra_args=()):
+    log = Path(profile) / "startup.log"
+    diagnostics = ("--enable-logging", f"--log-file={log}") if os.name == "nt" else ()
+    with fixture.launch(
+        executable,
+        url,
+        profile=profile,
+        foreground=foreground,
+        extra_args=(*extra_args, *diagnostics),
+    ) as process:
+        _preflight(process, ready, log)
+        yield process
 
 
 @contextmanager
@@ -116,10 +155,8 @@ def standalone(executable, *, foreground):
         exceptions = {origin + ",*": {"setting": 1}}
         prefs = {"profile": {"content_settings": {"exceptions": {"popups": exceptions}}}}
         (default / "Preferences").write_text(json.dumps(prefs), encoding="utf8")
-        with fixture.launch(executable, origin + token, profile=profile, foreground=foreground):
+        with checked_launch(executable, origin + token, profile, ready.wait, foreground=foreground):
             try:
-                if not ready.wait(15):
-                    raise TimeoutError("Chrome controller did not start")
                 yield origin + token + "command"
             finally:
                 commands.put(None)

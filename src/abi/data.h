@@ -41,7 +41,7 @@ struct DataReply {
     TypeError, RangeError, Throw, Iterator, ForEach, Bytes, Encoded, Date, Deferred, Buffer,
     Json, RejectReason, Actions, Deadline, ExternalBytes, Objects, Serialized, WriteView, Items,
     RunScripts, Record, Retained, BindView, ObjectView, Observable,
-    ScheduleCallback, CancelCallback, FrozenNumbers, FrozenObjects
+    ScheduleCallback, CancelCallback, FrozenNumbers, FrozenObjects, Callback
   } kind;
   Id brand;
   std::uint64_t handle;

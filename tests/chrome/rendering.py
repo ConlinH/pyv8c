@@ -266,5 +266,5 @@ def gradient_rounding(path, expected, actual):
     )
 
 
-def run():
-    return fixture.compare_html(HTML, tolerance=gradient_rounding)
+def run(trial):
+    return fixture.compare_html(trial, HTML, tolerance=gradient_rounding)

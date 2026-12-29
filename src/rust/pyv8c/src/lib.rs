@@ -133,8 +133,8 @@ impl Environment {
             idl.0
                 .member(&interface, &member, &kind)
                 .map_err(NativeError::new_err)?;
-            let path = Effective::path(&interface, &member);
-            if path.is_some() && (kind != "getter" || callback.is_some()) {
+            let slot = Effective::override_slot(&mut patch, &interface, &member);
+            if slot.is_some() && (kind != "getter" || callback.is_some()) {
                 return Err(NativeError::new_err(format!(
                     "environment override must be a fixed getter: {interface}.{member}"
                 )));
@@ -142,8 +142,8 @@ impl Environment {
             if let Some(json) = fixed {
                 let value = serde_json::from_str::<serde_json::Value>(&json)
                     .map_err(|e| NativeError::new_err(e.to_string()))?;
-                if let Some((group, field)) = path {
-                    patch[group][field] = value;
+                if let Some(slot) = slot {
+                    *slot = value;
                 } else if value.is_array() || value.is_object() {
                     return Err(NativeError::new_err("Expected a scalar override"));
                 }
@@ -800,7 +800,7 @@ impl NativePage {
     }
 }
 
-#[pymodule(gil_used = false)]
+#[pymodule]
 fn _pyv8c(module: &Bound<'_, PyModule>) -> PyResult<()> {
     if unsafe { pyo3::ffi::PyInterpreterState_GetID(pyo3::ffi::PyInterpreterState_Get()) } != 0 {
         return Err(PyImportError::new_err("subinterpreters are not supported"));

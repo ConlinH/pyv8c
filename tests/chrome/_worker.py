@@ -21,11 +21,20 @@ def run(case):
         from tests.chrome.integration import host
 
         return host(**json.load(sys.stdin))
-    if case == "storage_restore":
-        from tests.chrome import storage
+    trial = fixture.Trial(json.load(sys.stdin))
+    try:
+        if case == "storage_restore":
+            from tests.chrome import storage
 
-        return storage.run(restore=True)
-    return import_module(f"tests.chrome.{case}").run()
+            report = storage.run(trial, restore=True)
+        else:
+            report = import_module(f"tests.chrome.{case}").run(trial)
+    except fixture.OriginUnavailable as exc:
+        return {"origin_error": str(exc)}
+    if not trial.observed:
+        raise RuntimeError(f"{case} did not observe Chrome")
+    report["ports"] = trial.ports
+    return report
 
 
 if __name__ == "__main__":

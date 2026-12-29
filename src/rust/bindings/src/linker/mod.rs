@@ -150,6 +150,44 @@ pub(super) fn link(package: &IdlPackage, target: Realm) -> Result<Plan> {
                 .with_context(|| format!("{}: link {owner}", package.chromium_version()))?;
         }
     }
+    // No global constructor exists for these return types. Their prototype is
+    // reachable only through an exposed producer, not via a global property.
+    if let Some(&nav) = ids.get("Navigator") {
+        let row = &builder.plan.interfaces[nav as usize];
+        let members = &builder.plan.members[row.first as usize..][..row.count as usize];
+        let name = "DeprecatedStorageQuota";
+        if !ids.contains_key(name)
+            && definitions.contains_key(name)
+            && members.iter().any(|m| {
+                matches!(
+                    builder.plan.name(m.name),
+                    "webkitTemporaryStorage" | "webkitPersistentStorage"
+                )
+            })
+        {
+            use pyv8c_idl::exposure::{Entry, Surface};
+            let definition = definitions[name];
+            ensure!(
+                definition.object.shape == "prototype_only",
+                "invalid quota shape"
+            );
+            let surface = Surface {
+                prototype_only: true,
+                prototype: Some(
+                    definition
+                        .properties
+                        .iter()
+                        .filter(|p| p.site == Site::Prototype)
+                        .map(|p| Entry::Reference(p.key.reflected().into_owned()))
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            let linked = surface.link(&definitions, name, root)?;
+            ids.insert(name, builder.plan.interfaces.len().try_into()?);
+            builder.interface(definition, &linked, ABSENT, None, true)?;
+        }
+    }
     builder.plan.global = ids[root];
     // Capture mutable intrinsics before script can replace them. Materializing
     // the global also installs its ancestors. Native producers use EnsureBrand
@@ -266,7 +304,10 @@ impl Builder<'_> {
         }
         if matches!(
             definition.name.as_str(),
-            "NodeList"
+            "PluginArray"
+                | "MimeTypeArray"
+                | "Plugin"
+                | "NodeList"
                 | "RadioNodeList"
                 | "HTMLCollection"
                 | "HTMLAllCollection"
@@ -284,7 +325,10 @@ impl Builder<'_> {
         ) {
             let named = matches!(
                 definition.name.as_str(),
-                "HTMLCollection"
+                "PluginArray"
+                    | "MimeTypeArray"
+                    | "Plugin"
+                    | "HTMLCollection"
                     | "HTMLAllCollection"
                     | "HTMLFormControlsCollection"
                     | "HTMLOptionsCollection"
@@ -317,7 +361,10 @@ impl Builder<'_> {
                 );
                 item.named = PropertyPolicy::named_text();
             } else if named {
-                if definition.name == "NamedNodeMap" {
+                if matches!(
+                    definition.name.as_str(),
+                    "NamedNodeMap" | "PluginArray" | "MimeTypeArray" | "Plugin"
+                ) {
                     item.named_non_masking = 1;
                 }
                 item.named =
