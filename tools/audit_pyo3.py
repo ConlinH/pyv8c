@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -169,6 +171,60 @@ def verify_python(report_path: Path, staging, wheel: Path, package_hashes):
     return result
 
 
+def verify_release(wheel: Path, runs: list, repo: Path) -> str:
+    versions = {row["python"] for row in runs}
+    if versions != {f"3.{minor}" for minor in range(11, 16)}:
+        raise ValueError(f"Expected CPython 3.11–3.15, got {sorted(versions)}")
+    platform_tag = {
+        "win32": "win_amd64",
+        "linux": "manylinux_2_35_x86_64",
+        "darwin": "macosx_15_0_arm64",
+    }[sys.platform]
+    if not wheel.name.endswith(f"-cp311-abi3-{platform_tag}.whl"):
+        raise ValueError(f"Expected {platform_tag}, got {wheel.name}")
+    with zipfile.ZipFile(wheel) as archive:
+        prefix = wheel.name.split("-cp311-")[0] + ".dist-info/licenses/"
+        licenses = repo / "licenses"
+        for path in [
+            repo / "LICENSE",
+            licenses / "THIRD_PARTY_NOTICES.md",
+            *(licenses / "third_party_licenses").glob("*.txt"),
+        ]:
+            name = path.name if path.parent == repo else path.relative_to(licenses).as_posix()
+            if archive.read(prefix + name) != path.read_bytes():
+                raise ValueError(f"License mismatch: {name}")
+        if sys.platform == "darwin":
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in archive.namelist():
+                    if name.endswith((".so", ".dylib")):
+                        verify_macho(Path(archive.extract(name, tmp)))
+    return platform_tag
+
+
+def verify_macho(binary: Path) -> None:
+    def inspect(*args):
+        return subprocess.check_output([*args, binary], text=True).strip()
+
+    if inspect("lipo", "-archs") != "arm64":
+        raise ValueError(f"Expected arm64 binary: {binary.name}")
+    versions = [
+        line.split()[1]
+        for line in inspect("otool", "-l").splitlines()
+        if line.strip().startswith("minos ")
+    ]
+    if len(versions) != 1 or tuple(map(int, versions[0].split(".")[:2])) > (15, 0):
+        raise ValueError(f"Incompatible macOS deployment target for {binary.name}: {versions}")
+    subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
+    dependencies = inspect("otool", "-L").splitlines()[1:]
+    for entry in dependencies:
+        if not entry.strip().startswith(
+            ("/usr/lib/", "/System/Library/", "@rpath/", "@loader_path/")
+        ):
+            raise ValueError(f"Nonportable library reference in {binary.name}: {entry}")
+    if not any(line.strip().startswith(f"@rpath/{ENGINE_LIB} ") for line in dependencies):
+        raise ValueError(f"Missing relocatable engine reference in {binary.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -179,6 +235,11 @@ def main():
     )
     parser.add_argument(
         "--native", type=Path, required=True, help="Directory produced by tools/verify.ps1"
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help="Require all five CPython minors and the release platform tag",
     )
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
@@ -225,6 +286,9 @@ def main():
             f"Rust dependency audit checked {len(crate_graph)} crate graphs",
         ],
     }
+    if args.release:
+        tag = verify_release(wheel, python["runs"], repo)
+        result["checks"].append(f"CPython 3.11–3.15, {tag} and bundled license files verified")
     output = build / "pyo3-audit.json"
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))

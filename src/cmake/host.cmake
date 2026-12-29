@@ -21,7 +21,7 @@ set_target_properties(pyv8c_engine PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sdk"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sdk"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sdk"
-  INSTALL_NAME_DIR "@rpath")
+  BUILD_WITH_INSTALL_NAME_DIR ON INSTALL_NAME_DIR "@rpath")
 add_custom_command(TARGET pyv8c_engine POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${V8_ICU}" "$<TARGET_FILE_DIR:pyv8c_engine>/icudtl.dat"
   VERBATIM)

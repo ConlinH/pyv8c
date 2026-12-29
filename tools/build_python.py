@@ -194,7 +194,7 @@ def main() -> None:
             .replace('"src/rust/pyv8c/Cargo.toml"', f'"{src.as_posix()}/rust/pyv8c/Cargo.toml"')
         )
         (stage / "pyproject.toml").write_text(project, encoding="utf-8")
-        python = str(args.python.resolve())
+        python = str(args.python.absolute())
         env = dict(
             os.environ,
             PYV8C_RUNTIME_SDK=str(sdk),
@@ -203,7 +203,7 @@ def main() -> None:
         )
         configure_bindgen(env)
         if sys.platform == "darwin":
-            env.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
+            env.setdefault("MACOSX_DEPLOYMENT_TARGET", "15.0")
         features = ["--features", "navigation"] if args.navigation else []
         if args.navigation:
             if not env.get("LIBCLANG_PATH"):
@@ -226,6 +226,9 @@ def main() -> None:
                 "--locked",
                 "--offline",
                 "--release",
+                # The engine is already bundled next to the extension ($ORIGIN).
+                # Let auditwheel inspect the whole Linux wheel, not just the extension.
+                *(["--compatibility", "linux"] if sys.platform == "linux" else []),
                 "--interpreter",
                 python,
                 "--out",
@@ -237,6 +240,22 @@ def main() -> None:
             check=True,
         )
         (wheel,) = (stage / "wheels").glob(WHEEL_GLOB)
+        if sys.platform == "linux":
+            repaired = stage / "audited"
+            subprocess.run(
+                [
+                    "auditwheel",
+                    "repair",
+                    "--plat",
+                    "manylinux_2_35_x86_64",
+                    "--only-plat",
+                    "-w",
+                    str(repaired),
+                    str(wheel),
+                ],
+                check=True,
+            )
+            (wheel,) = repaired.glob("pyv8c-*-cp311-abi3-manylinux_2_35_x86_64.whl")
         with zipfile.ZipFile(wheel) as archive:
             packaged = [
                 name.removeprefix("pyv8c/")
@@ -254,7 +273,7 @@ def main() -> None:
         output.parent.mkdir(exist_ok=True)
         shutil.copy2(wheel, output)
     verified = [
-        verify(src, build, output, exe.resolve(), args.navigation) for exe in args.verify_python
+        verify(src, build, output, exe.absolute(), args.navigation) for exe in args.verify_python
     ]
     (build / "staging.json").write_text(
         json.dumps(

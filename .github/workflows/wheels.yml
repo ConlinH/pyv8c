@@ -1,0 +1,148 @@
+name: Build and test abi3 wheels
+
+on:
+  push:
+    branches: [validation/x0-v8-sdk, pyv8c-rust]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: ${{ matrix.runner }} / CPython 3.11–3.15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            key: v8-v3-Windows-x64-10.0.26100.0-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-23e2a7dc1c1b493b1197565f9e73339a777ac273f31c2cb470fc9dacc8c3a5eb-20261213.394.1-validated-50450269575-1
+            paths: |
+              pyv8/.pyv8-build/versions/15.4.68/v8/include
+              pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-*.release
+              pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin
+              pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/lib
+          - runner: ubuntu-22.04
+            key: linux-v8-v2-x64-add99ebce8c69a84c712329d13242b2718939912cc8223d05b268d7b4d739bea-20261213.390.1-validated-50450269575-1
+            paths: |
+              pyv8/.pyv8-build/versions/15.4.68/v8/include
+              pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-x64.release
+              pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin/ld.lld
+              pyv8/.pyv8-build/versions/15.4.68/v8/third_party/llvm-build/Release+Asserts/bin/lld
+          - runner: macos-15
+            key: macos-v8-arm64-add99ebce8c69a84c712329d13242b2718939912cc8223d05b268d7b4d739bea-20261215.0602.1-validated-50450269575-1
+            paths: |
+              pyv8/.pyv8-build/versions/15.4.68/v8/include
+              pyv8/.pyv8-build/versions/15.4.68/v8/out/pyv8-arm64.release
+    env:
+      PYTHONUTF8: '1'
+      RUSTUP_HOME: ${{ github.workspace }}/build/rustup
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      SDK_ROOT: pyv8/.pyv8-build/versions/15.4.68/v8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Restore requires the same ordered path list used when saving each SDK.
+      - uses: actions/cache/restore@v4
+        id: sdk
+        with:
+          key: ${{ matrix.key }}
+          path: ${{ matrix.paths }}
+      - uses: actions/setup-python@v5
+        id: py311
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --upgrade pip pytest
+      - uses: actions/setup-python@v5
+        id: py312
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --upgrade pip pytest
+      - uses: actions/setup-python@v5
+        id: py313
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --upgrade pip pytest
+      - uses: actions/setup-python@v5
+        id: py314
+        with:
+          python-version: '3.14'
+      - run: python -m pip install --upgrade pip pytest
+      - uses: actions/setup-python@v5
+        id: py315
+        with:
+          python-version: '3.15'
+      - run: python -m pip install --upgrade pip pytest
+      - name: Build tools
+        run: python -m pip install maturin==1.14.1 ninja "cmake>=3.24" ruff uv
+      - if: runner.os == 'Linux'
+        run: python -m pip install auditwheel patchelf
+      - if: runner.os == 'macOS'
+        run: |
+          brew list --versions llvm || brew install llvm
+          echo "CMAKE_PROGRAM_PATH=$(brew --prefix llvm)/bin" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+      - name: Prepare Windows NASM for BoringSSL
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.longpaths true
+          if (!(Get-Command nasm -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path "$env:ProgramFiles\NASM\nasm.exe")) {
+              choco install nasm -y --no-progress
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+      - name: Install the pinned Rust toolchain
+        shell: python
+        run: |
+          import subprocess, tomllib
+          from pathlib import Path
+          spec = tomllib.loads(Path("rust-toolchain.toml").read_text("utf-8"))["toolchain"]
+          subprocess.run([
+              "rustup", "toolchain", "install", spec["channel"], "--no-self-update",
+              "--profile", spec["profile"], "--component", ",".join(spec["components"]),
+          ], check=True)
+          subprocess.run(["cargo", "--version"], check=True)
+      - name: Build pinned V8 when the read-only cache expires
+        if: steps.sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          options=()
+          if [[ "$RUNNER_OS" == Windows ]]; then options+=(--windows-sdk 10.0.26100.0); fi
+          python -m tools.upstream v8 --root "${SDK_ROOT%/v8}" -j 3 "${options[@]}"
+      - name: Record V8 SDK inputs
+        run: python -m tools.upstream.probe "${{ env.SDK_ROOT }}" --inventory-only --report build/runtime-ninja/v8-sdk.json
+      - name: Fetch locked dependencies
+        run: python tools/fetch_rust.py
+      - name: Build and test SDK and wheel
+        run: python tools/verify_native.py --v8-root "${{ env.SDK_ROOT }}" --wheel
+      - name: Install the same wheel in five fresh environments
+        shell: bash
+        run: |
+          python tools/verify_python.py --pip --wheel build/runtime-ninja/wheels/*.whl \
+            --python "${{ steps.py311.outputs.python-path }}" \
+            --python "${{ steps.py312.outputs.python-path }}" \
+            --python "${{ steps.py313.outputs.python-path }}" \
+            --python "${{ steps.py314.outputs.python-path }}" \
+            --python "${{ steps.py315.outputs.python-path }}" \
+            --output build/runtime-ninja/python-verification.json
+      - name: Check installed files and native build provenance
+        run: python tools/audit_pyo3.py --build build/runtime-ninja --native build/runtime-ninja --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.runner }}
+          path: build/runtime-ninja/wheels/*.whl
+          if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.runner }}
+          path: |
+            build/runtime-ninja/*.json
+            build/runtime-ninja/Testing/Temporary/*.log
+            build/runtime-ninja/sdk-tests/Testing/Temporary/*.log
+          if-no-files-found: ignore

@@ -6,7 +6,7 @@
 
 **在一个 Python 进程中加载网页、执行 JavaScript，并发运行多套隔离的浏览器环境。无需启动 Chrome。**
 
-[![Windows x64](https://img.shields.io/badge/Windows-x64-2563eb)](docs/USAGE.md) [![CPython 3.11–3.15](https://img.shields.io/badge/CPython-3.11--3.15-3974a5)](docs/USAGE.md) [![Chrome IDL 145 / 154](https://img.shields.io/badge/Chrome_IDL-145%20%7C%20154-147d71)](idls/) [![MIT](https://img.shields.io/badge/license-MIT-178550)](LICENSE)
+[![Windows / Linux / macOS](https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-2563eb)](docs/USAGE.md) [![CPython 3.11–3.15](https://img.shields.io/badge/CPython-3.11--3.15-3974a5)](docs/USAGE.md) [![Chrome IDL 145 / 154](https://img.shields.io/badge/Chrome_IDL-145%20%7C%20154-147d71)](idls/) [![MIT](https://img.shields.io/badge/license-MIT-178550)](LICENSE)
 
 [快速开始](#快速开始) · [Chrome 接口与环境](#chrome-接口与环境) · [TLS 与代理](#tls-与代理) · [并发与隔离](#并发与隔离) · [性能实测](#性能实测) · [Web API Trace](#web-api-trace) · [完整文档](docs/README.md)
 
@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-Windows x64 上的常规 CPython 3.11–3.15 共用一份 `abi3` wheel。[安装 wheel](docs/USAGE.md#安装与运行环境) 后，下面的示例可以直接离线运行：
+Windows x64、Linux x86_64 和 macOS Apple Silicon 各有一份 `abi3` wheel，同一平台的常规 CPython 3.11–3.15 共用。[安装对应平台的 wheel](docs/USAGE.md#安装与运行环境) 后，下面的示例可以直接离线运行：
 
 ```python
 from pyv8c import Browser

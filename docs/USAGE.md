@@ -2,7 +2,15 @@
 
 ## 安装与运行环境
 
-Windows x64 上，常规 CPython 3.11–3.15 共用一份 `cp311-abi3-win_amd64` wheel。`cp311` 表示最低版本。将下方路径替换为实际 wheel，使用运行项目的解释器安装：
+按操作系统和 CPU 架构选择 wheel。同一平台的常规 CPython 3.11–3.15 共用一份 `cp311-abi3` 包，`cp311` 表示最低版本。
+
+| 运行平台 | wheel 文件名后缀 |
+| --- | --- |
+| Windows x64 | `win_amd64.whl` |
+| Linux x86_64，glibc 2.35 起 | `manylinux_2_35_x86_64.whl` |
+| macOS 15 起，Apple Silicon | `macosx_15_0_arm64.whl` |
+
+从成功的 [Actions 构建](https://github.com/ConlinH/pyv8c/actions/workflows/wheels.yml) 中下载对应平台的 `wheel-<runner>` 归档。解压出 `.whl` 文件，使用运行项目的解释器安装：
 
 ```powershell
 python -m pip install "<wheel路径>"

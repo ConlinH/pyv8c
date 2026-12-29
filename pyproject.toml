@@ -23,6 +23,7 @@ exclude = ["**/__pycache__/**", "**/*.pyc"]
 include = [
   { path = "src/pyv8c/*.dll", format = "wheel" },
   { path = "src/pyv8c/*.dylib", format = "wheel" },
+  { path = "src/pyv8c/libpyv8c_engine.so", format = "wheel" },
   { path = "src/pyv8c/idl/idl.zip", format = "wheel" },
   { path = "src/pyv8c/envs/default.json", format = "wheel" },
   { path = "src/pyv8c/tls_profiles.json", format = "wheel" },

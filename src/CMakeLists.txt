@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
+endif()
 project(pyv8c_bindings LANGUAGES CXX)
 if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
   message(FATAL_ERROR "Use -DCMAKE_BUILD_TYPE=Release for this V8 SDK")

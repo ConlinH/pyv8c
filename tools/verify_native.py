@@ -73,6 +73,8 @@ def run(cmd, *, env=None, cwd=REPO) -> None:
 
 
 def prepare_toolchain():
+    if sys.platform == "darwin":
+        os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "15.0")
     if sys.platform == "win32":
         if not shutil.which("cl"):
             locator = (

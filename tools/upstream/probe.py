@@ -37,7 +37,7 @@ def inspect_sdk(root, version):
         mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data,
     ):
         marker = data.find(b"pyv8_icu_set_thread_timezone") >= 0
-    return {
+    report = {
         "platform": platform.system(),
         "cpu": v8.cpu(),
         "version": version,
@@ -47,17 +47,11 @@ def inspect_sdk(root, version):
         "icu_patch_stamp": stamp.get("icu_datetime_patch_sha256"),
         "icu_timezone_symbol": marker,
     }
+    report["cache_key"] = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
+    return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sdk", type=Path)
-    parser.add_argument("--version", default=v8.DEFAULT)
-    parser.add_argument("--report", type=Path)
-    args = parser.parse_args()
-    root = args.sdk.resolve()
-    report = inspect_sdk(root, args.version)
-    print(json.dumps(report, indent=2), flush=True)
+def verify_realm(root):
     with tempfile.TemporaryDirectory() as tmp:
         run(
             "cmake",
@@ -72,9 +66,26 @@ def main():
         )
         run("cmake", "--build", tmp, "--parallel", "2")
         run("ctest", "--test-dir", tmp, "--output-on-failure", "--no-tests=error")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sdk", type=Path)
+    parser.add_argument("--version", default=v8.DEFAULT)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--inventory-only", action="store_true", help="Use when the SDK build runs Realm separately"
+    )
+    args = parser.parse_args()
+    root = args.sdk.resolve()
+    report = inspect_sdk(root, args.version)
+    print(json.dumps(report, indent=2), flush=True)
+    if not args.inventory_only:
+        verify_realm(root)
+        report["realm"] = "passed"
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(json.dumps({**report, "realm": "passed"}, indent=2) + "\n", "utf-8")
+        args.report.write_text(json.dumps(report, indent=2) + "\n", "utf-8")
 
 
 if __name__ == "__main__":

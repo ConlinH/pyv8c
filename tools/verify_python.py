@@ -122,7 +122,7 @@ def installed_tests(wheel, sha256, dependencies, report):
     return int(code)
 
 
-def run(interpreter, wheel, sha256, folder, env, entry):
+def run(interpreter, wheel, sha256, folder, env, entry, use_pip):
     dependencies = Path(
         subprocess.check_output(
             [
@@ -141,19 +141,13 @@ def run(interpreter, wheel, sha256, folder, env, entry):
     command = [str(interpreter), "-I", "-m", "venv", "--without-pip", str(folder)]
     subprocess.run(command, env=env, check=True, timeout=30)
     installed = folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    installer = (
+        [str(interpreter), "-I", "-m", "pip", "--python", str(installed), "install"]
+        if use_pip
+        else ["uv", "pip", "install", "--offline", "--python", str(installed)]
+    )
     subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--offline",
-            "--no-index",
-            "--no-deps",
-            "--reinstall",
-            "--python",
-            str(installed),
-            str(wheel),
-        ],
+        [*installer, "--no-index", "--no-deps", str(wheel)],
         env=env,
         check=True,
         timeout=45,
@@ -227,6 +221,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", type=Path, action="append", required=True)
     parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--pip", action="store_true", help="Install with pip instead of uv")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
@@ -253,7 +248,7 @@ def main():
             entry = {"interpreter": str(interpreter_path)}
             record["runs"].append(entry)
             with tempfile.TemporaryDirectory(dir=out.parent, prefix="pytest-") as work:
-                run(interpreter_path, wheel, record["sha256"], Path(work), env, entry)
+                run(interpreter_path, wheel, record["sha256"], Path(work), env, entry, args.pip)
         runs = record["runs"]
         if len({r["python"] for r in runs}) != len(runs):
             raise AssertionError("Duplicate CPython minor version")

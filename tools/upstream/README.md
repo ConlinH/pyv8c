@@ -21,7 +21,7 @@ python3 -m tools.upstream v8 --check
 
 默认使用 V8 15.4.68，源码目录 `build/v8-sdk/versions/15.4.68/v8` 与 `build.ps1` 的默认 `-V8Root` 一致。Windows 可通过 `--windows-sdk` 选择 SDK 版本。Linux 目标限定 x86_64，macOS 使用 arm64。
 
-- 首次生成 `out/pyv8-x64.release` 时启用静态 monolith、ICU 和 Temporal，关闭指针压缩、沙箱及外置启动数据。已有 `args.gn` 会保留。
+- 首次生成 `out/pyv8-x64.release` 或 `out/pyv8-arm64.release` 时启用静态 monolith、ICU 和 Temporal，关闭指针压缩、沙箱及外置启动数据。已有 `args.gn` 会保留。
 - [补丁](patches/)包含当前 Windows 版对象布局修正和 ICU 线程局部覆盖。工具识别已应用的补丁，在成功或异常返回时还原本次临时修改。不要同时在同一源码树运行多个构建。
 - `--check` 通过[正式 CMake 导入规则](../../src/cmake/v8.cmake)检查头文件、cppgc 微任务队列、静态库、ICU 数据及 Rust 和 Clang 链接输入。它不下载或重编 V8。`python -m tools.upstream.probe <V8 根目录>` 还会用引擎 Realm 测试编译并链接 SDK，适合检查离线缓存能否由当前框架使用。
 - 更换版本时要同时核对引擎 API、GN 参数和补丁适用性。将新源码目录通过 `./build.ps1 -V8Root <目录>` 交给框架，使用独立的 `-BuildDirectory`。非标准 `--out` 需在直接配置 CMake 时指定 `-DV8_OUT`。

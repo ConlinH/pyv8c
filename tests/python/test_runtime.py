@@ -5853,7 +5853,7 @@ def test_resize_observer_box_modes_and_loop():
         });
         ro.observe(vmode);
       });
-      out.roBoxMode = await new Promise((resolve) => {
+      out.roBoxMode = await (async () => {
         const el = document.createElement("div");
         el.style.cssText = "width:60px;height:40px;padding:5px;border:2px solid red;box-sizing:content-box;";
         document.body.appendChild(el);
@@ -5861,24 +5861,24 @@ def test_resize_observer_box_modes_and_loop():
         const ro = new ResizeObserver((entries) => {
           log.push([entries[0].contentRect.width, entries[0].borderBoxSize[0].inlineSize]);
         });
+        // rAF runs before resize delivery. Cross a full frame even when the
+        // unchanged border box correctly produces no notification.
+        const rendered = () => new Promise(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)));
         ro.observe(el, { box: "border-box" });
-        setTimeout(() => {
-          el.style.width = "50px";
-          el.style.height = "30px";
-          el.style.padding = "10px";
-          setTimeout(() => {
-            el.style.width = "80px";
-            setTimeout(() => {
-              el.style.display = "none";
-              setTimeout(() => {
-                ro.disconnect();
-                el.remove();
-                resolve(log);
-              }, 40);
-            }, 40);
-          }, 40);
-        }, 40);
-      });
+        await rendered();
+        el.style.width = "50px";
+        el.style.height = "30px";
+        el.style.padding = "10px";
+        await rendered();
+        el.style.width = "80px";
+        await rendered();
+        el.style.display = "none";
+        await rendered();
+        ro.disconnect();
+        el.remove();
+        return log;
+      })();
 
       // ResizeObserver loop error when callback mutates a shallower/equal-depth target
       let loopErr = "";

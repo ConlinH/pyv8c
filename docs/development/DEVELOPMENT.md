@@ -34,7 +34,13 @@
 
 首次从源码构建前，按[上游构建指南](../../tools/upstream/README.md)准备 V8 SDK。已有 SDK 时运行 `python -m tools.upstream v8 --check` 验证本地链接输入。只有重新生成 IDL 定义时才需要 Chromium 的 Blink 绑定。
 
-Windows x64 使用 MSVC、Ninja、CMake、LLVM/Clang、Git、Perl 和 rustup。仓库根目录的 `rust-toolchain.toml` 固定 Rust 1.100.0、Clippy 和 rustfmt。首次构建或更新锁文件后，先在根目录运行：
+三平台都需要 Git、Perl、CMake 3.24+、Ninja、LLVM 和 rustup。仓库根目录的 `rust-toolchain.toml` 固定 Rust 1.100.0、Clippy 和 rustfmt。使用常规 CPython 3.15 安装 `maturin==1.14.1`、`uv`、`ruff` 和 `pytest`。
+
+- Windows x64 使用 Visual Studio C++ 工具链和 Windows SDK，构建 BoringSSL 需要在 PATH 中提供 NASM。
+- Linux x86_64 的发行包在 Ubuntu 22.04 上构建，需要 GCC、libclang、`auditwheel` 和 `patchelf`。
+- macOS 15 arm64 使用 Xcode 和 Homebrew LLVM。确保 `llvm-ar` 和 `llvm-objcopy` 在 PATH 中。
+
+首次构建或更新锁文件后，先在根目录运行：
 
     python tools/fetch_rust.py
     python tools/check_layout.py
@@ -66,7 +72,15 @@ Python 开发工具与构建解释器使用常规 CPython 3.15。PyO3 固定 `ab
     build/visit315/Scripts/python.exe tools/verify_python.py --python build/visit315/Scripts/python.exe --python build/visit311/Scripts/python.exe --wheel $runtimeWheel --output build/runtime-ninja/python-verification.json
     build/visit315/Scripts/python.exe tools/audit_pyo3.py --build build/runtime-ninja --native build/runtime-ninja
 
-构建时运行 wheel 自检；verify_python.py 在两个干净环境运行公开 API 测试，audit_pyo3.py 核对两个解释器加载同一份扩展及 SDK、源码、资源的一致性。Chrome 对照按 IDL 版本串行运行，必须使用对应版本的 Chrome 和同一份本地 fixture；对照反射结果不能代替行为测试。
+构建时运行 wheel 自检。verify_python.py 在两个干净环境运行公开 API 测试，audit_pyo3.py 核对两个解释器加载同一份扩展及 SDK、源码、资源的一致性。
+
+### 三平台 wheel
+
+[构建工作流](../../.github/workflows/wheels.yml)按平台执行一次 `python tools/verify_native.py --v8-root <V8目录> --wheel`。它先尝试只读还原平台匹配的 V8 SDK，未命中时从固定版本源码构建。还原与新构建都要经过 SDK 清单检查、Realm、两版 IDL、Rust 和 SDK 消费者测试。
+
+在 3.11、3.12、3.13、3.14、3.15 五个常规 CPython 环境中分别准备 pip 和 pytest。给上面的 `tools/verify_python.py` 传入 `--pip`，逐个用 `--python` 指定这五个解释器。脚本创建新虚拟环境，用 pip 离线安装同一个本地 wheel，核对安装路径与文件摘要，再运行 `tests/python`。最后给 `tools/audit_pyo3.py` 加上 `--release`，检查版本集合、平台标签和许可文件。macOS 还检查架构、签名和动态库引用。
+
+成功的 wheel 和验证报告分别保存在 Actions 的 `wheel-<runner>` 与 `reports-<runner>` 中。工作流不发布到 PyPI，也不运行 `tests/chrome`。需要浏览器行为对照时单独运行下方命令。
 
 ### 本机 Chrome 对照
 
