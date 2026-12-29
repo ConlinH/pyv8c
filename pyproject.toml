@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "pyv8c"
-version = "0.1.0"
+version = "1.0.0"
 description = "Python API for the Rust browser runtime"
 requires-python = ">=3.11"
 

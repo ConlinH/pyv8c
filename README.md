@@ -4,6 +4,8 @@
 
 # pyv8c · 为 Python 打造的浏览器环境运行时
 
+**当前版本 1.0.0（测试版）**
+
 **在一个 Python 进程中加载网页、执行 JavaScript，并发运行多套隔离的浏览器环境。无需启动 Chrome。**
 
 [![Windows / Linux / macOS](https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-2563eb)](docs/USAGE.md) [![CPython 3.11–3.15](https://img.shields.io/badge/CPython-3.11--3.15-3974a5)](docs/USAGE.md) [![Chrome IDL 145 / 154](https://img.shields.io/badge/Chrome_IDL-145%20%7C%20154-147d71)](idls/) [![MIT](https://img.shields.io/badge/license-MIT-178550)](LICENSE)
