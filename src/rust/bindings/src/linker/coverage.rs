@@ -191,7 +191,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
     let mut path = module.replace(' ', "").replace("::", "/");
     if matches!(
         path.as_str(),
-        "window" | "dom" | "fetch" | "dom/custom_elements"
+        "window" | "dom" | "fetch" | "dom/custom_elements" | "observers"
     ) {
         path.push_str("/mod");
     }
@@ -201,6 +201,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         Target::Dom(Handler::Exception) => Some("primitives/exception"),
         Target::Environment => Some("runtime/environment"),
         Target::Style => Some("dom/tree/style"),
+        Target::Data(_) if module == "observers" => Some("runtime/layout_observers/mod"),
         _ => None,
     };
     if let Some(web) = web {

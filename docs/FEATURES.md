@@ -48,6 +48,8 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 支持 `requestAnimationFrame` / `cancelAnimationFrame`（含 Window 上的 `webkitRequestAnimationFrame` / `webkitCancelAnimationFrame` 及 `DedicatedWorkerGlobalScope` 上的 `requestAnimationFrame` / `cancelAnimationFrame`）、`ResizeObserver` / `ResizeObserverEntry` / `ResizeObserverSize`（支持 `content-box`/`border-box`/`device-pixel-content-box`、`writing-mode`、冻结数组与深度限制循环错误通知）以及 `IntersectionObserver` / `IntersectionObserverEntry`（支持 `root`/`rootMargin`/`scrollMargin`/`thresholds`/`delay`/`trackVisibility`、`takeRecords()`、滚动容器偏移与裁剪、零面积交集及同帧 `rAF -> ResizeObserver -> IntersectionObserver` 投递顺序）。
 
+观察者会在交付前复查订阅，回调内断开、取消或取走记录会影响后续通知。交集观察首次采样无需等待 delay，后续按上一次采样节流。可见性判断覆盖已实现的布局、裁剪和 CSS 可见性、透明度，未模拟完整合成器遮挡。父页的尺寸观察也跟踪同源子文档和嵌套视口的变化。
+
 支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、`performance.now`、`timeOrigin`、`toJSON`、`mark` / `measure` / `clearMarks` / `clearMeasures` / `getEntries*`（按 `startTime` 排序并保持包装器身份、`detail` 结构化克隆与缓存）、`clearResourceTimings`、`setResourceTimingBufferSize`、`onresourcetimingbufferfull` 以及 `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure`。文档替换或关闭会清理旧文档任务与时间线。
 
 未实现 `Performance.{navigation, timing, memory, eventCounts, interactionCount}`、资源/导航计时条目自动采集、后台节流、渲染帧调度及键盘/滚轮/触摸事件。

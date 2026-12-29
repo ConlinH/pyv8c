@@ -5,6 +5,7 @@
 #include <vector>
 #include <stdexcept>
 #include <chrono>
+#include <thread>
 #include "effects.h"
 
 namespace {
@@ -31,6 +32,46 @@ void ReadNodesOrStrings(const pyv8c::bridge::Info& info) {
        values[2].size == 0 && values[3].size == 4 && values[4].size == 9 &&
        values[5].size == 1 && values[5].data[0] == 'b');
   info.GetReturnValue().Set(valid);
+}
+
+void TestInterruptedFrame(pyv8c::Realm& realm, pyv8c::Bindings& bindings, v8::Isolate* vm) {
+  v8::Isolate::Scope entered(vm);
+  v8::Global<v8::Function> skipped;
+  {
+    v8::HandleScope handles(vm);
+    auto ctx = realm.context();
+    v8::Context::Scope scope(ctx);
+    auto stop = v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+      info.GetIsolate()->TerminateExecution();
+    }).ToLocalChecked();
+    ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(vm, "stopFrame"), stop).Check();
+    Check(realm, R"JS((() => {
+      globalThis.frameLog = '';
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => frameLog += 'next');
+        stopFrame();
+        for (;;) {}
+      });
+      requestAnimationFrame(globalThis.skipped = () => frameLog += 'skipped');
+      return true;
+    })())JS");
+    auto cb = ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(vm, "skipped")).ToLocalChecked();
+    skipped.Reset(vm, cb.As<v8::Function>());
+    skipped.SetWeak();
+    Check(realm, "delete globalThis.skipped");
+  }
+  auto run = [&] {
+    const auto wait = bindings.TaskWait(realm);
+    if (wait > 1000000000) throw std::runtime_error("expected a pending frame");
+    std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
+    return bindings.RunTask(realm).status;
+  };
+  if (run() != pyv8c::Result::Terminated) throw std::runtime_error("frame did not terminate");
+  vm->CancelTerminateExecution();
+  vm->LowMemoryNotification();
+  if (!skipped.IsEmpty()) throw std::runtime_error("aborted frame retained callback");
+  if (run() != pyv8c::Result::Ok) throw std::runtime_error("frame did not recover");
+  Check(realm, "frameLog === 'next' && delete globalThis.stopFrame");
 }
 
 // The only JS root changes from a foreign descendant to a static list to
@@ -469,6 +510,7 @@ int main(int argc, char** argv) {
           window.__foLog.join('|') === 'raf1:true:true|throw|after|ro:true:140:true:170|io:true:true:true|raf2';
       })())JS");
     }
+    TestInterruptedFrame(a, bindings, engine.isolate());
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

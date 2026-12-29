@@ -19,6 +19,7 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 | IDL 安装、签名选择、形参转换、跨源可见性 | [linker/registration.rs](src/linker/registration.rs) → [parameters.rs](src/linker/parameters.rs)、[data.rs](src/linker/data.rs)、[effects.rs](src/linker/effects.rs)、[access.rs](src/linker/access.rs) |
 | Window、Navigator、Location、iframe 属性 | [api/window/](src/api/window/)、[Navigator 子对象与插件集合](src/api/navigator.rs)、[插件数据索引](../web/src/runtime/plugins.rs)；文档树关系和导航在 [document/frames.rs](src/document/frames.rs) |
 | DOM、集合、ShadowRoot、自定义元素、MutationObserver | [api/dom/](src/api/dom/)；通用节点操作在 [web/tree.rs](../web/src/dom/tree/mod.rs)；索引和具名属性协议在 [bridge/indexed.rs](src/bridge/indexed.rs) |
+| 动画帧与布局观察 | [IDL、Entry 与身份](src/api/observers/)、[帧推进](src/runtime/frames.rs)、[订阅与几何规则](../web/src/runtime/layout_observers/) |
 | 监听器与派发、默认动作、宿主输入 | [api/events/](src/api/events/)、[api/html/](src/api/html/)、[api/input/](src/api/input/) |
 | Fetch、XHR、Headers、Request、Response | [api/fetch/](src/api/fetch/)；共用 body 和 headers 包装器在 mod.rs，资源交付在 network.rs |
 | Worker、MessagePort、结构化克隆 | [api/messaging/](src/api/messaging/)：worker 创建，transfer 验证，publish 提交，broker 排队，delivery 交付 |

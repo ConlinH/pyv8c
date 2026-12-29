@@ -36,6 +36,9 @@ impl DomState {
     }
     pub(crate) fn viewport(&mut self, node: NodeId) -> Option<Viewport> {
         let path = self.loading.frame_path(self.tree.document(node))?;
+        self.viewport_for_path(path)
+    }
+    pub(crate) fn viewport_for_path(&mut self, path: Vec<NodeId>) -> Option<Viewport> {
         let dim = |key| Some(self.env.value("Window", key)?.as_f64()? as f32);
         let mut viewport = Viewport {
             width: dim("innerWidth")?,

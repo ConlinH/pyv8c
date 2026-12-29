@@ -341,6 +341,51 @@ window.__runProbe = async () => {
     w.onerror = (e) => { w.terminate(); resolve({ error: e.message }); };
   });
 
+  // Cancel another pending delivery, independent of IO callback order.
+  {
+    const target = document.createElement('div');
+    target.style.cssText = 'position:fixed;top:0;left:0;width:40px;height:40px;background:red;z-index:10';
+    document.body.appendChild(target);
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const child = frame.contentDocument.createElement('div');
+    child.style.cssText = 'width:30px;height:10px';
+    frame.contentDocument.body.appendChild(child);
+    const ro = [], widths = [], visibility = [];
+    let ioCount = 0;
+    const first = new ResizeObserver(() => { ro.push('A'); second.disconnect(); });
+    const second = new ResizeObserver(() => ro.push('B'));
+    first.observe(target); second.observe(target);
+    const a = new IntersectionObserver(() => { ++ioCount; b.unobserve(target); });
+    const b = new IntersectionObserver(() => { ++ioCount; a.unobserve(target); });
+    a.observe(target); b.observe(target);
+    const cross = new ResizeObserver(es => widths.push(es[0].contentRect.width));
+    cross.observe(child);
+    const visible = new IntersectionObserver(es => {
+      visibility.push(es[0].isVisible);
+      if (visibility.length === 1) target.style.visibility = 'hidden';
+    }, {trackVisibility:true, delay:100});
+    visible.observe(target);
+    const root = document.createElement('div'), clipped = document.createElement('div');
+    root.style.cssText = 'width:100px;height:40px;overflow:hidden';
+    clipped.style.cssText = 'width:200px;height:40px';
+    document.body.appendChild(root); root.appendChild(clipped);
+    const threshold = new IntersectionObserver(es => {
+      out.belowThreshold = [es[0].isIntersecting, es[0].intersectionRatio];
+    }, {root,threshold:0.9});
+    threshold.observe(clipped);
+    const slow = new IntersectionObserver(() => {out.initialDelivery = true;}, {delay:60000});
+    slow.observe(target);
+    const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await frames();
+    await new Promise(r => setTimeout(r, 180));
+    // No parent mutations or parent animation frames may drive this update.
+    child.style.width = '60px';
+    await new Promise(r => setTimeout(r, 100));
+    out.reentry = {ro, ioCount, widths, visibility};
+    for (const obs of [first,second,a,b,cross,visible,threshold,slow]) obs.disconnect();
+    frame.remove(); target.remove(); root.remove();
+  }
   return out;
 };
 if (location.search === "?chrome") {

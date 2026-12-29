@@ -14,6 +14,7 @@ pub(crate) struct Timeline {
     pub window: Option<(u64, u64)>,
     pub clock: TimeOrigin,
     pub timers: Timers,
+    pub(super) cursor: super::frames::Cursor,
     pub frames: pyv8c_web::runtime::frames::AnimationFrames,
     pub reads: VecDeque<(u64, Read)>,
     pub resources: crate::api::fetch::network::Resources,
@@ -59,7 +60,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                 .deadline()
                 .into_iter()
                 .chain(crate::api::events::deadline(session, realm))
-                .chain(crate::api::observers::frame_deadline(session, realm, now))
+                .chain(super::frames::deadline(session, realm, now))
                 .min()
                 .map_or(IDLE, |at| {
                     at.saturating_duration_since(now).as_nanos() as u64
@@ -111,8 +112,7 @@ extern "C" fn bindings_begin_task(
                         || t.resources.runnable()
                         || t.timers.deadline().is_some_and(|at| at <= now)
                         || crate::api::events::deadline(session, **r).is_some_and(|at| at <= now)
-                        || crate::api::observers::frame_deadline(session, **r, now)
-                            .is_some_and(|at| at <= now))
+                        || super::frames::deadline(session, **r, now).is_some_and(|at| at <= now))
             })
             .map(|(&r, _)| r)
             .min_by_key(|r| (*r <= last, *r))
@@ -164,9 +164,7 @@ extern "C" fn bindings_begin_task(
                     selected.load = true;
                 }
                 6 => {
-                    if !crate::api::observers::frame_deadline(session, realm, now)
-                        .is_some_and(|at| at <= now)
-                    {
+                    if !super::frames::deadline(session, realm, now).is_some_and(|at| at <= now) {
                         continue;
                     }
                     let timestamp = session

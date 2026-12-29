@@ -36,6 +36,22 @@ Local<Object> WriteResult(State& state, const DataResult& out) {
 }
 }  // namespace
 
+ObjectBatch::~ObjectBatch() {
+  if (owned_) for (const auto& item : pending_) bindings_release(state_.session, item.handle);
+}
+Local<Array> ObjectBatch::Wrap(Local<Context> ctx) {
+  LocalVector<Value> values(state_.vm);
+  values.reserve(pending_.size());
+  while (!pending_.empty()) {
+    const auto item = pending_.front();
+    auto wrapped = state_.Wrap(ctx, item.brand, item.handle);
+    pending_ = pending_.subspan(1);  // State::Wrap also consumes the ID on failure.
+    if (wrapped.IsEmpty() || (owned_ && !RetainRelated(state_, wrapped, item.handle))) return {};
+    values.push_back(wrapped);
+  }
+  return Array::New(state_.vm, values.data(), values.size());
+}
+
 Local<Value> DataValue(Isolate* vm, const DataReply& out) {
   if (out.kind == DataReply::Text || out.kind == DataReply::Json) {
     if (!out.size) return String::Empty(vm);
@@ -160,15 +176,9 @@ static void InvokeData(State& state, Id index, const Info& info) {
       return result.Set(target);
     }
     case DataReply::Objects: {
-      LocalVector<Value> values(vm);
-      values.reserve(out.size);
-      for (auto item : std::span(static_cast<const DataObject*>(out.data), out.size)) {
-        auto wrapped = state.Wrap(ctx, item.brand, item.handle);
-        if (wrapped.IsEmpty()) return;
-        if (out.related && !RetainRelated(state, wrapped, item.handle)) return;
-        values.push_back(wrapped);
-      }
-      return result.Set(Array::New(vm, values.data(), values.size()));
+      auto arr = ObjectBatch(state, out).Wrap(ctx);
+      if (!arr.IsEmpty()) result.Set(arr);
+      return;
     }
     case DataReply::FrozenNumbers: {
       LocalVector<Value> values(vm);
@@ -188,15 +198,8 @@ static void InvokeData(State& state, Id index, const Info& info) {
         result.Set(existing);
         return;
       }
-      LocalVector<Value> values(vm);
-      values.reserve(out.size);
-      for (auto item : std::span(static_cast<const DataObject*>(out.data), out.size)) {
-        auto wrapped = state.Wrap(ctx, item.brand, item.handle);
-        if (wrapped.IsEmpty()) return;
-        if (out.related && !RetainRelated(state, wrapped, item.handle)) return;
-        values.push_back(wrapped);
-      }
-      auto arr = Array::New(vm, values.data(), values.size());
+      auto arr = ObjectBatch(state, out).Wrap(ctx);
+      if (arr.IsEmpty()) return;
       if (!arr->SetIntegrityLevel(ctx, IntegrityLevel::kFrozen).FromMaybe(false)) return;
       if (!info.This()->SetPrivate(ctx, cache, arr).FromMaybe(false)) return;
       return result.Set(arr);

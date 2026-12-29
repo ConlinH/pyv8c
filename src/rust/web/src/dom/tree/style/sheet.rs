@@ -161,7 +161,7 @@ impl Tree {
         state
             .sheets
             .insert(node, Sheet::new(&source, Some(url), origin_clean));
-        state.current = None;
+        state.invalidate();
     }
     pub fn clear_stylesheet(&mut self, node: NodeId) {
         if !self.contains_id(node) {
@@ -171,7 +171,7 @@ impl Tree {
         if let Some(state) = self.documents.get_mut(&doc)
             && state.style.sheets.remove(&node).is_some()
         {
-            state.style.current = None;
+            state.style.invalidate();
         }
     }
     pub(super) fn style_rules(&self, node: NodeId) -> Vec<Rule> {

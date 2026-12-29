@@ -74,16 +74,21 @@ pub(super) struct State {
     sheets: HashMap<NodeId, Sheet>,
     layout_version: u64,
 }
+impl State {
+    fn invalidate(&mut self) {
+        self.current = None;
+        self.layout_version = self.layout_version.wrapping_add(1);
+    }
+}
 impl Tree {
     pub(super) fn invalidate_style(&mut self, id: NodeId) {
         let doc = self[id].document;
-        // Only the shadow-including connected tree participates in the document snapshot.
-        // A removal/insertion already invalidates via its old/new parent.
+        // An observer may have measured a detached node before the first snapshot.
+        // Without a snapshot advance the version cheaply, without walking ancestors.
         if self
             .documents
             .get(&doc)
-            .is_some_and(|d| d.style.current.is_some())
-            && self.connected(id)
+            .is_some_and(|d| d.style.current.is_none() || self.connected(id))
         {
             self.clear_layout(doc);
         }
@@ -106,8 +111,7 @@ impl Tree {
     }
     pub fn clear_layout(&mut self, document: NodeId) {
         if let Some(doc) = self.documents.get_mut(&document) {
-            doc.style.current = None;
-            doc.style.layout_version = doc.style.layout_version.wrapping_add(1);
+            doc.style.invalidate();
         }
     }
     pub fn layout_version(&self, document: NodeId) -> u64 {
@@ -322,22 +326,28 @@ impl Tree {
                 .is_some_and(|v| matches!(v.as_str(), "auto" | "scroll" | "hidden" | "clip"))
         })
     }
-    pub fn is_node_visible_for_io(&mut self, id: NodeId, viewport: Option<Viewport>) -> bool {
+    pub fn is_node_visible_for_io(
+        &mut self,
+        id: NodeId,
+        viewport: Option<Viewport>,
+        ancestors: &[NodeId],
+    ) -> bool {
         if !self.contains_id(id) || !self.connected(id) {
             return false;
         }
-        let ancestors = self.shadow_including_ancestors(id);
         let Some(snap) = self.flush(id, viewport, true) else {
             return false;
         };
         for node in ancestors {
-            let Some(styles) = snap.styles.get(&node) else {
+            let Some(styles) = snap.styles.get(node) else {
                 return false;
             };
             let get = |k: &str| styles.get(k).map_or("", String::as_str);
             if get("display") == "none"
                 || matches!(get("visibility"), "hidden" | "collapse")
-                || get("opacity") == "0"
+                || get("opacity")
+                    .parse::<f32>()
+                    .is_ok_and(|opacity| opacity < 1.)
             {
                 return false;
             }

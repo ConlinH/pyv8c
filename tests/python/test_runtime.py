@@ -5717,8 +5717,7 @@ window.__fr = fr;"""
         cross_server.shutdown()
 
 
-def test_animation_frames_and_layout_observers():
-    html = """<!doctype html><html><head><style>
+_OBSERVER_HTML = """<!doctype html><html><head><style>
       body { margin: 0; }
       #box { width: 100px; height: 50px; padding: 10px 20px; border: 5px solid black; box-sizing: content-box; }
       #scroller { width: 100px; height: 100px; overflow: hidden; position: relative; }
@@ -5732,15 +5731,23 @@ def test_animation_frames_and_layout_observers():
       <div id="vmode"></div>
     </body></html>"""
 
-    script = r"""(async () => {
-      const out = {};
-      const box = document.getElementById("box");
-      const scroller = document.getElementById("scroller");
-      const inner = document.getElementById("inner");
-      const zero = document.getElementById("zero");
-      const vmode = document.getElementById("vmode");
 
-      // 1. rAF / webkit aliases / cancellation / error isolation / illegal args
+def _observe_frame(script):
+    with Browser() as browser, browser.new_profile() as profile, profile.new_page() as page:
+        page.set_content(_OBSERVER_HTML, url="http://obs.test/")
+        page.evaluate(
+            "window.__r = null; window.__e = null; (async () => { const out = {};"
+            + script
+            + "\nreturn out; })().then(v => window.__r = v).catch(e => window.__e = String(e));"
+        )
+        page.wait_for("window.__r !== null || window.__e !== null", timeout=10)
+        err = page.evaluate_json("window.__e")
+        assert err is None, err
+        return page.evaluate_json("window.__r")
+
+
+def test_animation_frame_callbacks():
+    res = _observe_frame(r"""
       out.rafErrs = [
         (() => { try { requestAnimationFrame(); return "ok"; } catch (e) { return e.name; } })(),
         (() => { try { requestAnimationFrame(123); return "ok"; } catch (e) { return e.name; } })(),
@@ -5782,7 +5789,35 @@ def test_animation_frames_and_layout_observers():
       out.rafLog = rafLog;
       out.rafErrsCount = rafErrs;
 
-      // 2. ResizeObserver: illegal args, box modes, writing-mode, display:none, detached, loop error
+      out.workerRaf = await new Promise((resolve) => {
+        const blob = new Blob([`
+          const id = requestAnimationFrame((ts) => {
+            postMessage({ ok: id > 0 && typeof ts === "number", hasWebkit: typeof self.webkitRequestAnimationFrame });
+          });
+        `], { type: "text/javascript" });
+        const w = new Worker(URL.createObjectURL(blob));
+        w.onmessage = (e) => { w.terminate(); resolve(e.data); };
+        w.onerror = (e) => { w.terminate(); resolve({ error: e.message }); };
+      });
+    """)
+    assert res["rafErrs"] == ["TypeError", "TypeError", "TypeError"]
+    assert res["webkitAliases"] == ["function", "function", False, False]
+    assert res["idPos"] is True
+    assert res["rafLog"] == [
+        ["c1", True, True],
+        ["throw", True],
+        ["after", True],
+        ["next", True],
+    ]
+    assert res["rafErrsCount"] == 1
+    assert res["workerRaf"] == {"ok": True, "hasWebkit": "undefined"}
+
+
+def test_resize_observer_box_modes_and_loop():
+    res = _observe_frame(r"""
+      const box = document.getElementById("box");
+      const vmode = document.getElementById("vmode");
+
       out.roErrs = [
         (() => { try { new ResizeObserver(); return "ok"; } catch (e) { return e.name; } })(),
         (() => { try { ResizeObserver(() => {}); return "ok"; } catch (e) { return e.name; } })(),
@@ -5860,8 +5895,28 @@ def test_animation_frames_and_layout_observers():
       });
       window.removeEventListener("error", onLoopErr);
       out.loopErr = loopErr.includes("ResizeObserver loop");
+    """)
+    assert res["roErrs"] == ["TypeError"] * 6
+    assert res["roInit"] == {
+        "thisIsObs": True,
+        "sameBox": True,
+        "sameRect": True,
+        "frozen": True,
+        "cr": [20, 10, 100, 50],
+        "cb": [100, 50],
+        "bb": [150, 80],
+    }
+    assert res["roVmode"] == [40, 80]
+    assert res["roBoxMode"] == [[60, 74], [80, 104], [0, 0]]
+    assert res["loopErr"] is True
 
-      // 3. IntersectionObserver: validation, serialization, scroller + scrollTop + scrollMargin + zero + delay + takeRecords
+
+def test_intersection_observer_delivery():
+    res = _observe_frame(r"""
+      const box = document.getElementById("box");
+      const scroller = document.getElementById("scroller");
+      const inner = document.getElementById("inner");
+      const zero = document.getElementById("zero");
       const tryIO = (opts) => {
         try {
           const io = new IntersectionObserver(() => {}, opts);
@@ -5921,13 +5976,19 @@ def test_animation_frames_and_layout_observers():
         io.observe(inner);
       });
 
-      // Delayed IntersectionObserver must not fire before delay
-      const tDelayStart = performance.now();
-      out.ioDelayed = await new Promise((resolve) => {
-        const io = new IntersectionObserver((es) => {
-          resolve(performance.now() - tDelayStart >= 45 && es[0].isIntersecting);
+      // A second change observes the remaining interval after initial delivery.
+      out.ioDelayed = await new Promise(resolve => {
+        let initial;
+        const io = new IntersectionObserver(([entry]) => {
+          if (!initial) {
+            initial = entry;
+            box.style.marginTop = '2000px';
+            return;
+          }
           io.disconnect();
-        }, { delay: 60 });
+          box.style.marginTop = '';
+          resolve(initial.isIntersecting && !entry.isIntersecting && entry.time - initial.time >= 45);
+        }, {delay: 60});
         io.observe(box);
       });
 
@@ -5959,20 +6020,39 @@ def test_animation_frames_and_layout_observers():
         io.observe(det);
         setTimeout(() => { ro.disconnect(); io.disconnect(); resolve([roN, ioLog]); }, 60);
       });
+    """)
+    assert res["ioOpts"][0] == {
+        "ok": True,
+        "rm": "0px 0px 0px 0px",
+        "sm": "0px 0px 0px 0px",
+        "th": [0],
+        "frozen": True,
+        "same": False,
+    }
+    assert res["ioOpts"][1]["rm"] == "-10px 20px 0px -5%"
+    assert res["ioOpts"][1]["sm"] == "5% 5% 5% 5%"
+    assert res["ioOpts"][2] == {"ok": False, "name": "SyntaxError"}
+    assert res["ioOpts"][3] == {"ok": False, "name": "SyntaxError"}
+    assert len(res["ioOpts"][4]["th"]) == 4
+    assert res["ioOpts"][5] == {"ok": False, "name": "RangeError"}
+    assert res["ioOpts"][6] == {"ok": False, "name": "RangeError"}
+    assert res["ioOpts"][7] == {"ok": False, "name": "TypeError"}
+    assert res["ioOpts"][8] == {"ok": False, "name": "TypeError"}
+    assert res["ioOpts"][9] == {"ok": False, "name": "NotSupportedError"}
+    assert res["ioOpts"][10] == {"ok": False, "name": "NotSupportedError"}
+    assert res["ioOpts"][11]["ok"] is True
+    assert res["ioOpts"][12]["ok"] is True
+    assert res["ioZero"] == [True, 1, False, False, 0]
+    assert res["ioScroller"] == [[False, 0], [True, 0.6]]
+    assert res["ioScrollMargin"] == [True, 0.2, 100]
+    assert res["ioDelayed"] is True
+    assert res["ioTakeRecords"] == [1, False]
+    assert res["detached"] == [1, [[False, 0]]]
 
-      // 4. DedicatedWorker rAF
-      out.workerRaf = await new Promise((resolve) => {
-        const blob = new Blob([`
-          const id = requestAnimationFrame((ts) => {
-            postMessage({ ok: id > 0 && typeof ts === "number", hasWebkit: typeof self.webkitRequestAnimationFrame });
-          });
-        `], { type: "text/javascript" });
-        const w = new Worker(URL.createObjectURL(blob));
-        w.onmessage = (e) => { w.terminate(); resolve(e.data); };
-        w.onerror = (e) => { w.terminate(); resolve({ error: e.message }); };
-      });
 
-      // 5. Same-frame ordering: raf1 -> ro -> io -> raf2
+def test_layout_observers_and_frame_order():
+    res = _observe_frame(r"""
+      const box = document.getElementById("box");
       out.order = await new Promise((resolve) => {
         const log = [];
         let roReady = false, ioReady = false;
@@ -6002,72 +6082,33 @@ def test_animation_frames_and_layout_observers():
           });
         }, 60);
       });
+    """)
+    assert res["order"] == ["raf1", "ro:200", "io:250", "raf2"]
 
-      return out;
-    })()"""
 
+def test_observer_reattachment_and_large_delay():
+    with Browser() as browser, browser.new_page() as page:
+        page.evaluate("""
+            const el = document.createElement('div');
+            el.style.cssText = 'width:40px;height:20px';
+            const widths = [];
+            const resize = new ResizeObserver(entries => {
+                widths.push(entries[0].contentRect.width);
+                if (widths.length === 1) document.body.appendChild(el);
+            });
+            resize.observe(el);
+            let count = 0;
+            const io = new IntersectionObserver(() => ++count, {delay: Number.MAX_VALUE});
+            io.observe(el);
+        """)
+        page.wait_for("widths.length >= 2 && count === 1", timeout=5)
+        assert page.evaluate_json("widths") == [0, 40]
+        page.evaluate("resize.disconnect(); io.disconnect()")
+
+
+def test_frame_retirement_and_close():
     with Browser() as browser, browser.new_profile() as profile, profile.new_page() as page:
-        page.set_content(html, url="http://obs.test/")
-        page.evaluate(
-            f"window.__r = null; window.__e = null; {script}.then(v => window.__r = v).catch(e => window.__e = String(e));"
-        )
-        page.wait_for("window.__r !== null || window.__e !== null", timeout=10)
-        err = page.evaluate_json("window.__e")
-        assert err is None, err
-        res = page.evaluate_json("window.__r")
-        assert res["rafErrs"] == ["TypeError", "TypeError", "TypeError"]
-        assert res["webkitAliases"] == ["function", "function", False, False]
-        assert res["idPos"] is True
-        assert res["rafLog"] == [
-            ["c1", True, True],
-            ["throw", True],
-            ["after", True],
-            ["next", True],
-        ]
-        assert res["rafErrsCount"] == 1
-        assert res["roErrs"] == ["TypeError"] * 6
-        assert res["roInit"] == {
-            "thisIsObs": True,
-            "sameBox": True,
-            "sameRect": True,
-            "frozen": True,
-            "cr": [20, 10, 100, 50],
-            "cb": [100, 50],
-            "bb": [150, 80],
-        }
-        assert res["roVmode"] == [40, 80]
-        assert res["roBoxMode"] == [[60, 74], [80, 104], [0, 0]]
-        assert res["loopErr"] is True
-        assert res["ioOpts"][0] == {
-            "ok": True,
-            "rm": "0px 0px 0px 0px",
-            "sm": "0px 0px 0px 0px",
-            "th": [0],
-            "frozen": True,
-            "same": False,
-        }
-        assert res["ioOpts"][1]["rm"] == "-10px 20px 0px -5%"
-        assert res["ioOpts"][1]["sm"] == "5% 5% 5% 5%"
-        assert res["ioOpts"][2] == {"ok": False, "name": "SyntaxError"}
-        assert res["ioOpts"][3] == {"ok": False, "name": "SyntaxError"}
-        assert len(res["ioOpts"][4]["th"]) == 4
-        assert res["ioOpts"][5] == {"ok": False, "name": "RangeError"}
-        assert res["ioOpts"][6] == {"ok": False, "name": "RangeError"}
-        assert res["ioOpts"][7] == {"ok": False, "name": "TypeError"}
-        assert res["ioOpts"][8] == {"ok": False, "name": "TypeError"}
-        assert res["ioOpts"][9] == {"ok": False, "name": "NotSupportedError"}
-        assert res["ioOpts"][10] == {"ok": False, "name": "NotSupportedError"}
-        assert res["ioOpts"][11]["ok"] is True
-        assert res["ioOpts"][12]["ok"] is True
-        assert res["ioZero"] == [True, 1, False, False, 0]
-        assert res["ioScroller"] == [[False, 0], [True, 0.6]]
-        assert res["ioScrollMargin"] == [True, 0.2, 100]
-        assert res["ioDelayed"] is True
-        assert res["ioTakeRecords"] == [1, False]
-        assert res["detached"] == [1, [[False, 0]]]
-        assert res["workerRaf"] == {"ok": True, "hasWebkit": "undefined"}
-        assert res["order"] == ["raf1", "ro:200", "io:250", "raf2"]
-
+        page.set_content(_OBSERVER_HTML, url="http://obs.test/")
         # iframe removal with pending rAF and observers must retire cleanly
         page.evaluate("""
             const fr = document.createElement("iframe");
@@ -6085,7 +6126,7 @@ def test_animation_frames_and_layout_observers():
         async with AsyncBrowser() as browser:
             async with await browser.new_profile() as profile:
                 page = await profile.new_page()
-                await page.set_content(html, url="http://obs.test/async")
+                await page.set_content(_OBSERVER_HTML, url="http://obs.test/async")
                 await page.evaluate(
                     "window.__a = null; new Promise(r => requestAnimationFrame(ts => r(typeof ts === 'number'))).then(v => window.__a = v);"
                 )

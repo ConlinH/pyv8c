@@ -523,7 +523,8 @@ impl Tree {
         }
     }
     pub(super) fn adopted(&mut self, id: NodeId, old_doc: NodeId, new_doc: NodeId) {
-        self.invalidate_style(id);
+        self.clear_layout(old_doc);
+        self.clear_layout(new_doc);
         self.moved.push(id);
         self.structure = self.structure.wrapping_add(1);
         self.record_ce_adopted(id, old_doc, new_doc);

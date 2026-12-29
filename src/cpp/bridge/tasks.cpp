@@ -204,86 +204,67 @@ bool InvokeTimer(v8::Isolate* vm, v8::Local<v8::Context> ctx, v8::Local<v8::Valu
 struct FrameGuard {
   bridge::Session* session;
   bridge::Id realm;
+  bool completed = false;
   ~FrameGuard() {
-    if (session) bridge::bindings_frame_end(session, realm);
+    bridge::bindings_frame_end(session, realm, completed);
   }
 };
 
 Result RunFrame(bridge::State& state, bridge::Id realm) {
   auto* vm = state.vm;
   FrameGuard guard{state.session, realm};
+  auto ctx = state.FindContext(realm);
+  if (ctx.IsEmpty()) return {Result::Ok, {}};
+  v8::Context::Scope scope(ctx);
+  // A local handle roots this batch only until RunTask returns, even on termination.
+  // New registrations go into the next batch. Rust decides which IDs may run.
+  auto callbacks = ctx->GetEmbedderData(state.FrameKey());
+  if (callbacks->IsMap()) ctx->SetEmbedderData(state.FrameKey(), v8::Undefined(vm));
   std::string first_error;
   bool any_failed = false;
   while (!vm->IsExecutionTerminating()) {
     v8::HandleScope handles(vm);
     bridge::FrameStep step{};
-    if (!bridge::bindings_frame_step(state.session, realm, &step))
+    bridge::DataResult payload;
+    if (!bridge::bindings_frame_step(state.session, realm, &step, &payload))
       throw std::logic_error("Invalid frame step");
     if (step.kind == bridge::FrameStep::Done) {
+      guard.completed = true;
       return {any_failed ? Result::Exception : Result::Ok, std::move(first_error)};
     }
-    auto ctx = state.FindContext(step.realm);
-    if (ctx.IsEmpty()) continue;
-    v8::Context::Scope scope(ctx);
     v8::TryCatch caught(vm);
     v8::Local<v8::Context> error_ctx = ctx;
     bool ok = true;
     switch (step.kind) {
-      case bridge::FrameStep::InvokeCallback: {
-        auto table_val = ctx->GetEmbedderData(state.FrameKey());
-        if (!table_val->IsMap()) continue;
-        auto table = table_val.As<v8::Map>();
-        auto key = v8::Integer::NewFromUnsigned(vm, static_cast<bridge::Id>(step.target));
-        v8::Local<v8::Value> cb;
-        if (!table->Get(ctx, key).ToLocal(&cb) || !table->Delete(ctx, key).FromMaybe(false)) {
-          if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-          continue;
-        }
-        if (!cb->IsFunction()) continue;
-        v8::Local<v8::Value> args[]{v8::Number::New(vm, step.timestamp)};
-        v8::Local<v8::Value> ignored;
-        ok = cb.As<v8::Function>()->Call(ctx, v8::Undefined(vm), 1, args).ToLocal(&ignored);
-        break;
-      }
+      case bridge::FrameStep::InvokeCallback:
       case bridge::FrameStep::InvokeObserver: {
-        bridge::ServiceReply links{};
-        if (bridge::bindings_drain_links(state.session, &links) && links.link_count) {
-          auto doc_val = ctx->GetEmbedderData(bridge::State::kBrands + state.view.count);
-          auto anchor = doc_val->IsObject() ? doc_val.As<v8::Object>() : ctx->Global();
-          if (!state.LinkObjects(ctx, anchor, links)) {
-            if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-            continue;
-          }
-        }
-        auto observer = state.Lookup(step.target);
-        if (observer.IsEmpty()) continue;
+        const bool observing = step.kind == bridge::FrameStep::InvokeObserver;
+        bridge::ObjectBatch entries(state, payload);
         v8::Local<v8::Value> cb;
-        if (!observer->GetPrivate(ctx, bridge::ObserverCallbackKey(vm)).ToLocal(&cb) || !cb->IsFunction())
-          continue;
+        v8::Local<v8::Object> observer;
+        if (observing) {
+          observer = state.Lookup(step.target);
+          if (observer.IsEmpty()) continue;
+          ok = observer->GetPrivate(ctx, bridge::ObserverCallbackKey(vm)).ToLocal(&cb);
+        } else {
+          if (!callbacks->IsMap()) continue;
+          auto key = v8::Integer::NewFromUnsigned(vm, static_cast<bridge::Id>(step.target));
+          ok = callbacks.As<v8::Map>()->Get(ctx, key).ToLocal(&cb);
+        }
+        if (!ok || !cb->IsFunction()) break;
+        auto fn = cb.As<v8::Function>();
         v8::Local<v8::Context> creation;
-        if (!cb.As<v8::Function>()->GetCreationContext().ToLocal(&creation)) continue;
+        if (!fn->GetCreationContext().ToLocal(&creation)) break;
         v8::Context::Scope cb_scope(creation);
         error_ctx = creation;
-        v8::LocalVector<v8::Value> wrapped_entries(vm);
-        wrapped_entries.reserve(step.count);
-        bool wrap_ok = true;
-        for (const auto& item : std::span(step.entries, step.count)) {
-          auto entry = state.Wrap(creation, item.brand, item.handle);
-          if (entry.IsEmpty() || !bridge::RetainRelated(state, entry, item.handle)) {
-            wrap_ok = false;
-            break;
-          }
-          wrapped_entries.push_back(entry);
+        if (observing) {
+          auto array = entries.Wrap(creation);
+          v8::Local<v8::Value> args[]{array, observer};
+          ok = !array.IsEmpty() && !fn->Call(creation, observer, 2, args).IsEmpty();
+        } else {
+          v8::Local<v8::Value> args[]{v8::Number::New(vm, step.timestamp)};
+          ok = !fn->Call(creation, v8::Undefined(vm), 1, args).IsEmpty();
         }
-        if (!wrap_ok) {
-          if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-          ok = false;
-          break;
-        }
-        auto array = v8::Array::New(vm, wrapped_entries.data(), wrapped_entries.size());
-        v8::Local<v8::Value> args[]{array, observer};
-        v8::Local<v8::Value> ignored;
-        ok = cb.As<v8::Function>()->Call(creation, observer, 2, args).ToLocal(&ignored);
         break;
       }
       case bridge::FrameStep::ReportError: {
@@ -299,10 +280,7 @@ Result RunFrame(bridge::State& state, bridge::Id realm) {
         bridge::ReportRawError(state, ctx, v8::Null(vm),
                                msg_u16.data(), msg_u16.size(),
                                nullptr, 0, 0, 0, true);
-        if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-        if (auto* queue = ctx->GetMicrotaskQueue()) queue->PerformCheckpoint(vm);
-        if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-        continue;
+        break;
       }
       default:
         throw std::logic_error("Unexpected frame step kind");
@@ -322,8 +300,10 @@ Result RunFrame(bridge::State& state, bridge::Id realm) {
       }
     }
     if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
-    if (auto* queue = ctx->GetMicrotaskQueue()) queue->PerformCheckpoint(vm);
-    if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+    if (step.checkpoint) {
+      if (auto* queue = error_ctx->GetMicrotaskQueue()) queue->PerformCheckpoint(vm);
+      if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+    }
   }
   return {Result::Terminated, {}};
 }

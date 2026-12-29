@@ -2,6 +2,7 @@
 #include "bridge/state.h"
 #include <data.h>
 #include <functional>
+#include <span>
 
 namespace pyv8c::bridge {
 bool Each(v8::Local<v8::Context> ctx, v8::Local<v8::Value> iterable,
@@ -22,6 +23,20 @@ struct DataResult final : DataReply {
   DataResult() : DataReply{} {}
   DataResult(const DataResult&) = delete;
   ~DataResult() { if (storage) bindings_data_drop(storage); }
+};
+// Newly allocated objects transfer to their wrappers one at a time. An abandoned
+// conversion must release only the unclaimed tail, never borrowed identities.
+class ObjectBatch final {
+ public:
+  ObjectBatch(State& state, const DataReply& out)
+      : state_(state), pending_(static_cast<const DataObject*>(out.data), out.size), owned_(out.related != 0) {}
+  ObjectBatch(const ObjectBatch&) = delete;
+  ~ObjectBatch();
+  v8::Local<v8::Array> Wrap(v8::Local<v8::Context>);
+ private:
+  State& state_;
+  std::span<const DataObject> pending_;
+  bool owned_;
 };
 bool ReadData(State&, Id slot, Id realm, const Info&, DataResult&);
 v8::Local<v8::Value> DataValue(v8::Isolate*, const DataReply&);

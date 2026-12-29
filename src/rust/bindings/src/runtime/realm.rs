@@ -22,6 +22,7 @@ extern "C" fn bindings_open_timeline(session: &mut Session, elapsed_ns: u64) -> 
                 window: None,
                 clock: TimeOrigin::capture(Duration::from_nanos(elapsed_ns))?,
                 timers: Timers::default(),
+                cursor: Default::default(),
                 frames: pyv8c_web::runtime::frames::AnimationFrames::default(),
                 reads: VecDeque::new(),
                 resources: Default::default(),

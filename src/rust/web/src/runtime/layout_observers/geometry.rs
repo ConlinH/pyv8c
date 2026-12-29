@@ -1,5 +1,6 @@
 //! Pure geometry and state algorithms for ResizeObserver and IntersectionObserver.
 use crate::dom::tree::NodeId;
+
 use crate::dom::tree::style::Geometry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,7 +319,7 @@ pub struct IntersectionSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IntersectionState {
-    pub is_intersecting: bool,
+    pub is_visible: bool,
     pub threshold_index: usize,
 }
 
@@ -391,18 +392,14 @@ pub fn compute_intersection(input: IntersectionInput<'_>) -> IntersectionSnapsho
         let inter_area = inter.width() * inter.height();
         ((inter_area / target_area).clamp(0.0, 1.0) as f32) as f64
     };
-    let threshold_index = input
-        .thresholds
-        .iter()
-        .take_while(|&&t| f64::from(t) <= ratio)
-        .count();
+    let threshold_index = input.thresholds.partition_point(|&t| f64::from(t) <= ratio);
 
     IntersectionSnapshot {
         time: input.time,
         root_bounds,
         bounding_client_rect,
         intersection_rect: inter.to_xywh(),
-        is_intersecting: true,
+        is_intersecting: threshold_index != 0,
         is_visible: input.track_visibility && input.target_visible,
         intersection_ratio: ratio,
         threshold_index,
@@ -416,8 +413,7 @@ pub fn should_notify_intersection(
     match prev {
         None => true,
         Some(old) => {
-            old.is_intersecting != next.is_intersecting
-                || old.threshold_index != next.threshold_index
+            old.is_visible != next.is_visible || old.threshold_index != next.threshold_index
         }
     }
 }

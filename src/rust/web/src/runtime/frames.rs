@@ -19,6 +19,10 @@ pub struct AnimationFrames {
 impl AnimationFrames {
     pub fn schedule(&mut self, now: Instant) -> Option<u32> {
         let id = (0..=self.live.len() + 1).find_map(|_| {
+            if self.last_id == i32::MAX as u32 {
+                self.pending.retain(|id| self.live.contains(id));
+                self.active.retain(|id| self.live.contains(id));
+            }
             self.last_id = self.last_id % (i32::MAX as u32) + 1;
             let candidate = self.last_id;
             (!self.live.contains(&candidate)).then_some(candidate)
@@ -43,7 +47,12 @@ impl AnimationFrames {
         if !self.live.remove(&id) {
             return false;
         }
-        self.pending.retain(|&queued| queued != id);
+        // Tombstones are skipped at dispatch. Compact geometrically, not once per ID.
+        if self.live.is_empty() {
+            self.pending.clear();
+        } else if self.pending.len() > 2 * self.live.len() + 32 {
+            self.pending.retain(|queued| self.live.contains(queued));
+        }
         if self.pending.is_empty() && !self.active_in_progress {
             self.next_frame = None;
         }
@@ -95,16 +104,20 @@ impl AnimationFrames {
         None
     }
 
-    pub fn finish_frame(&mut self, now: Instant, observers_dirty: bool) {
-        self.active.clear();
+    pub fn finish_frame(&mut self, now: Instant) {
+        // The V8 scope drops this batch, including callbacks skipped by termination.
+        for id in self.active.drain(..) {
+            self.live.remove(&id);
+        }
         self.active_in_progress = false;
-        if !self.pending.is_empty() || observers_dirty {
+        if !self.live.is_empty() {
             let due = self
                 .last_frame
                 .and_then(|last| last.checked_add(FRAME_INTERVAL))
                 .map_or(now, |next| next.max(now));
             self.next_frame = Some(due);
         } else {
+            self.pending.clear();
             self.next_frame = None;
         }
     }
@@ -146,7 +159,7 @@ mod tests {
         assert_eq!(d, 4);
         assert_eq!(frames.next_callback(), Some((c, 12.5)));
         assert_eq!(frames.next_callback(), None);
-        frames.finish_frame(t0, false);
+        frames.finish_frame(t0);
 
         assert!(!frames.is_active());
         let expected_next = t0 + FRAME_INTERVAL;
@@ -156,8 +169,25 @@ mod tests {
         frames.begin_frame(t1, 30.5);
         assert_eq!(frames.next_callback(), Some((d, 30.5)));
         assert_eq!(frames.next_callback(), None);
-        frames.finish_frame(t1, false);
+        frames.finish_frame(t1);
         assert_eq!(frames.deadline(t1, false, None), None);
+    }
+
+    #[test]
+    fn interrupted_frame_only_discards_current_batch() {
+        let mut frames = AnimationFrames::default();
+        let now = Instant::now();
+        let a = frames.schedule(now).unwrap();
+        let b = frames.schedule(now).unwrap();
+        frames.begin_frame(now, 1.);
+        assert_eq!(frames.next_callback(), Some((a, 1.)));
+        let next = frames.schedule(now).unwrap();
+        frames.finish_frame(now);
+        assert!(!frames.cancel(b as i32));
+        frames.begin_frame(now, 2.);
+        assert_eq!(frames.next_callback(), Some((next, 2.)));
+        frames.finish_frame(now);
+        assert_eq!(frames.deadline(now, false, None), None);
     }
 
     #[test]

@@ -168,6 +168,12 @@ enum Storage {
     Fields(Vec<DataField>),
 }
 impl DataReply {
+    pub(crate) fn observer_entries(items: Vec<crate::bridge::arguments::DataObject>) -> Self {
+        let mut reply = Self::payload(Kind::Objects, Storage::Objects(items));
+        reply.related = 1;
+        reply
+    }
+
     pub(crate) fn deadline(handle: u64) -> Self {
         Self {
             kind: Kind::Deadline,
@@ -371,9 +377,7 @@ impl Return {
                 return Some(DataReply::payload(Kind::Objects, Storage::Objects(items)));
             }
             Self::ObjectsWithRetain(items) => {
-                let mut reply = DataReply::payload(Kind::Objects, Storage::Objects(items));
-                reply.related = 1;
-                return Some(reply);
+                return Some(DataReply::observer_entries(items));
             }
             Self::FrozenObjects(items) => {
                 return Some(DataReply::payload(

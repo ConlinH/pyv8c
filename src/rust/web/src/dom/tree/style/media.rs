@@ -29,7 +29,7 @@ impl Tree {
             color_bits: (number("Screen", "colorDepth") / 3.).floor(),
         };
         for doc in self.documents.values_mut() {
-            doc.style.current = None;
+            doc.style.invalidate();
         }
     }
 
