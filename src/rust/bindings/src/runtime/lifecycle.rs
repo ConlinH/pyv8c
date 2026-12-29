@@ -12,10 +12,16 @@ impl Session {
         }
         match cleanup {
             Cleanup::Value => (),
-            Cleanup::Graph => self.dom.release_graph(id),
+            Cleanup::Graph => {
+                if let Some(node) = self.dom.node_id(id) {
+                    self.observers.release_node(node);
+                }
+                self.dom.release_graph(id);
+            }
             Cleanup::Style => self.dom.styles.release(id),
             Cleanup::Canvas => self.dom.canvases.release(id),
             Cleanup::Mutation => self.dom.release_mutation(id),
+            Cleanup::LayoutObserver => self.observers.release_object(id),
             Cleanup::Storage => self.storage.release(id),
             Cleanup::Performance => self.performance.release(id),
             Cleanup::Navigator => {
@@ -44,6 +50,7 @@ impl Session {
         crate::api::events::retire(self, realm);
         self.input.retire(realm);
         self.custom_elements.retire(realm, &mut self.objects);
+        self.observers.retire(realm);
         self.modules.retire(realm, &mut self.dom.loading.outgoing);
         let load = &mut self.dom.loading;
         if let Some(mut t) = self.timelines.remove(&realm)

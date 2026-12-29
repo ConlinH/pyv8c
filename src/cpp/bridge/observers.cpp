@@ -12,9 +12,6 @@ Local<String> NameOf(Isolate* vm, const char* name) {
 Local<Private> TargetsKey(Isolate* vm) {
   return Private::ForApi(vm, NameOf(vm, "pyv8c.observers"));
 }
-Local<Private> CallbackKey(Isolate* vm) {
-  return Private::ForApi(vm, NameOf(vm, "pyv8c.observerCallback"));
-}
 // V8 owns the strong references only. The order and lifetime of the record
 // queue come exclusively from the ID slices supplied by Rust.
 Local<Set> Pins(Local<Object> observer) {
@@ -42,7 +39,7 @@ void Unpin(State& state, Local<Context> ctx, const Effect& action) {
       continue;
     }
     if (release.kind == ObserverRelease::Callback) {
-      observer->DeletePrivate(ctx, CallbackKey(state.vm)).FromMaybe(false);
+      observer->DeletePrivate(ctx, ObserverCallbackKey(state.vm)).FromMaybe(false);
       // A retiring frame can still be pinned by the shared queue's task.
       // Keep that task in place for observers from surviving frames.
       auto document = state.Lookup(release.target);
@@ -93,7 +90,7 @@ void Notify(const Info& info) try {
     // Web IDL converts the record sequence in the callback Realm, which
     // need not own the observer or the shared notification task.
     Local<Value> callback;
-    if (!observer->GetPrivate(ctx, CallbackKey(vm)).ToLocal(&callback) || !callback->IsFunction()) {
+    if (!observer->GetPrivate(ctx, ObserverCallbackKey(vm)).ToLocal(&callback) || !callback->IsFunction()) {
       Pins(observer)->Clear();
       continue;
     }
@@ -135,6 +132,10 @@ void Notify(const Info& info) try {
 }
 }  // namespace
 
+Local<Private> ObserverCallbackKey(Isolate* vm) {
+  return Private::ForApi(vm, NameOf(vm, "pyv8c.observerCallback"));
+}
+
 void ApplyObserver(State& state, const Info& info, const Effect& action) {
   auto* vm = state.vm;
   auto ctx = vm->GetCurrentContext();
@@ -144,7 +145,7 @@ void ApplyObserver(State& state, const Info& info, const Effect& action) {
       const auto slot = info.Data().As<Uint32>()->Value();
       state.Bind(observer, action.value, state.view.slots[slot].owner);
       observer->SetInternalField(1, Set::New(vm));
-      if (!observer->SetPrivate(ctx, CallbackKey(vm), info[0]).FromMaybe(false)) return;
+      if (!observer->SetPrivate(ctx, ObserverCallbackKey(vm), info[0]).FromMaybe(false)) return;
       return;
     }
     case Effect::Watch: {

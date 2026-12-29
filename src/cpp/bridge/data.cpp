@@ -1,6 +1,7 @@
 #include "bridge/data.h"
 #include "bridge/clone.h"
 #include "bridge/effects.h"
+#include "bridge/observers.h"
 #include "bridge/collections.h"
 #include <cstring>
 #include <stdexcept>
@@ -164,9 +165,63 @@ static void InvokeData(State& state, Id index, const Info& info) {
       for (auto item : std::span(static_cast<const DataObject*>(out.data), out.size)) {
         auto wrapped = state.Wrap(ctx, item.brand, item.handle);
         if (wrapped.IsEmpty()) return;
+        if (out.related && !RetainRelated(state, wrapped, item.handle)) return;
         values.push_back(wrapped);
       }
       return result.Set(Array::New(vm, values.data(), values.size()));
+    }
+    case DataReply::FrozenNumbers: {
+      LocalVector<Value> values(vm);
+      values.reserve(out.size);
+      for (double n : std::span(static_cast<const double*>(out.data), out.size)) {
+        values.push_back(Number::New(vm, n));
+      }
+      auto arr = Array::New(vm, values.data(), values.size());
+      if (!arr->SetIntegrityLevel(ctx, IntegrityLevel::kFrozen).FromMaybe(false)) return;
+      return result.Set(arr);
+    }
+    case DataReply::FrozenObjects: {
+      auto cache = Private::ForApi(vm, state.Text(slot.member));
+      Local<Value> existing;
+      if (!info.This()->GetPrivate(ctx, cache).ToLocal(&existing)) return;
+      if (existing->IsArray()) {
+        result.Set(existing);
+        return;
+      }
+      LocalVector<Value> values(vm);
+      values.reserve(out.size);
+      for (auto item : std::span(static_cast<const DataObject*>(out.data), out.size)) {
+        auto wrapped = state.Wrap(ctx, item.brand, item.handle);
+        if (wrapped.IsEmpty()) return;
+        if (out.related && !RetainRelated(state, wrapped, item.handle)) return;
+        values.push_back(wrapped);
+      }
+      auto arr = Array::New(vm, values.data(), values.size());
+      if (!arr->SetIntegrityLevel(ctx, IntegrityLevel::kFrozen).FromMaybe(false)) return;
+      if (!info.This()->SetPrivate(ctx, cache, arr).FromMaybe(false)) return;
+      return result.Set(arr);
+    }
+    case DataReply::ScheduleCallback: {
+      auto key = state.FrameKey();
+      auto existing = ctx->GetEmbedderData(key);
+      auto table = existing->IsMap() ? existing.As<Map>() : Map::New(vm);
+      auto id = Integer::NewFromUnsigned(vm, static_cast<Id>(out.handle));
+      if (!existing->IsMap()) ctx->SetEmbedderData(key, table);
+      if (table->Set(ctx, id, out.callback).IsEmpty()) {
+        bindings_discard_frame_callback(state.session, state.RealmId(ctx), static_cast<Id>(out.handle));
+        return;
+      }
+      return result.Set(static_cast<int32_t>(out.handle));
+    }
+    case DataReply::CancelCallback: {
+      if (out.handle != 0) {
+        auto existing = ctx->GetEmbedderData(state.FrameKey());
+        if (existing->IsMap()) {
+          auto id = Integer::NewFromUnsigned(vm, static_cast<Id>(out.handle));
+          existing.As<Map>()->Delete(ctx, id).FromMaybe(false);
+        }
+      }
+      return;
     }
     case DataReply::Items: {
       LocalVector<Value> values(vm);
@@ -234,6 +289,9 @@ static void InvokeData(State& state, Id index, const Info& info) {
     }
     case DataReply::Bind:
       state.Bind(info.This(), out.handle, slot.owner);
+      if (!out.callback.IsEmpty() &&
+          !info.This()->SetPrivate(ctx, ObserverCallbackKey(vm), out.callback).FromMaybe(false))
+        return;
       if (out.related) RetainRelated(state, info.This(), out.handle);
       return;
     case DataReply::Object:

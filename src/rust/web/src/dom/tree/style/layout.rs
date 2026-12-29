@@ -274,7 +274,7 @@ struct Origin {
     x: f32,
     y: f32,
     local: Matrix,
-    world: Matrix,
+    content_world: Matrix,
 }
 
 fn collect(
@@ -331,11 +331,43 @@ fn collect(
         let local = Matrix::default()
             .translate(layout.location.x, layout.location.y)
             .transform(css, layout.size, viewport, root_font, inline);
-        let world = parent.world.concat(local);
-        origins.push(Origin { x, y, local, world });
+        let world = parent.content_world.concat(local);
+        let (sx, sy) = tree
+            .scroll_offsets
+            .get(&entry.node)
+            .filter(|_| {
+                matches!(
+                    prop(css, "overflow-x"),
+                    "auto" | "scroll" | "hidden" | "clip"
+                ) || matches!(
+                    prop(css, "overflow-y"),
+                    "auto" | "scroll" | "hidden" | "clip"
+                )
+            })
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        let content_world = if sx != 0.0 || sy != 0.0 {
+            world.translate(-sx as f32, -sy as f32)
+        } else {
+            world
+        };
+        origins.push(Origin {
+            x,
+            y,
+            local,
+            content_world,
+        });
         let mut geometry = world.bounds(layout.size);
         geometry.content_width = layout.content_box_width().max(0.);
         geometry.content_height = layout.content_box_height().max(0.);
+        geometry.border_width = layout.size.width.max(0.);
+        geometry.border_height = layout.size.height.max(0.);
+        geometry.padding_left = layout.padding.left.max(0.);
+        geometry.padding_top = layout.padding.top.max(0.);
+        geometry.vertical_writing_mode = matches!(
+            prop(css, "writing-mode"),
+            "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr"
+        );
         geometry.offset_parent =
             (entry.offset_parent != 0).then_some(boxes[entry.offset_parent].node);
         geometry.offset_left = left.round();

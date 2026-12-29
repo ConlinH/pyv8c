@@ -5622,3 +5622,383 @@ window.__fr = fr;"""
         slow_import_release.set()
         main_server.shutdown()
         cross_server.shutdown()
+
+
+def test_animation_frames_and_layout_observers():
+    html = """<!doctype html><html><head><style>
+      body { margin: 0; }
+      #box { width: 100px; height: 50px; padding: 10px 20px; border: 5px solid black; box-sizing: content-box; }
+      #scroller { width: 100px; height: 100px; overflow: hidden; position: relative; }
+      #inner { width: 50px; height: 50px; margin-top: 120px; }
+      #zero { width: 0px; height: 0px; }
+      #vmode { width: 80px; height: 40px; writing-mode: vertical-rl; }
+    </style></head><body>
+      <div id="box"></div>
+      <div id="scroller"><div id="inner"></div></div>
+      <div id="zero"></div>
+      <div id="vmode"></div>
+    </body></html>"""
+
+    script = r"""(async () => {
+      const out = {};
+      const box = document.getElementById("box");
+      const scroller = document.getElementById("scroller");
+      const inner = document.getElementById("inner");
+      const zero = document.getElementById("zero");
+      const vmode = document.getElementById("vmode");
+
+      // 1. rAF / webkit aliases / cancellation / error isolation / illegal args
+      out.rafErrs = [
+        (() => { try { requestAnimationFrame(); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { requestAnimationFrame(123); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { cancelAnimationFrame(); return "ok"; } catch (e) { return e.name; } })(),
+      ];
+      out.webkitAliases = [
+        typeof webkitRequestAnimationFrame,
+        typeof webkitCancelAnimationFrame,
+        webkitRequestAnimationFrame === requestAnimationFrame,
+        webkitCancelAnimationFrame === cancelAnimationFrame,
+      ];
+      let rafErrs = 0;
+      const onErr = (e) => { if (e.message.includes("raf boom")) { rafErrs++; e.preventDefault(); } };
+      window.addEventListener("error", onErr);
+      const rafLog = [];
+      let t1, t2;
+      await new Promise((resolve) => {
+        let id2;
+        const id1 = requestAnimationFrame(function (ts) {
+          t1 = ts;
+          rafLog.push(["c1", this === window, typeof ts === "number" && ts >= 0]);
+          cancelAnimationFrame(id2);
+          requestAnimationFrame((tsNext) => {
+            rafLog.push(["next", tsNext >= ts]);
+            resolve();
+          });
+        });
+        id2 = webkitRequestAnimationFrame(() => rafLog.push(["bad-cancel"]));
+        requestAnimationFrame((ts) => { t2 = ts; rafLog.push(["throw", ts === t1]); throw new Error("raf boom"); });
+        requestAnimationFrame((ts) => { rafLog.push(["after", ts === t1]); });
+        const id5 = requestAnimationFrame(() => rafLog.push(["bad-webkit-cancel"]));
+        webkitCancelAnimationFrame(id5);
+        cancelAnimationFrame(0);
+        cancelAnimationFrame(-1);
+        cancelAnimationFrame(99999);
+        out.idPos = id1 > 0 && id2 > id1 && id5 > id2;
+      });
+      window.removeEventListener("error", onErr);
+      out.rafLog = rafLog;
+      out.rafErrsCount = rafErrs;
+
+      // 2. ResizeObserver: illegal args, box modes, writing-mode, display:none, detached, loop error
+      out.roErrs = [
+        (() => { try { new ResizeObserver(); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { ResizeObserver(() => {}); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { new ResizeObserverEntry(); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { new ResizeObserverSize(); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { new ResizeObserver(() => {}).observe(document); return "ok"; } catch (e) { return e.name; } })(),
+        (() => { try { new ResizeObserver(() => {}).observe(box, { box: "bogus" }); return "ok"; } catch (e) { return e.name; } })(),
+      ];
+      out.roInit = await new Promise((resolve) => {
+        const ro = new ResizeObserver(function (entries, obs) {
+          const e = entries[0];
+          resolve({
+            thisIsObs: this === obs && obs === ro,
+            sameBox: e.contentBoxSize === e.contentBoxSize,
+            sameRect: e.contentRect === e.contentRect,
+            frozen: Object.isFrozen(e.contentBoxSize) && Object.isFrozen(e.borderBoxSize) && Object.isFrozen(e.devicePixelContentBoxSize),
+            cr: [e.contentRect.x, e.contentRect.y, e.contentRect.width, e.contentRect.height],
+            cb: [e.contentBoxSize[0].inlineSize, e.contentBoxSize[0].blockSize],
+            bb: [e.borderBoxSize[0].inlineSize, e.borderBoxSize[0].blockSize],
+          });
+          ro.disconnect();
+        });
+        ro.observe(box);
+      });
+      out.roVmode = await new Promise((resolve) => {
+        const ro = new ResizeObserver((entries) => {
+          const e = entries[0];
+          resolve([e.contentBoxSize[0].inlineSize, e.contentBoxSize[0].blockSize]);
+          ro.disconnect();
+        });
+        ro.observe(vmode);
+      });
+      out.roBoxMode = await new Promise((resolve) => {
+        const el = document.createElement("div");
+        el.style.cssText = "width:60px;height:40px;padding:5px;border:2px solid red;box-sizing:content-box;";
+        document.body.appendChild(el);
+        const log = [];
+        const ro = new ResizeObserver((entries) => {
+          log.push([entries[0].contentRect.width, entries[0].borderBoxSize[0].inlineSize]);
+        });
+        ro.observe(el, { box: "border-box" });
+        setTimeout(() => {
+          el.style.width = "50px";
+          el.style.height = "30px";
+          el.style.padding = "10px";
+          setTimeout(() => {
+            el.style.width = "80px";
+            setTimeout(() => {
+              el.style.display = "none";
+              setTimeout(() => {
+                ro.disconnect();
+                el.remove();
+                resolve(log);
+              }, 40);
+            }, 40);
+          }, 40);
+        }, 40);
+      });
+
+      // ResizeObserver loop error when callback mutates a shallower/equal-depth target
+      let loopErr = "";
+      const onLoopErr = (e) => { if (e.message.includes("ResizeObserver loop")) { loopErr = e.message; e.preventDefault(); } };
+      window.addEventListener("error", onLoopErr);
+      await new Promise((resolve) => {
+        const el = document.createElement("div");
+        el.style.cssText = "width:40px;height:20px;";
+        document.body.appendChild(el);
+        let n = 0;
+        const ro = new ResizeObserver(() => {
+          if (++n < 4) el.style.width = (40 + n * 10) + "px";
+          if (loopErr || n >= 4) { ro.disconnect(); el.remove(); resolve(); }
+        });
+        ro.observe(el);
+        setTimeout(() => { ro.disconnect(); el.remove(); resolve(); }, 120);
+      });
+      window.removeEventListener("error", onLoopErr);
+      out.loopErr = loopErr.includes("ResizeObserver loop");
+
+      // 3. IntersectionObserver: validation, serialization, scroller + scrollTop + scrollMargin + zero + delay + takeRecords
+      const tryIO = (opts) => {
+        try {
+          const io = new IntersectionObserver(() => {}, opts);
+          return {
+            ok: true,
+            rm: io.rootMargin,
+            sm: io.scrollMargin,
+            th: Array.from(io.thresholds),
+            frozen: Object.isFrozen(io.thresholds),
+            same: io.thresholds === io.thresholds,
+          };
+        } catch (e) {
+          return { ok: false, name: e.name };
+        }
+      };
+      out.ioOpts = [
+        tryIO(undefined),
+        tryIO({ rootMargin: "-10px 20.5px -0px -5%", scrollMargin: "5%" }),
+        tryIO({ rootMargin: "0" }),
+        tryIO({ rootMargin: "1px 2px 3px 4px 5px" }),
+        tryIO({ threshold: [0.8, 0.2, 0.5, 0.2] }),
+        tryIO({ threshold: -0.1 }),
+        tryIO({ threshold: 1.1 }),
+        tryIO({ threshold: NaN }),
+        tryIO({ root: document.createTextNode("x") }),
+        tryIO({ trackVisibility: true }),
+        tryIO({ trackVisibility: true, delay: 50 }),
+        tryIO({ trackVisibility: true, delay: 100 }),
+        tryIO({ delay: -5 }),
+      ];
+
+      out.ioZero = await new Promise((resolve) => {
+        const io = new IntersectionObserver((es) => {
+          const e = es[0];
+          resolve([e.isIntersecting, e.intersectionRatio, e.isVisible, e.boundingClientRect === e.boundingClientRect, io.takeRecords().length]);
+          io.disconnect();
+        });
+        io.observe(zero);
+      });
+
+      out.ioScroller = await new Promise((resolve) => {
+        const log = [];
+        const io = new IntersectionObserver((es) => {
+          for (const e of es) log.push([e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100]);
+          if (log.length === 1) scroller.scrollTop = 50;
+          else { io.disconnect(); scroller.scrollTop = 0; resolve(log); }
+        }, { root: scroller, threshold: [0, 0.5, 1] });
+        io.observe(inner);
+      });
+
+      out.ioScrollMargin = await new Promise((resolve) => {
+        const io = new IntersectionObserver((es) => {
+          const e = es[0];
+          resolve([e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100, e.rootBounds.height]);
+          io.disconnect();
+        }, { root: scroller, scrollMargin: "30px" });
+        io.observe(inner);
+      });
+
+      // Delayed IntersectionObserver must not fire before delay
+      const tDelayStart = performance.now();
+      out.ioDelayed = await new Promise((resolve) => {
+        const io = new IntersectionObserver((es) => {
+          resolve(performance.now() - tDelayStart >= 45 && es[0].isIntersecting);
+          io.disconnect();
+        }, { delay: 60 });
+        io.observe(box);
+      });
+
+      // takeRecords drains queued notification before second observer callback runs
+      out.ioTakeRecords = await new Promise((resolve) => {
+        let called2 = false;
+        let drained = 0;
+        let io2;
+        const io1 = new IntersectionObserver(() => {
+          drained = io2.takeRecords().length;
+          io1.disconnect();
+          io2.disconnect();
+          setTimeout(() => resolve([drained, called2]), 40);
+        });
+        io2 = new IntersectionObserver(() => { called2 = true; });
+        io1.observe(box);
+        io2.observe(box);
+      });
+
+      // Detached element fires once with zeros / non-intersecting
+      out.detached = await new Promise((resolve) => {
+        const det = document.createElement("div");
+        det.style.cssText = "width:50px;height:50px;";
+        let roN = 0;
+        const ioLog = [];
+        const ro = new ResizeObserver(() => roN++);
+        const io = new IntersectionObserver((es) => ioLog.push([es[0].isIntersecting, es[0].intersectionRatio]));
+        ro.observe(det);
+        io.observe(det);
+        setTimeout(() => { ro.disconnect(); io.disconnect(); resolve([roN, ioLog]); }, 60);
+      });
+
+      // 4. DedicatedWorker rAF
+      out.workerRaf = await new Promise((resolve) => {
+        const blob = new Blob([`
+          const id = requestAnimationFrame((ts) => {
+            postMessage({ ok: id > 0 && typeof ts === "number", hasWebkit: typeof self.webkitRequestAnimationFrame });
+          });
+        `], { type: "text/javascript" });
+        const w = new Worker(URL.createObjectURL(blob));
+        w.onmessage = (e) => { w.terminate(); resolve(e.data); };
+        w.onerror = (e) => { w.terminate(); resolve({ error: e.message }); };
+      });
+
+      // 5. Same-frame ordering: raf1 -> ro -> io -> raf2
+      out.order = await new Promise((resolve) => {
+        const log = [];
+        let roReady = false, ioReady = false;
+        const ro = new ResizeObserver((es) => {
+          if (!roReady) { roReady = true; return; }
+          log.push("ro:" + es[0].contentRect.width);
+          ro.disconnect();
+        });
+        const io = new IntersectionObserver((es) => {
+          if (!ioReady) { ioReady = true; return; }
+          log.push("io:" + es[0].boundingClientRect.width);
+          io.disconnect();
+        }, { threshold: [0, 0.5, 1] });
+        ro.observe(box);
+        io.observe(box);
+        setTimeout(() => {
+          requestAnimationFrame(() => {
+            log.push("raf1");
+            box.style.width = "200px";
+            box.style.marginTop = "2000px";
+            requestAnimationFrame(() => {
+              log.push("raf2");
+              box.style.width = "";
+              box.style.marginTop = "";
+              setTimeout(() => resolve(log), 40);
+            });
+          });
+        }, 60);
+      });
+
+      return out;
+    })()"""
+
+    with Browser() as browser, browser.new_profile() as profile, profile.new_page() as page:
+        page.set_content(html, url="http://obs.test/")
+        page.evaluate(
+            f"window.__r = null; window.__e = null; {script}.then(v => window.__r = v).catch(e => window.__e = String(e));"
+        )
+        page.wait_for("window.__r !== null || window.__e !== null", timeout=10)
+        err = page.evaluate_json("window.__e")
+        assert err is None, err
+        res = page.evaluate_json("window.__r")
+        assert res["rafErrs"] == ["TypeError", "TypeError", "TypeError"]
+        assert res["webkitAliases"] == ["function", "function", False, False]
+        assert res["idPos"] is True
+        assert res["rafLog"] == [
+            ["c1", True, True],
+            ["throw", True],
+            ["after", True],
+            ["next", True],
+        ]
+        assert res["rafErrsCount"] == 1
+        assert res["roErrs"] == ["TypeError"] * 6
+        assert res["roInit"] == {
+            "thisIsObs": True,
+            "sameBox": True,
+            "sameRect": True,
+            "frozen": True,
+            "cr": [20, 10, 100, 50],
+            "cb": [100, 50],
+            "bb": [150, 80],
+        }
+        assert res["roVmode"] == [40, 80]
+        assert res["roBoxMode"] == [[60, 74], [80, 104], [0, 0]]
+        assert res["loopErr"] is True
+        assert res["ioOpts"][0] == {
+            "ok": True,
+            "rm": "0px 0px 0px 0px",
+            "sm": "0px 0px 0px 0px",
+            "th": [0],
+            "frozen": True,
+            "same": False,
+        }
+        assert res["ioOpts"][1]["rm"] == "-10px 20px 0px -5%"
+        assert res["ioOpts"][1]["sm"] == "5% 5% 5% 5%"
+        assert res["ioOpts"][2] == {"ok": False, "name": "SyntaxError"}
+        assert res["ioOpts"][3] == {"ok": False, "name": "SyntaxError"}
+        assert len(res["ioOpts"][4]["th"]) == 4
+        assert res["ioOpts"][5] == {"ok": False, "name": "RangeError"}
+        assert res["ioOpts"][6] == {"ok": False, "name": "RangeError"}
+        assert res["ioOpts"][7] == {"ok": False, "name": "TypeError"}
+        assert res["ioOpts"][8] == {"ok": False, "name": "TypeError"}
+        assert res["ioOpts"][9] == {"ok": False, "name": "NotSupportedError"}
+        assert res["ioOpts"][10] == {"ok": False, "name": "NotSupportedError"}
+        assert res["ioOpts"][11]["ok"] is True
+        assert res["ioOpts"][12]["ok"] is True
+        assert res["ioZero"] == [True, 1, False, False, 0]
+        assert res["ioScroller"] == [[False, 0], [True, 0.6]]
+        assert res["ioScrollMargin"] == [True, 0.2, 100]
+        assert res["ioDelayed"] is True
+        assert res["ioTakeRecords"] == [1, False]
+        assert res["detached"] == [1, [[False, 0]]]
+        assert res["workerRaf"] == {"ok": True, "hasWebkit": "undefined"}
+        assert res["order"] == ["raf1", "ro:200", "io:250", "raf2"]
+
+        # iframe removal with pending rAF and observers must retire cleanly
+        page.evaluate("""
+            const fr = document.createElement("iframe");
+            document.body.appendChild(fr);
+            fr.contentWindow.requestAnimationFrame(() => { window.__staleRaf = true; });
+            const ro = new fr.contentWindow.ResizeObserver(() => { window.__staleRo = true; });
+            ro.observe(fr.contentDocument.body);
+            fr.remove();
+        """)
+        time.sleep(0.05)
+        assert page.evaluate_json("!window.__staleRaf && !window.__staleRo")
+
+    # Async page + close race safety
+    async def run_async():
+        async with AsyncBrowser() as browser:
+            async with await browser.new_profile() as profile:
+                page = await profile.new_page()
+                await page.set_content(html, url="http://obs.test/async")
+                await page.evaluate(
+                    "window.__a = null; new Promise(r => requestAnimationFrame(ts => r(typeof ts === 'number'))).then(v => window.__a = v);"
+                )
+                await page.wait_for("window.__a === true", timeout=5)
+                await page.evaluate(
+                    "requestAnimationFrame(() => {}); new ResizeObserver(() => {}).observe(document.getElementById('box'));"
+                )
+
+    asyncio.run(run_async())

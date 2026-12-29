@@ -61,6 +61,7 @@ pub(in crate::dom::tree::style) static INITIAL: LazyLock<Properties> = LazyLock:
         ("font-weight", "400"),
         ("text-align", "start"),
         ("direction", "ltr"),
+        ("writing-mode", "horizontal-tb"),
         ("transform-origin", "50% 50%"),
     ] {
         for name in names.split_ascii_whitespace() {
@@ -296,6 +297,14 @@ pub(super) fn normalize(name: &str, value: &str) -> Option<String> {
         return None;
     }
     if name == "position" && !matches!(s, "static" | "relative" | "absolute" | "fixed" | "sticky") {
+        return None;
+    }
+    if name == "writing-mode"
+        && !matches!(
+            s,
+            "horizontal-tb" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr"
+        )
+    {
         return None;
     }
     if name == "pointer-events"

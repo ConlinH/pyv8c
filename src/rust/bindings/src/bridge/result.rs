@@ -31,6 +31,11 @@ pub(crate) enum Return {
     Actions(u32, u64),
     ExternalBytes(usize),
     Objects(Vec<crate::bridge::arguments::DataObject>),
+    ObjectsWithRetain(Vec<crate::bridge::arguments::DataObject>),
+    FrozenObjects(Vec<crate::bridge::arguments::DataObject>),
+    FrozenNumbers(Vec<f64>),
+    ScheduleCallback(u32),
+    CancelCallback(u32),
     Items(Vec<ItemValue>),
     Serialized(Vec<u8>, u64),
     WriteView(Vec<u8>),
@@ -122,6 +127,10 @@ enum Kind {
     BindView,
     ObjectView,
     Observable,
+    ScheduleCallback,
+    CancelCallback,
+    FrozenNumbers,
+    FrozenObjects,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -142,6 +151,7 @@ const _: () = assert!(size_of::<DataReply>() == 56);
 enum Storage {
     Text(Vec<u16>),
     Bytes(Vec<u8>),
+    Numbers(Vec<f64>),
     Blob(Blob),
     Strings {
         _strings: Vec<String>,
@@ -175,6 +185,7 @@ impl DataReply {
         let (data, size) = match &storage {
             Storage::Text(t) => (t.as_ptr().cast(), t.len()),
             Storage::Bytes(b) => (b.as_ptr().cast(), b.len()),
+            Storage::Numbers(n) => (n.as_ptr().cast(), n.len()),
             Storage::Blob(b) => (b.bytes().as_ptr().cast(), b.bytes().len()),
             Storage::Strings { views, .. } => (views.as_ptr().cast(), views.len()),
             Storage::Objects(items) => (items.as_ptr().cast(), items.len()),
@@ -352,6 +363,31 @@ impl Return {
             }
             Self::Objects(items) => {
                 return Some(DataReply::payload(Kind::Objects, Storage::Objects(items)));
+            }
+            Self::ObjectsWithRetain(items) => {
+                let mut reply = DataReply::payload(Kind::Objects, Storage::Objects(items));
+                reply.related = 1;
+                return Some(reply);
+            }
+            Self::FrozenObjects(items) => {
+                return Some(DataReply::payload(
+                    Kind::FrozenObjects,
+                    Storage::Objects(items),
+                ));
+            }
+            Self::FrozenNumbers(nums) => {
+                return Some(DataReply::payload(
+                    Kind::FrozenNumbers,
+                    Storage::Numbers(nums),
+                ));
+            }
+            Self::ScheduleCallback(id) => {
+                out.handle = id.into();
+                Kind::ScheduleCallback
+            }
+            Self::CancelCallback(id) => {
+                out.handle = id.into();
+                Kind::CancelCallback
             }
             Self::Observable(items) => {
                 return Some(DataReply::payload(

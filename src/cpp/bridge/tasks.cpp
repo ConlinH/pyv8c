@@ -1,6 +1,7 @@
 #include "bridge/effects.h"
 #include "bridge/data.h"
 #include "bridge/clone.h"
+#include "bridge/observers.h"
 #include <messaging.h>
 #include <effects.h>
 #include <task_wait.h>
@@ -172,6 +173,133 @@ bool InvokeTimer(v8::Isolate* vm, v8::Local<v8::Context> ctx, v8::Local<v8::Valu
   }
   return !fn.As<v8::Function>()->Call(ctx, ctx->Global(), static_cast<int>(args.size()), args.data()).IsEmpty();
 }
+
+struct FrameGuard {
+  bridge::Session* session;
+  bridge::Id realm;
+  ~FrameGuard() {
+    if (session) bridge::bindings_frame_end(session, realm);
+  }
+};
+
+Result RunFrame(bridge::State& state, bridge::Id realm) {
+  auto* vm = state.vm;
+  FrameGuard guard{state.session, realm};
+  std::string first_error;
+  bool any_failed = false;
+  while (!vm->IsExecutionTerminating()) {
+    v8::HandleScope handles(vm);
+    bridge::FrameStep step{};
+    if (!bridge::bindings_frame_step(state.session, realm, &step))
+      throw std::logic_error("Invalid frame step");
+    if (step.kind == bridge::FrameStep::Done) {
+      return {any_failed ? Result::Exception : Result::Ok, std::move(first_error)};
+    }
+    auto ctx = state.FindContext(step.realm);
+    if (ctx.IsEmpty()) continue;
+    v8::Context::Scope scope(ctx);
+    v8::TryCatch caught(vm);
+    v8::Local<v8::Context> error_ctx = ctx;
+    bool ok = true;
+    switch (step.kind) {
+      case bridge::FrameStep::InvokeCallback: {
+        auto table_val = ctx->GetEmbedderData(state.FrameKey());
+        if (!table_val->IsMap()) continue;
+        auto table = table_val.As<v8::Map>();
+        auto key = v8::Integer::NewFromUnsigned(vm, static_cast<bridge::Id>(step.target));
+        v8::Local<v8::Value> cb;
+        if (!table->Get(ctx, key).ToLocal(&cb) || !table->Delete(ctx, key).FromMaybe(false)) {
+          if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+          continue;
+        }
+        if (!cb->IsFunction()) continue;
+        v8::Local<v8::Value> args[]{v8::Number::New(vm, step.timestamp)};
+        v8::Local<v8::Value> ignored;
+        ok = cb.As<v8::Function>()->Call(ctx, v8::Undefined(vm), 1, args).ToLocal(&ignored);
+        break;
+      }
+      case bridge::FrameStep::InvokeObserver: {
+        bridge::ServiceReply links{};
+        if (bridge::bindings_drain_links(state.session, &links) && links.link_count) {
+          auto doc_val = ctx->GetEmbedderData(bridge::State::kBrands + state.view.count);
+          auto anchor = doc_val->IsObject() ? doc_val.As<v8::Object>() : ctx->Global();
+          if (!state.LinkObjects(ctx, anchor, links)) {
+            if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+            continue;
+          }
+        }
+        auto observer = state.Lookup(step.target);
+        if (observer.IsEmpty()) continue;
+        v8::Local<v8::Value> cb;
+        if (!observer->GetPrivate(ctx, bridge::ObserverCallbackKey(vm)).ToLocal(&cb) || !cb->IsFunction())
+          continue;
+        v8::Local<v8::Context> creation;
+        if (!cb.As<v8::Function>()->GetCreationContext().ToLocal(&creation)) continue;
+        v8::Context::Scope cb_scope(creation);
+        error_ctx = creation;
+        v8::LocalVector<v8::Value> wrapped_entries(vm);
+        wrapped_entries.reserve(step.count);
+        bool wrap_ok = true;
+        for (const auto& item : std::span(step.entries, step.count)) {
+          auto entry = state.Wrap(creation, item.brand, item.handle);
+          if (entry.IsEmpty() || !bridge::RetainRelated(state, entry, item.handle)) {
+            wrap_ok = false;
+            break;
+          }
+          wrapped_entries.push_back(entry);
+        }
+        if (!wrap_ok) {
+          if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+          ok = false;
+          break;
+        }
+        auto array = v8::Array::New(vm, wrapped_entries.data(), wrapped_entries.size());
+        v8::Local<v8::Value> args[]{array, observer};
+        v8::Local<v8::Value> ignored;
+        ok = cb.As<v8::Function>()->Call(creation, observer, 2, args).ToLocal(&ignored);
+        break;
+      }
+      case bridge::FrameStep::ReportError: {
+        v8::Local<v8::String> msg_str;
+        std::vector<std::uint16_t> msg_u16;
+        if (step.message_len &&
+            v8::String::NewFromUtf8(vm, step.message, v8::NewStringType::kNormal,
+                                    static_cast<int>(step.message_len))
+                .ToLocal(&msg_str)) {
+          msg_u16.resize(msg_str->Length());
+          if (!msg_u16.empty()) msg_str->Write(vm, 0, static_cast<int>(msg_u16.size()), msg_u16.data());
+        }
+        bridge::ReportRawError(state, ctx, v8::Null(vm),
+                               msg_u16.data(), msg_u16.size(),
+                               nullptr, 0, 0, 0, true);
+        if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+        if (auto* queue = ctx->GetMicrotaskQueue()) queue->PerformCheckpoint(vm);
+        if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+        continue;
+      }
+      default:
+        throw std::logic_error("Unexpected frame step kind");
+    }
+    if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+    if (!ok) {
+      any_failed = true;
+      auto message = caught.Message();
+      if (first_error.empty() && !message.IsEmpty()) {
+        v8::String::Utf8Value text(vm, message->Get());
+        if (*text) first_error.assign(*text, text.length());
+      }
+      if (caught.HasCaught()) {
+        bridge::ReportUncaughtError(state, error_ctx, caught, {}, true);
+      } else {
+        caught.Reset();
+      }
+    }
+    if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+    if (auto* queue = ctx->GetMicrotaskQueue()) queue->PerformCheckpoint(vm);
+    if (caught.HasTerminated() || vm->IsExecutionTerminating()) return {Result::Terminated, {}};
+  }
+  return {Result::Terminated, {}};
+}
 }  // namespace
 
 std::uint64_t Bindings::TaskWait(const Realm& realm) const noexcept {
@@ -184,12 +312,13 @@ Result Bindings::RunTask(Realm& realm) {
   if (!bridge::bindings_begin_task(state_->session, realm.id(), &payload, &task))
     throw std::logic_error("Invalid task destination");
   const auto id = task.timer;
-  if (!task.load && !task.delivery && !id && !task.resolver && payload.kind == bridge::DataReply::Undefined) return {Result::Ok, {}};
+  if (!task.load && !task.delivery && !task.frame && !id && !task.resolver && payload.kind == bridge::DataReply::Undefined) return {Result::Ok, {}};
   Firing firing{id ? state_->session : nullptr, task.realm};
   auto* vm = state_->vm;
   v8::Isolate::Scope entered(vm);
   v8::HandleScope handles(vm);
   if (task.load) return state_->RunLoad(task.realm, false);
+  if (task.frame) return RunFrame(*state_, task.realm);
   const auto ctx = task.realm == realm.id() ? realm.context() : state_->FindContext(task.realm);
   if (ctx.IsEmpty()) throw std::logic_error("Missing task context");
   v8::Context::Scope scope(ctx);

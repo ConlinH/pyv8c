@@ -40,6 +40,8 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 支持 EventTarget、DOM 树捕获/目标/冒泡、传播停止、默认动作取消、`Event.timeStamp`、`Event.initEvent`、`CustomEvent` / `initCustomEvent`、`ErrorEvent`（构造器、`message`/`filename`/`lineno`/`colno`/`error`/`isTrusted`）、事件属性和回调重入。派发路径在开始时确定，监听器内移动节点不改变本轮路径。MutationObserver 支持观察选项、记录队列、takeRecords、disconnect 和微任务交付。
 
+支持 `requestAnimationFrame` / `cancelAnimationFrame`（含 Window 上的 `webkitRequestAnimationFrame` / `webkitCancelAnimationFrame` 及 `DedicatedWorkerGlobalScope` 上的 `requestAnimationFrame` / `cancelAnimationFrame`）、`ResizeObserver` / `ResizeObserverEntry` / `ResizeObserverSize`（支持 `content-box`/`border-box`/`device-pixel-content-box`、`writing-mode`、冻结数组与深度限制循环错误通知）以及 `IntersectionObserver` / `IntersectionObserverEntry`（支持 `root`/`rootMargin`/`scrollMargin`/`thresholds`/`delay`/`trackVisibility`、`takeRecords()`、滚动容器偏移与裁剪、零面积交集及同帧 `rAF -> ResizeObserver -> IntersectionObserver` 投递顺序）。
+
 支持 setTimeout/setInterval、取消、参数及字符串处理、嵌套定时器、`performance.now`、`timeOrigin`、`toJSON`、`mark` / `measure` / `clearMarks` / `clearMeasures` / `getEntries*`（按 `startTime` 排序并保持包装器身份、`detail` 结构化克隆与缓存）、`clearResourceTimings`、`setResourceTimingBufferSize`、`onresourcetimingbufferfull` 以及 `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure`。文档替换或关闭会清理旧文档任务与时间线。
 
 未实现 `Performance.{navigation, timing, memory, eventCounts, interactionCount}`、资源/导航计时条目自动采集、后台节流、渲染帧调度及键盘/滚轮/触摸事件。
@@ -77,7 +79,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 `getComputedStyle()` 保留的对象会读取变更后的值；`getBoundingClientRect()` 及矩形列表是读取时的快照。支持常用 offset/client/scroll 几何（含 `Element.{scrollTop, scrollLeft}` 读写及按 `overflow` 与 `scroll* - client*` 夹紧）。跨源样式表可以应用，但未授权的 cssRules/rules 读取抛 SecurityError，目前不能通过 ACAO 开放其 CSSOM。
 
-文本宽度为近似值。未实现完整行内排版、字体塑形、绘制、通用 at-rule、伪元素、`ResizeObserver`/`IntersectionObserver` 和完整 CSS 属性表。Grid 仅处理有界显式轨道。布局盒深度上限为 96，超过时对应子树不生成盒，DOM 不截断。
+文本宽度为近似值。未实现完整行内排版、字体塑形、绘制、通用 at-rule、伪元素和完整 CSS 属性表。Grid 仅处理有界显式轨道。布局盒深度上限为 96，超过时对应子树不生成盒，DOM 不截断。
 
 ## 存储、绘图与媒体查询
 

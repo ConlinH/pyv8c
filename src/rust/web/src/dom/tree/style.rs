@@ -40,6 +40,11 @@ pub struct Geometry {
     pub client_top: f32,
     pub scroll_width: f32,
     pub scroll_height: f32,
+    pub border_width: f32,
+    pub border_height: f32,
+    pub padding_left: f32,
+    pub padding_top: f32,
+    pub vertical_writing_mode: bool,
     pub offset_parent: Option<NodeId>,
 }
 // A CSSOM mutation keeps declaration order, while parsing a new attribute
@@ -67,6 +72,7 @@ struct Snapshot {
 pub(super) struct State {
     current: Option<Box<Snapshot>>,
     sheets: HashMap<NodeId, Sheet>,
+    layout_version: u64,
 }
 impl Tree {
     pub(super) fn invalidate_style(&mut self, id: NodeId) {
@@ -101,7 +107,13 @@ impl Tree {
     pub fn clear_layout(&mut self, document: NodeId) {
         if let Some(doc) = self.documents.get_mut(&document) {
             doc.style.current = None;
+            doc.style.layout_version = doc.style.layout_version.wrapping_add(1);
         }
+    }
+    pub fn layout_version(&self, document: NodeId) -> u64 {
+        self.documents
+            .get(&document)
+            .map_or(0, |d| d.style.layout_version)
     }
     fn flush(
         &mut self,
@@ -296,5 +308,46 @@ impl Tree {
             .map(String::as_str)
             .unwrap_or("visible");
         Some(matches!(val, "auto" | "scroll" | "hidden" | "clip"))
+    }
+    pub fn is_scroll_container_any(&mut self, id: NodeId, viewport: Option<Viewport>) -> bool {
+        let Some(styles) = self
+            .flush(id, viewport, true)
+            .and_then(|s| s.styles.get(&id))
+        else {
+            return false;
+        };
+        ["overflow-x", "overflow-y"].iter().any(|k| {
+            styles
+                .get(*k)
+                .is_some_and(|v| matches!(v.as_str(), "auto" | "scroll" | "hidden" | "clip"))
+        })
+    }
+    pub fn is_node_visible_for_io(&mut self, id: NodeId, viewport: Option<Viewport>) -> bool {
+        if !self.contains_id(id) || !self.connected(id) {
+            return false;
+        }
+        let ancestors = self.shadow_including_ancestors(id);
+        let Some(snap) = self.flush(id, viewport, true) else {
+            return false;
+        };
+        for node in ancestors {
+            let Some(styles) = snap.styles.get(&node) else {
+                return false;
+            };
+            let get = |k: &str| styles.get(k).map_or("", String::as_str);
+            if get("display") == "none"
+                || matches!(get("visibility"), "hidden" | "collapse")
+                || get("opacity") == "0"
+            {
+                return false;
+            }
+        }
+        true
+    }
+    pub fn tree_depth(&self, id: NodeId) -> usize {
+        if !self.contains_id(id) || !self.connected(id) {
+            return 0;
+        }
+        self.shadow_including_ancestors(id).len()
     }
 }

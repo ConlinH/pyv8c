@@ -40,7 +40,8 @@ struct DataReply {
     Undefined, Null, Boolean, Number, Text, Strings, Bind, Object, SameObject,
     TypeError, RangeError, Throw, Iterator, ForEach, Bytes, Encoded, Date, Deferred, Buffer,
     Json, RejectReason, Actions, Deadline, ExternalBytes, Objects, Serialized, WriteView, Items,
-    RunScripts, Record, Retained, BindView, ObjectView, Observable
+    RunScripts, Record, Retained, BindView, ObjectView, Observable,
+    ScheduleCallback, CancelCallback, FrozenNumbers, FrozenObjects
   } kind;
   Id brand;
   std::uint64_t handle;

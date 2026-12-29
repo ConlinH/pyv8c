@@ -18,12 +18,13 @@ from . import fixture, integration, prototypes, session
 ROOT = Path(__file__).resolve().parents[2]
 PLAYWRIGHT = ("prototypes", "integration")
 RESTART = ("storage", "storage_restore")
-FOREGROUND = {"dom", "events"}
+FOREGROUND = {"dom", "events", "observers"}
 CASES = (
     *PLAYWRIGHT,
     "navigation",
     "content",
     "modules",
+    "observers",
     "network",
     "events",
     "dom",

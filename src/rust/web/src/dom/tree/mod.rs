@@ -1073,10 +1073,18 @@ impl Tree {
             0.0
         };
         let entry = self.scroll_offsets.entry(node).or_insert((0.0, 0.0));
-        if vertical {
+        let changed = if vertical {
+            let prev = entry.1;
             entry.1 = clamped;
+            prev != clamped
         } else {
+            let prev = entry.0;
             entry.0 = clamped;
+            prev != clamped
+        };
+        if changed {
+            let doc = self[node].document;
+            self.clear_layout(doc);
         }
     }
     fn max_scroll(

@@ -10,6 +10,7 @@ pub(crate) mod geometry;
 pub(crate) mod html;
 pub(crate) mod input;
 pub(crate) mod messaging;
+pub(crate) mod observers;
 pub(crate) mod performance;
 pub(crate) mod storage;
 pub(crate) mod style;
@@ -106,6 +107,7 @@ domains! {
     Css => style(owner, key, action, args),
     Files => html::files(session, owner, key, action, receiver, args),
     Performance => performance(session, owner, key, action, receiver, realm, args),
+    Observers => observers(session, owner, key, action, receiver, realm, args),
     Crypto => crypto(session, owner, key, action, receiver, realm, args),
     FormData => form_data(session, key, action, receiver, args),
     Shadow => dom::shadow(session, owner, key, action, receiver, realm, args),

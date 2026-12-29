@@ -16,6 +16,7 @@ struct DataResult final : DataReply {
   // Synchronous engine-local targets. No V8 values enter the Rust reply.
   v8::Local<v8::Uint8Array> destination;
   v8::Local<v8::ArrayBufferView> view;
+  v8::Local<v8::Function> callback;
   const Parameter* fields = nullptr;
   DataResult() : DataReply{} {}
   DataResult(const DataResult&) = delete;

@@ -39,3 +39,49 @@ fn frame_viewport_excludes_decoration_and_transforms_after_reflow() {
     tree.set_attr(body, "style", Some("display:none"));
     assert!(tree.geometry(frame, viewport).is_none());
 }
+
+#[test]
+fn scroll_offset_shifts_child_world_bounds_without_moving_offset_top() {
+    let mut snapshot = Snapshot::blank();
+    snapshot.nodes[3].children.push(4);
+    snapshot.nodes.push(Node {
+        kind: 1,
+        name: "div".into(),
+        parent: Some(3),
+        attrs: vec![(
+            "style".into(),
+            "width:100px;height:100px;overflow:hidden".into(),
+        )],
+        children: vec![5],
+        ..Node::default()
+    });
+    snapshot.nodes.push(Node {
+        kind: 1,
+        name: "div".into(),
+        parent: Some(4),
+        attrs: vec![("style".into(), "width:50px;height:200px".into())],
+        ..Node::default()
+    });
+    let mut tree = Tree::default();
+    let doc = tree.mount(snapshot);
+    let body = tree.section(doc, false).unwrap();
+    let scroller = tree.element(body).unwrap();
+    let inner = tree.element(scroller).unwrap();
+    let viewport = Some(Viewport {
+        width: 800.,
+        height: 600.,
+    });
+
+    let before = tree.geometry(inner, viewport).unwrap();
+    let scroller_before = tree.geometry(scroller, viewport).unwrap();
+    let v0 = tree.layout_version(doc);
+
+    tree.set_scroll_offset(scroller, viewport, true, 50.0);
+    let v1 = tree.layout_version(doc);
+    assert!(v1 > v0);
+    let after = tree.geometry(inner, viewport).unwrap();
+    let scroller_after = tree.geometry(scroller, viewport).unwrap();
+    assert_eq!(after.y, before.y - 50.0);
+    assert_eq!(after.offset_top, before.offset_top);
+    assert_eq!(scroller_after.scroll_height, scroller_before.scroll_height);
+}

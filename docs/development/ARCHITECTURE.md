@@ -64,6 +64,7 @@ Python Browser/Profile 使用 OPEN、CLOSING、CLOSED 区分接受新工作与�
 
 - [Rust 定时器](../../src/rust/web/src/runtime/timers.rs)按文档维护截止时间、顺序、嵌套层级和取消状态。[页面 owner 执行循环](../../src/rust/host-client/src/owner/execution.rs)在原消息通道等待最近的截止时间。[Realm 时间线](../../src/rust/bindings/src/runtime/tasks.rs)先在同一页面树的就绪 Realm 间轮转，再选择到期定时器、二进制读取、资源交付、取消信号或文档加载任务。已就绪的工作无需等待。无任务时阻塞收信，宿主操作和关闭可立即唤醒。页面任务和宿主命令持续就绪时交替执行。
 - [V8 适配器](../../src/cpp/bridge/tasks.cpp)只在当前 Context 保存回调、参数和 resolver。一次取出一个就绪任务，返回后排空同一 Agent 的微任务，再结束 Rust 的本次执行记录。主动清除、单次执行和 Realm 退役都会解除相应引用。正在运行的 JS 使用独立操作票据和共享 watchdog。只有 Rust 确认重复任务仍有效时，才重新保留回调。终止后不再重复执行该任务。
+- 帧调度与布局观察者（[frames.rs](../../src/rust/web/src/runtime/frames.rs)、[layout_observers.rs](../../src/rust/web/src/runtime/layout_observers.rs)、[observers.rs](../../src/rust/bindings/src/api/observers.rs)）全部由 Rust 管理队列、节拍、布局版本脏检查、`rootMargin`/`scrollMargin` 解析、交集裁剪与深度限制；C++ 只通过通用 `FrameKey()` 回调表、`ObserverCallbackKey` 与 `FrameStep`（`bindings_frame_step`/`bindings_frame_end`/`bindings_discard_frame_callback`）在 V8 上调用回调、冻结数组和报告错误，并在 `ClearRealmHandles` 清理。
 - [时间基准](../../src/rust/web/src/runtime/timing.rs)使用单调时钟。导航请求在途时旧文档仍可运行，提交后新文档的 `performance.now()` 包含从发起导航到提交的时间。不同文档的 `performance` 对象和 timer ID 空间相互独立。
 
 ## 职责与代码位置

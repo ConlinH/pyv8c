@@ -89,6 +89,7 @@ struct State {
   int ResolverKey() const { return RealmKey() + 4; }
   int LoadKey() const { return RealmKey() + 5; }
   int ObserverKey() const { return RealmKey() + 3; }
+  int FrameKey() const { return RealmKey() + 6; }
   bool EnsureBrand(v8::Local<v8::Context>, Id);
   bool GlobalReceiver(const Slot&, v8::Local<v8::Object>, v8::Local<v8::Context>&) const;
   void Service(Id, const Info&);

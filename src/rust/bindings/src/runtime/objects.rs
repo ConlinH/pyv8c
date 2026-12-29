@@ -12,6 +12,7 @@ pub(crate) enum Cleanup {
     Style,
     Canvas,
     Mutation,
+    LayoutObserver,
     Storage,
     Performance,
     Navigator,

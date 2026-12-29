@@ -4,6 +4,7 @@
 #include <fstream>
 #include <vector>
 #include <stdexcept>
+#include <chrono>
 #include "effects.h"
 
 namespace {
@@ -418,6 +419,55 @@ int main(int argc, char** argv) {
       }
       Check(a, "window.__modDone === true && window.__modResult === '41|data:text/javascript,export const v = 41; export const metaUrl = import.meta.url; export const resolved = import.meta.resolve(\"data:text/javascript,export default 1;\");|data:text/javascript,export default 1;'");
       Check(a, "HTMLScriptElement.supports('classic') && HTMLScriptElement.supports('module') && HTMLScriptElement.supports('importmap') && !HTMLScriptElement.supports('MODULE')");
+    }
+    {
+      Check(a, R"JS((() => {
+        window.__foLog = [];
+        window.__foErr = 0;
+        const onErr = e => { window.__foErr++; e.preventDefault(); };
+        window.addEventListener('error', onErr);
+        const box = document.createElement('div');
+        box.style.cssText = 'width:100px;height:50px;padding:10px;border:5px solid black;box-sizing:content-box;';
+        document.body.appendChild(box);
+        let id2;
+        const id1 = requestAnimationFrame(function (ts) {
+          window.__foLog.push('raf1:' + (this === window) + ':' + (typeof ts === 'number'));
+          cancelAnimationFrame(id2);
+          box.style.width = '140px';
+          requestAnimationFrame(() => { window.__foLog.push('raf2'); });
+        });
+        id2 = webkitRequestAnimationFrame(() => window.__foLog.push('cancelled'));
+        requestAnimationFrame(() => { window.__foLog.push('throw'); throw new Error('raf fail'); });
+        requestAnimationFrame(() => { window.__foLog.push('after'); });
+        const ro = new ResizeObserver(function (entries, obs) {
+          const e = entries[0];
+          window.__foLog.push('ro:' + (this === obs) + ':' + e.contentRect.width + ':' + Object.isFrozen(e.contentBoxSize) + ':' + (e.borderBoxSize[0].inlineSize));
+          ro.disconnect();
+        });
+        ro.observe(box);
+        const io = new IntersectionObserver(function (entries, obs) {
+          const e = entries[0];
+          window.__foLog.push('io:' + (this === obs) + ':' + e.isIntersecting + ':' + Object.isFrozen(io.thresholds));
+          io.disconnect();
+        }, { rootMargin: '10px', threshold: [0.5, 0] });
+        io.observe(box);
+        window.__foCleanup = () => window.removeEventListener('error', onErr);
+        return id1 > 0 && io.rootMargin === '10px 10px 10px 10px' && io.thresholds.length === 2;
+      })())JS");
+      for (int i = 0; i < 4; ++i) {
+        auto wait = bindings.TaskWait(a);
+        if (wait == UINT64_MAX) break;
+        if (wait > 0 && wait < UINT64_MAX - 10) {
+          auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(wait);
+          while (std::chrono::steady_clock::now() < deadline) {}
+        }
+        bindings.RunTask(a);
+      }
+      Check(a, R"JS((() => {
+        window.__foCleanup();
+        return window.__foErr === 1 &&
+          window.__foLog.join('|') === 'raf1:true:true|throw|after|ro:true:140:true:170|io:true:true:true|raf2';
+      })())JS");
     }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);

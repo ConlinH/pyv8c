@@ -138,9 +138,11 @@ bool Arguments::Record(const P& p, Local<Object> object) {
 
 bool Arguments::Choice(const P& p, Local<Value> value) {
   const P* fallback = nullptr;
+  const P* num_fallback = nullptr;
   const P* dict_arm = nullptr;
   for (auto& arm : Children(p)) {
     if (arm.kind == P::Text || arm.kind == P::ByteString) fallback = &arm;
+    if (arm.kind == P::Number) num_fallback = &arm;
     if (arm.kind == P::Dictionary && (arm.flags & P::Optional)) dict_arm = &arm;
     if (arm.kind == P::Number && value->IsNumber()) return Convert(arm, value);
     if (!value->IsObject()) continue;
@@ -185,6 +187,7 @@ bool Arguments::Choice(const P& p, Local<Value> value) {
     Push(DataArg::Missing);
     return true;
   }
+  if (num_fallback) return Convert(*num_fallback, value);
   return Invalid(vm_, "Value does not match a supported union member");
 }
 
@@ -314,7 +317,10 @@ bool Arguments::Convert(const P& p, Local<Value> value) {
       args.push_back({DataArg::Serialized, static_cast<Id>(slot.size()), 0, slot.empty() ? nullptr : slot.data()});
       return true;
     }
-    case P::Callable: return value->IsFunction() || Invalid(vm_, "Expected a function");
+    case P::Callable:
+      if (!value->IsFunction()) return Invalid(vm_, "Expected a function");
+      out_.callback = value.As<Function>();
+      return true;
     case P::Object:
       if (!value->IsObject()) return Invalid(vm_, "Expected an object");
       return Root(value);

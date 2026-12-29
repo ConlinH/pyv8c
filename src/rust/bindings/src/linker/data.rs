@@ -67,6 +67,7 @@ impl Input {
                     || optional_named(ty, "short")
                     || optional_named(ty, "unsigned short")
             }
+            Long => named(ty, "long"),
             Float => named(ty, "float") || optional_named(ty, "float"),
             UnrestrictedDouble => named(ty, "unrestricted double"),
             Short => named(ty, "unsigned short"),
@@ -148,6 +149,7 @@ impl Input {
             AnyNull => named(ty, "any") || optional_named(ty, "any"),
             Overloads(_) => false,
             Callable => false, // synthetic forEach, not an ordinary IDL overload
+            Callback(name) => named(ty, name),
         }
     }
     fn accepts(self, ty: &Type, optional: bool, fallback: Option<&str>) -> bool {
@@ -439,7 +441,7 @@ impl Builder<'_> {
                 node
             }
             Text | ByteString | Short | Double | Float | UnrestrictedDouble | EnforceRangeLong
-            | Unsigned | Integer | ClampedInteger => {
+            | Long | Unsigned | Integer | ClampedInteger => {
                 let mut p = leaf(if matches!(input, ByteString) {
                     C::ByteString
                 } else if matches!(input, Text) {
@@ -578,6 +580,16 @@ impl Builder<'_> {
                 self.composite(C::WriteBack, fields)?
             }
             Callable => leaf(C::Callable),
+            Callback(name) => {
+                ensure!(
+                    matches!(
+                        self.package.auxiliary.get(name),
+                        Some(Auxiliary::CallbackFunction { .. })
+                    ),
+                    "missing callback function {name}"
+                );
+                leaf(C::Callable)
+            }
             Serialize => leaf(C::Serialize),
             Publish(positional) => {
                 let args = positional

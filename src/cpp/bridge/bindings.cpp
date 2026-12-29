@@ -110,7 +110,7 @@ void State::ClearRealmHandles(v8::Local<v8::Context> ctx) noexcept {
   const auto id = RealmId(ctx);
   contexts.erase(id);
   realm_modules.erase(id);
-  for (auto key : {LoadKey(), TimerKey(), ResolverKey()})
+  for (auto key : {LoadKey(), TimerKey(), ResolverKey(), FrameKey()})
     ctx->SetEmbedderData(key, v8::Undefined(vm));
 }
 

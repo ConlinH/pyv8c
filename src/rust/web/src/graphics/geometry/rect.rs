@@ -1,5 +1,9 @@
 use pyv8c_web_macros::web_interface;
 
+pub fn read_only(x: f64, y: f64, width: f64, height: f64) -> crate::Object {
+    crate::Object::new("DOMRectReadOnly", None, Rect::new(x, y, width, height))
+}
+
 #[derive(Clone)]
 pub(crate) struct Rect {
     x: f64,

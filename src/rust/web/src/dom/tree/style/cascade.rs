@@ -106,6 +106,7 @@ fn inherits(name: &str) -> bool {
                 | "letter-spacing"
                 | "word-spacing"
                 | "direction"
+                | "writing-mode"
         )
 }
 

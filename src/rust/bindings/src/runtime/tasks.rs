@@ -14,6 +14,7 @@ pub(crate) struct Timeline {
     pub window: Option<(u64, u64)>,
     pub clock: TimeOrigin,
     pub timers: Timers,
+    pub frames: pyv8c_web::runtime::frames::AnimationFrames,
     pub reads: VecDeque<(u64, Read)>,
     pub resources: crate::api::fetch::network::Resources,
     pub(super) next_source: u8,
@@ -53,13 +54,15 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
             {
                 return 0;
             }
+            let now = Instant::now();
             t.timers
                 .deadline()
                 .into_iter()
                 .chain(crate::api::events::deadline(session, realm))
+                .chain(crate::api::observers::frame_deadline(session, realm, now))
                 .min()
-                .map_or(u64::MAX, |at| {
-                    at.saturating_duration_since(Instant::now()).as_nanos() as u64
+                .map_or(IDLE, |at| {
+                    at.saturating_duration_since(now).as_nanos() as u64
                 })
         })
         .fold(IDLE, |wait, next| {
@@ -79,6 +82,7 @@ struct Task {
     resolver: u64,
     load: bool,
     delivery: bool,
+    frame: bool,
 }
 const _: () = assert!(size_of::<Task>() == 24);
 
@@ -106,7 +110,9 @@ extern "C" fn bindings_begin_task(
                         || !t.reads.is_empty()
                         || t.resources.runnable()
                         || t.timers.deadline().is_some_and(|at| at <= now)
-                        || crate::api::events::deadline(session, **r).is_some_and(|at| at <= now))
+                        || crate::api::events::deadline(session, **r).is_some_and(|at| at <= now)
+                        || crate::api::observers::frame_deadline(session, **r, now)
+                            .is_some_and(|at| at <= now))
             })
             .map(|(&r, _)| r)
             .min_by_key(|r| (*r <= last, *r))
@@ -115,7 +121,7 @@ extern "C" fn bindings_begin_task(
         };
         session.dom.loading.last = realm;
         let start = session.timelines.get(&realm)?.next_source;
-        const SOURCES: u8 = 6;
+        const SOURCES: u8 = 7;
         for offset in 0..SOURCES {
             let source = (start + offset) % SOURCES;
             let t = session.timelines.get_mut(&realm)?;
@@ -156,6 +162,24 @@ extern "C" fn bindings_begin_task(
                         continue;
                     }
                     selected.load = true;
+                }
+                6 => {
+                    if !crate::api::observers::frame_deadline(session, realm, now)
+                        .is_some_and(|at| at <= now)
+                    {
+                        continue;
+                    }
+                    let timestamp = session
+                        .timelines
+                        .get(&realm)
+                        .and_then(|t| t.clock.read("now"))
+                        .unwrap_or(0.0);
+                    session
+                        .timelines
+                        .get_mut(&realm)?
+                        .frames
+                        .begin_frame(now, timestamp);
+                    selected.frame = true;
                 }
                 _ => {
                     let Some(id) = crate::api::events::take_due(session, realm) else {

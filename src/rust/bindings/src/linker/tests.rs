@@ -79,6 +79,18 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             worker.slots[worker_member("WorkerGlobalScope", "importScripts").slot as usize].kind,
             DATA
         );
+        assert_eq!(
+            worker.slots[worker_member("DedicatedWorkerGlobalScope", "requestAnimationFrame").slot
+                as usize]
+                .kind,
+            DATA
+        );
+        assert_eq!(
+            worker.slots
+                [worker_member("DedicatedWorkerGlobalScope", "cancelAnimationFrame").slot as usize]
+                .kind,
+            DATA
+        );
         let plan = link(&package, Realm::Window)?;
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         for call in plan.calls.iter().chain(&worker.calls) {
@@ -262,6 +274,38 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             ("PointerEvent", "pointerId", CALLBACK),
             ("PointerEvent", "getCoalescedEvents", DATA),
             ("PointerEvent", "getPredictedEvents", DATA),
+            ("Window", "requestAnimationFrame", DATA),
+            ("Window", "cancelAnimationFrame", DATA),
+            ("Window", "webkitRequestAnimationFrame", DATA),
+            ("Window", "webkitCancelAnimationFrame", DATA),
+            ("ResizeObserver", "observe", DATA),
+            ("ResizeObserver", "unobserve", DATA),
+            ("ResizeObserver", "disconnect", DATA),
+            ("ResizeObserverEntry", "target", DATA),
+            ("ResizeObserverEntry", "contentRect", DATA),
+            ("ResizeObserverEntry", "borderBoxSize", DATA),
+            ("ResizeObserverEntry", "contentBoxSize", DATA),
+            ("ResizeObserverEntry", "devicePixelContentBoxSize", DATA),
+            ("ResizeObserverSize", "inlineSize", DATA),
+            ("ResizeObserverSize", "blockSize", DATA),
+            ("IntersectionObserver", "root", DATA),
+            ("IntersectionObserver", "rootMargin", DATA),
+            ("IntersectionObserver", "scrollMargin", DATA),
+            ("IntersectionObserver", "thresholds", DATA),
+            ("IntersectionObserver", "delay", DATA),
+            ("IntersectionObserver", "trackVisibility", DATA),
+            ("IntersectionObserver", "observe", DATA),
+            ("IntersectionObserver", "unobserve", DATA),
+            ("IntersectionObserver", "disconnect", DATA),
+            ("IntersectionObserver", "takeRecords", DATA),
+            ("IntersectionObserverEntry", "time", DATA),
+            ("IntersectionObserverEntry", "rootBounds", DATA),
+            ("IntersectionObserverEntry", "boundingClientRect", DATA),
+            ("IntersectionObserverEntry", "intersectionRect", DATA),
+            ("IntersectionObserverEntry", "isIntersecting", DATA),
+            ("IntersectionObserverEntry", "isVisible", DATA),
+            ("IntersectionObserverEntry", "intersectionRatio", DATA),
+            ("IntersectionObserverEntry", "target", DATA),
         ] {
             assert_eq!(
                 plan.slots[member(iface, key).slot as usize].kind,
@@ -272,6 +316,14 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
         assert_eq!(
             plan.slots[interface("HTMLElement").slot as usize].kind,
             CALLBACK
+        );
+        assert_eq!(
+            plan.slots[interface("ResizeObserver").slot as usize].kind,
+            DATA
+        );
+        assert_eq!(
+            plan.slots[interface("IntersectionObserver").slot as usize].kind,
+            DATA
         );
         let doc_ty = interface("Document");
         let has_registry = plan.members
