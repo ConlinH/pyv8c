@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-bindings"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "pyv8c-idl",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-core"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "brotli",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-host-client"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "pyv8c-core",
  "pyv8c-logging",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-idl"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-logging"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "chrono",
  "libc",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-python"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "pyo3",
  "pyv8c-core",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-sdk"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "pyv8c-core",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-web"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "pyv8c-web-macros"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "quote",
  "syn 2.0.119",

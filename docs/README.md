@@ -1,6 +1,6 @@
 # pyv8c 使用指南
 
-pyv8c 当前版本为 1.0.0 测试版。它是嵌入 Python 进程的浏览器环境运行时。用 `Browser` 选择接口版本，用 `Profile` 隔离会话，在 `Page` 中加载 HTML 和执行 JavaScript。初次使用从[安装与离线示例](USAGE.md#安装与运行环境)开始。
+pyv8c 当前版本为 1.0.0b1 测试版。它是嵌入 Python 进程的浏览器环境运行时。用 `Browser` 选择接口版本，用 `Profile` 隔离会话，在 `Page` 中加载 HTML 和执行 JavaScript。初次使用从[安装与离线示例](USAGE.md#安装与运行环境)开始。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |

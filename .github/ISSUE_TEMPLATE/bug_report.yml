@@ -21,7 +21,7 @@ body:
     id: version
     attributes:
       label: pyv8c 版本或提交号
-      placeholder: 1.0.0-test 或 commit SHA
+      placeholder: 1.0.0b1 或 commit SHA
     validations:
       required: true
   - type: dropdown
