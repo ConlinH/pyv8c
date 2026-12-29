@@ -221,7 +221,13 @@ unsafe extern "C" fn bindings_resources(
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
         let load = &mut s.dom.loading;
-        for command in s.messages.outgoing.drain(..).chain(load.outgoing.drain(..)) {
+        for command in s
+            .messages
+            .outgoing
+            .drain(..)
+            .chain(s.websockets.outbox.drain(..))
+            .chain(load.outgoing.drain(..))
+        {
             unsafe { command.emit(emit, data) };
         }
         for (&id, t) in &mut s.timelines {
@@ -244,8 +250,11 @@ unsafe extern "C" fn bindings_resource_complete(
     response: &mut abi::Response,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if !response.body.valid() || response.kind > abi::TIMEOUT {
+        if !response.body.valid() || response.kind > abi::WS_CLOSED {
             return false;
+        }
+        if s.websockets.on_resource_complete(id, response) {
+            return true;
         }
         if s.messages.complete(id, response.kind != abi::SUCCESS) {
             return true;

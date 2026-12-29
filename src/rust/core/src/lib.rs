@@ -6,6 +6,7 @@ mod network;
 mod request;
 mod storage;
 mod transport;
+mod websocket;
 
 pub use anyhow::Error as HttpError;
 pub use cookies::{CookieJar, CookieSnapshot, PersistedCookie};
@@ -17,3 +18,4 @@ pub use pyv8c_web::runtime::environment::Environment;
 pub use request::{Hook, Request, Response};
 pub use storage::ProfilePersistence;
 pub use transport::TransportConfig;
+pub use websocket::{WsCommand, WsConnect, WsEvent, WsHandle};

@@ -141,6 +141,31 @@ pub(super) fn invoke(
                 old_url,
                 new_url,
             )
+        } else if owner == "CloseEvent" {
+            let [code_bits, reason_span] = values else {
+                return None;
+            };
+            let slice_from = |span: u64| -> Option<&[u16]> {
+                let off = (span >> 32) as usize;
+                let len = (span & 0xffff_ffff) as usize;
+                text.get(off..off.checked_add(len)?)
+            };
+            let reason = slice_from(*reason_span)?.to_vec();
+            let event_type = text.get(..(*reason_span >> 32) as usize)?;
+            let code = pyv8c_web::network::websocket::to_u16(f64::from_bits(*code_bits));
+            let mut obj = pyv8c_web::runtime::events::close_event(
+                event_type,
+                flag(0),
+                flag(1),
+                flag(2),
+                pyv8c_web::runtime::events::CloseInfo {
+                    was_clean: flag(5),
+                    code,
+                    reason,
+                },
+            );
+            pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
+            obj
         } else if owner == "UIEvent" {
             let [detail_bits, view_handle] = values else {
                 return None;
@@ -877,7 +902,13 @@ pub(super) fn invoke(
             Output::boolean(active)
         }
         "key" => Output::slice(Kind::Text, &state.keyboard.as_ref()?.key),
-        "code" => Output::slice(Kind::Text, &state.keyboard.as_ref()?.code),
+        "code" => {
+            if let Some(close) = state.close.as_ref() {
+                Output::new(Kind::Integer, u64::from(close.code))
+            } else {
+                Output::slice(Kind::Text, &state.keyboard.as_ref()?.code)
+            }
+        }
         "location" => Output::new(Kind::Integer, state.keyboard.as_ref()?.location.into()),
         "repeat" => Output::boolean(state.keyboard.as_ref()?.repeat),
         "charCode" => Output::new(
@@ -919,7 +950,14 @@ pub(super) fn invoke(
         "inputType" => Output::slice(Kind::Text, &state.input.as_ref()?.input_type),
         "dataTransfer" => Output::new(Kind::Reference, state.input.as_ref()?.data_transfer),
         "promise" => Output::new(Kind::DetailSlot, 0),
-        "reason" => Output::new(Kind::DetailSlot, 1),
+        "reason" => {
+            if let Some(close) = state.close.as_ref() {
+                Output::slice(Kind::Text, &close.reason)
+            } else {
+                Output::new(Kind::DetailSlot, 1)
+            }
+        }
+        "wasClean" => Output::boolean(state.close.as_ref()?.was_clean),
         "pointerId" => Output::new(
             Kind::Number,
             f64::from(state.pointer.as_ref()?.pointer_id).to_bits(),

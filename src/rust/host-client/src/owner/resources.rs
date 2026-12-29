@@ -6,7 +6,9 @@ use super::{Cancel, Instant, Message, State, worker};
 use super::{Session, Settings, Shared};
 use crate::{engine::ResourceReply, resource_abi as abi};
 #[cfg(feature = "navigation")]
-use pyv8c_core::{DocumentResource, FetchOptions, FetchResponse, Request};
+use pyv8c_core::{
+    DocumentResource, FetchOptions, FetchResponse, Request, WsCommand, WsConnect, WsEvent,
+};
 #[cfg(feature = "navigation")]
 use std::{sync::Arc, time::Duration};
 
@@ -14,6 +16,7 @@ use std::{sync::Arc, time::Duration};
 pub(super) enum Ticket {
     Loading(Cancel),
     Worker(Shared),
+    WebSocket(pyv8c_core::WsHandle),
 }
 #[cfg(feature = "navigation")]
 impl Ticket {
@@ -21,6 +24,7 @@ impl Ticket {
         match self {
             Self::Loading(cancel) => cancel.cancel(),
             Self::Worker(owner) => State::stop(&owner),
+            Self::WebSocket(handle) => handle.cancel(),
         }
     }
 }
@@ -63,6 +67,167 @@ pub(super) fn drain(session: &Session, shared: &Shared, settings: &Settings) -> 
                 mode,
                 target_entry_id,
             );
+            continue;
+        }
+        if cmd.kind == abi::WS_SEND {
+            #[cfg(feature = "navigation")]
+            {
+                let state = shared.lock().unwrap();
+                if let Some(Ticket::WebSocket(handle)) = state.resources.get(&cmd.ticket) {
+                    let message = if cmd.flags & abi::WS_BINARY_FLAG != 0 {
+                        WsCommand::SendBinary(cmd.body)
+                    } else {
+                        WsCommand::SendText(cmd.body)
+                    };
+                    let _ = handle.send(message);
+                }
+            }
+            continue;
+        }
+        if cmd.kind == abi::WS_CLOSE {
+            #[cfg(feature = "navigation")]
+            {
+                let state = shared.lock().unwrap();
+                if let Some(Ticket::WebSocket(handle)) = state.resources.get(&cmd.ticket) {
+                    let code =
+                        (cmd.flags & abi::WS_HAS_CODE_FLAG != 0).then_some(cmd.timeout_ms as u16);
+                    let _ = handle.send(WsCommand::Close {
+                        code,
+                        reason: cmd.source,
+                    });
+                }
+            }
+            continue;
+        }
+        if cmd.kind == abi::WS_CONNECT {
+            let ticket = cmd.ticket;
+            #[cfg(feature = "navigation")]
+            if let Some(net) = &settings.network {
+                let cancel = Cancel::new();
+                let generation = {
+                    let mut state = shared.lock().unwrap();
+                    if state.pending.is_none() || state.resources.contains_key(&ticket) {
+                        return false;
+                    }
+                    state
+                        .resources
+                        .insert(ticket, Ticket::Loading(cancel.clone()));
+                    state.generation
+                };
+                let weak = Arc::downgrade(shared);
+                let connect = WsConnect {
+                    http_url: cmd.url,
+                    origin: cmd.origin,
+                    protocols: cmd.headers.into_iter().map(|(_, v)| v).collect(),
+                };
+                let submitted = net.submit_websocket(connect, cancel, move |event| {
+                    let Some(shared) = weak.upgrade() else { return };
+                    let (response, keep_ticket) = match event {
+                        WsEvent::Open {
+                            protocol,
+                            extensions,
+                        } => (
+                            ResourceReply {
+                                kind: abi::WS_OPEN,
+                                url: protocol,
+                                status_text: extensions,
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        WsEvent::Text(body) => (
+                            ResourceReply {
+                                kind: abi::WS_TEXT,
+                                body,
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        WsEvent::Binary(body) => (
+                            ResourceReply {
+                                kind: abi::WS_BINARY,
+                                body,
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        WsEvent::Sent(len) => (
+                            ResourceReply {
+                                kind: abi::WS_SENT,
+                                status_text: len.to_string(),
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        WsEvent::Error => (
+                            ResourceReply {
+                                kind: abi::WS_ERROR,
+                                ..ResourceReply::status(false, false)
+                            },
+                            true,
+                        ),
+                        WsEvent::Closed {
+                            was_clean,
+                            code,
+                            reason,
+                        } => (
+                            ResourceReply {
+                                kind: abi::WS_CLOSED,
+                                status: code,
+                                redirected: was_clean,
+                                status_text: reason,
+                                ..ResourceReply::status(false, false)
+                            },
+                            false,
+                        ),
+                    };
+                    let delivery = Delivery {
+                        id: ticket,
+                        generation,
+                        worker: None,
+                        keep_ticket,
+                        response,
+                    };
+                    let state = shared.lock().unwrap();
+                    if state.generation == generation
+                        && state.resources.contains_key(&ticket)
+                        && let Some(pending) = &state.pending
+                    {
+                        let _ = pending.send(Message::Resource(Box::new(delivery)));
+                    }
+                });
+                match submitted {
+                    Ok(ws_handle) => {
+                        let mut state = shared.lock().unwrap();
+                        if state.generation == generation && state.resources.contains_key(&ticket) {
+                            state.resources.insert(ticket, Ticket::WebSocket(ws_handle));
+                        } else {
+                            drop(state);
+                            ws_handle.cancel();
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        shared.lock().unwrap().resources.remove(&ticket);
+                    }
+                }
+            }
+            if !session.resource_complete(
+                ticket,
+                ResourceReply {
+                    kind: abi::WS_ERROR,
+                    ..ResourceReply::status(false, false)
+                },
+            ) || !session.resource_complete(
+                ticket,
+                ResourceReply {
+                    kind: abi::WS_CLOSED,
+                    status: 1006,
+                    ..ResourceReply::status(false, false)
+                },
+            ) {
+                return false;
+            }
             continue;
         }
         tracing::debug!(ticket = cmd.ticket, kind = cmd.kind, "resource.submitted");
@@ -234,6 +399,7 @@ pub(super) struct Delivery {
     id: u64,
     generation: u64,
     worker: Option<u64>,
+    keep_ticket: bool,
     response: ResourceReply,
 }
 #[cfg(feature = "navigation")]
@@ -270,6 +436,7 @@ impl Delivery {
             id,
             generation,
             worker: None,
+            keep_ticket: false,
             response,
         }
     }
@@ -278,6 +445,7 @@ impl Delivery {
             id,
             generation,
             worker: Some(worker),
+            keep_ticket: false,
             response: ResourceReply::status(success, false),
         }))
     }
@@ -294,7 +462,12 @@ impl Delivery {
         if state.pending.is_none() {
             return false;
         }
-        if state.generation != self.generation || state.resources.remove(&self.id).is_none() {
+        let active = if self.keep_ticket {
+            state.resources.contains_key(&self.id)
+        } else {
+            state.resources.remove(&self.id).is_some()
+        };
+        if state.generation != self.generation || !active {
             drop(state);
             tracing::debug!(
                 ticket = self.id,

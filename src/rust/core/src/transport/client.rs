@@ -85,7 +85,7 @@ fn trust_anchor_ids(values: &[String]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-fn tls_options(tls: &Tls) -> Result<TlsOptions> {
+fn tls_options(tls: &Tls, force_http1: bool) -> Result<TlsOptions> {
     let mut options = TlsOptions::builder()
         .min_tls_version(tls.min_version.map(wreq::tls::TlsVersion::from))
         .max_tls_version(tls.max_version.map(wreq::tls::TlsVersion::from))
@@ -94,7 +94,9 @@ fn tls_options(tls: &Tls) -> Result<TlsOptions> {
         .permute_extensions(tls.permute_extensions)
         .grease_sigalgs_enabled(tls.grease_sigalgs)
         .grease_enabled(tls.grease);
-    if let Some(protocols) = &tls.alpn_protocols {
+    if force_http1 {
+        options = options.alpn_protocols([wreq::tls::AlpnProtocol::HTTP1]);
+    } else if let Some(protocols) = &tls.alpn_protocols {
         options = options.alpn_protocols(convert(protocols, ALPN_PROTOCOLS)?);
     }
     if !tls.alps_protocols.is_empty() {
@@ -169,7 +171,7 @@ impl TransportConfig {
         let mut client = wreq::Client::builder()
             .redirect(wreq::redirect::Policy::none())
             .no_proxy()
-            .tls_options(tls_options(tls)?);
+            .tls_options(tls_options(tls, false)?);
         if let Some(roots) = &tls.roots {
             client = client.tls_cert_store(roots.clone());
         }
@@ -182,6 +184,27 @@ impl TransportConfig {
         }
         if let Some(ms) = settings.read_timeout_ms {
             client = client.read_timeout(duration(ms));
+        }
+        Ok(client.build()?)
+    }
+
+    /// HTTP/1.1-only client for RFC 6455 upgrades without read timeouts.
+    pub(crate) fn ws_client(&self) -> Result<wreq::Client> {
+        let settings = &self.0.effective;
+        let tls = &settings.tls;
+        let mut client = wreq::Client::builder()
+            .redirect(wreq::redirect::Policy::none())
+            .no_proxy()
+            .http1_only()
+            .tls_options(tls_options(tls, true)?);
+        if let Some(roots) = &tls.roots {
+            client = client.tls_cert_store(roots.clone());
+        }
+        if let Some(proxy) = &settings.route {
+            client = client.proxy(proxy.clone());
+        }
+        if let Some(ms) = settings.connect_timeout_ms {
+            client = client.connect_timeout(Duration::from_millis(ms.get().into()));
         }
         Ok(client.build()?)
     }

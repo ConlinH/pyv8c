@@ -2,7 +2,7 @@
 //! channels, workers and Window delivery share the same port task source.
 use crate::runtime::objects::Cleanup;
 mod broker;
-mod delivery;
+pub(crate) mod delivery;
 pub(crate) mod worker;
 use crate::{
     bridge::arguments::{DataObject, Return, publish},

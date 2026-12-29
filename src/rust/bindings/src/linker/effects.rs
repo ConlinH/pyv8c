@@ -96,6 +96,7 @@ impl Builder<'_> {
             | ("Performance", "onresourcetimingbufferfull", Get | Set)
             | ("Document", "onreadystatechange", Get | Set)
             | ("AbortSignal", "onabort", Get | Set)
+            | ("WebSocket", "onopen" | "onmessage" | "onerror" | "onclose", Get | Set)
             | ("XMLHttpRequest", "onreadystatechange", Get | Set)
             | (
                 "XMLHttpRequestEventTarget",
@@ -653,6 +654,23 @@ impl Builder<'_> {
                 (Effect::Event, TextOptions, 1)
             }
             ("HashChangeEvent", "oldURL" | "newURL" | "isTrusted", Get) => {
+                (Effect::Event, Empty, 0)
+            }
+            ("CloseEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "CloseEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("code", Optional(&Double, None)),
+                        ("reason", Optional(&Text, None)),
+                        ("wasClean", OPTIONAL_FLAG),
+                    ],
+                )?;
+                (Effect::Event, TextOptions, 1)
+            }
+            ("CloseEvent", "wasClean" | "code" | "reason" | "isTrusted", Get) => {
                 (Effect::Event, Empty, 0)
             }
             ("HTMLFormElement", "requestSubmit", Method) => {

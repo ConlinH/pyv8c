@@ -171,6 +171,13 @@ pub struct HashChangeInfo {
     pub new_url: Vec<u16>,
 }
 
+#[derive(Clone, Default)]
+pub struct CloseInfo {
+    pub was_clean: bool,
+    pub code: u16,
+    pub reason: Vec<u16>,
+}
+
 pub struct Event {
     pub progress: Option<Progress>,
     pub error: Option<ErrorInfo>,
@@ -182,6 +189,7 @@ pub struct Event {
     pub input: Option<InputInfo>,
     pub pop_state: Option<PopStateInfo>,
     pub hash_change: Option<HashChangeInfo>,
+    pub close: Option<CloseInfo>,
     pub related_target: u64,
     pub synthetic_click: bool,
     pub time_stamp: f64,
@@ -243,6 +251,31 @@ pub fn event_with_interface(
 
 pub fn message_event(kind: &[u16]) -> Object {
     event_type("MessageEvent", Some("Event"), kind, false, false, false)
+}
+
+pub fn close_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    info: CloseInfo,
+) -> Object {
+    let mut obj = event_type(
+        "CloseEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.close = Some(info);
+    }
+    obj
+}
+
+pub fn close_info(object: &Object) -> Option<&CloseInfo> {
+    state(object)?.close.as_ref()
 }
 
 pub fn error_event(
@@ -584,6 +617,7 @@ fn event_type(
             input: None,
             pop_state: None,
             hash_change: None,
+            close: None,
             related_target: 0,
             synthetic_click: false,
             time_stamp: 0.0,
@@ -1104,5 +1138,22 @@ mod tests {
         );
         assert_eq!(pr.interface(), "PromiseRejectionEvent");
         assert_eq!(state_mut(&mut pr).unwrap().time_stamp, 12.5);
+
+        let ce = close_event(
+            &"close".encode_utf16().collect::<Vec<_>>(),
+            false,
+            false,
+            false,
+            CloseInfo {
+                was_clean: true,
+                code: 1000,
+                reason: "bye".encode_utf16().collect(),
+            },
+        );
+        assert_eq!(ce.interface(), "CloseEvent");
+        let info = close_info(&ce).unwrap();
+        assert!(info.was_clean);
+        assert_eq!(info.code, 1000);
+        assert_eq!(info.reason, "bye".encode_utf16().collect::<Vec<_>>());
     }
 }

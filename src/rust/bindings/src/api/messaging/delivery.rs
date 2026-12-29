@@ -16,6 +16,10 @@ pub(crate) struct Delivery {
 }
 impl Delivery {
     pub const FAILED: u32 = 1;
+    pub const UTF8_TEXT: u32 = 2;
+    pub const ARRAY_BUFFER: u32 = 4;
+    pub const NATIVE_OBJECT: u32 = 8;
+    pub const RELEASE_HOLD: u32 = 16;
 }
 const _: () = assert!(size_of::<Delivery>() == 72 && std::mem::offset_of!(Delivery, event) == 24);
 pub(super) struct Lease {
@@ -161,15 +165,23 @@ unsafe extern "C" fn bindings_take_message(
     realm: u32,
     out: *mut Delivery,
 ) -> bool {
-    crate::reply(out, || take_message(s, target, realm))
+    crate::reply(out, || {
+        if target != 0 && s.websockets.is_socket(target) {
+            crate::api::websocket::take_delivery(s, target, realm)
+        } else {
+            take_message(s, target, realm)
+        }
+    })
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bindings_finish_message(s: *mut Session, event: u64) {
     // The wrapper owns event_meta until release(), including after dispatch.
-    if let Some(s) = unsafe { s.as_mut() }
-        && let Some(lease) = s.messages.leases.remove(&event)
-    {
-        s.messages.drain_finished(lease.target);
+    if let Some(s) = unsafe { s.as_mut() } {
+        if let Some(lease) = s.messages.leases.remove(&event) {
+            s.messages.drain_finished(lease.target);
+        } else {
+            s.websockets.finish_delivery(event);
+        }
     }
 }
 

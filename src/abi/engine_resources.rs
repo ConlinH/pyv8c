@@ -53,7 +53,12 @@ pub const SRCDOC: u32 = 5;
 pub const WORKER: u32 = 6;
 pub const NAVIGATE: u32 = 7;
 pub const URL_SYNC: u32 = 8;
+pub const WS_CONNECT: u32 = 9;
+pub const WS_SEND: u32 = 10;
+pub const WS_CLOSE: u32 = 11;
 pub const INLINE: u32 = 1;
+pub const WS_BINARY_FLAG: u32 = 1;
+pub const WS_HAS_CODE_FLAG: u32 = 2;
 pub const NAV_PUSH: u32 = 0;
 pub const NAV_REPLACE: u32 = 1;
 pub const NAV_RELOAD: u32 = 2;
@@ -140,6 +145,12 @@ impl Drop for Buffer {
 pub const SUCCESS: u32 = 0;
 pub const NETWORK_ERROR: u32 = 1;
 pub const TIMEOUT: u32 = 2;
+pub const WS_OPEN: u32 = 3;
+pub const WS_TEXT: u32 = 4;
+pub const WS_BINARY: u32 = 5;
+pub const WS_SENT: u32 = 6;
+pub const WS_ERROR: u32 = 7;
+pub const WS_CLOSED: u32 = 8;
 
 #[repr(C)]
 #[derive(Default)]

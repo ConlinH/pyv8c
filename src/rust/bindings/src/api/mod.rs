@@ -18,6 +18,7 @@ pub(crate) mod style;
 pub(crate) mod svg;
 pub(crate) mod timers;
 pub(crate) mod url;
+pub(crate) mod websocket;
 pub(crate) mod window;
 
 use crate::bridge::arguments::{Action, Arg, Inputs, Return, Session};
@@ -114,5 +115,6 @@ domains! {
     FormData => form_data(session, key, action, receiver, args),
     Shadow => dom::shadow(session, owner, key, action, receiver, realm, args),
     Xhr => fetch::xhr(session, key, action, receiver, realm, args),
+    WebSocket => websocket(session, key, action, receiver, realm, args),
     History => window::history(session, key, action, receiver, args),
 }

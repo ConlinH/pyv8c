@@ -47,7 +47,7 @@ pub(super) const OPTIONAL: u32 = 1;
 pub(super) const NULLABLE: u32 = 2;
 pub(super) const VARIADIC: u32 = 4;
 const SKIP_NULL: u32 = 8;
-const PERMISSIVE: u32 = 1024;
+pub(super) const PERMISSIVE: u32 = 1024;
 impl Parameter {
     pub fn required_interface(&self) -> Option<u32> {
         (self.reserved_field != super::ABSENT).then_some(self.reserved_field)

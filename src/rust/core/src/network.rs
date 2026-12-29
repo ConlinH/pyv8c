@@ -35,7 +35,7 @@ impl Cancel {
     pub fn is_cancelled(&self) -> bool {
         *self.0.borrow()
     }
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         // subscribe after close is legal; wait_for also checks the current value.
         let _ = self.0.subscribe().wait_for(|&v| v).await;
     }
@@ -45,23 +45,24 @@ impl Cancel {
 pub struct Session(Arc<Profile>);
 
 #[derive(Default)]
-struct Profile {
-    environment: Environment,
-    config: TransportConfig,
-    dispatch: tracing::Dispatch,
-    closed: Cancel,
-    jar: Arc<CookieJar>,
+pub(crate) struct Profile {
+    pub(crate) environment: Environment,
+    pub(crate) config: TransportConfig,
+    pub(crate) dispatch: tracing::Dispatch,
+    pub(crate) closed: Cancel,
+    pub(crate) jar: Arc<CookieJar>,
     hooks: Option<Hooks>,
     io: Mutex<Option<Arc<Transport>>>,
 }
 
-struct Transport {
+pub(crate) struct Transport {
     client: Client,
+    ws_client: Mutex<Option<Client>>,
     runtime: Option<Runtime>,
 }
 
 impl Transport {
-    fn runtime(&self) -> &Runtime {
+    pub(crate) fn runtime(&self) -> &Runtime {
         self.runtime.as_ref().expect("live transport")
     }
 }
@@ -147,7 +148,7 @@ impl Session {
         self.0.jar.clone()
     }
 
-    fn transport(&self) -> Result<Arc<Transport>> {
+    pub(crate) fn transport(&self) -> Result<Arc<Transport>> {
         let mut io = self.0.io.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(!self.0.closed.is_cancelled(), "profile closed");
         if let Some(transport) = &*io {
@@ -161,10 +162,28 @@ impl Session {
         let client = self.0.config.client()?;
         let transport = Arc::new(Transport {
             client,
+            ws_client: Mutex::default(),
             runtime: Some(runtime),
         });
         *io = Some(transport.clone());
         Ok(transport)
+    }
+
+    pub(crate) fn ws_client(&self, transport: &Transport) -> Result<Client> {
+        let mut slot = transport
+            .ws_client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = &*slot {
+            return Ok(client.clone());
+        }
+        let client = self.0.config.ws_client()?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    pub(crate) fn profile(&self) -> &Arc<Profile> {
+        &self.0
     }
 
     pub(crate) fn active(&self, cancel: &Cancel, deadline: Instant) -> Result<()> {

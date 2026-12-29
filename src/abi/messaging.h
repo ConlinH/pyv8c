@@ -5,7 +5,7 @@ namespace pyv8c::bridge {
 // Rust pins every borrowed span until bindings_finish_message(). The event
 // handle is the delivery ticket and already carries MessageEvent metadata.
 struct Delivery {
-  enum : Id { Failed = 1 };
+  enum : Id { Failed = 1, Utf8Text = 2, ArrayBuffer = 4, NativeObject = 8, ReleaseHold = 16 };
   const std::uint8_t* bytes;
   std::size_t byte_count;
   Id flags;

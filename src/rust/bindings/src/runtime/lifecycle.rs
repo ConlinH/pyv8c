@@ -39,6 +39,7 @@ impl Session {
                     timeline.resources.release(id);
                 }
             }
+            Cleanup::WebSocket(_) => self.websockets.release(id),
         }
     }
     fn retire_realm(&mut self, realm: u32) {
@@ -55,6 +56,7 @@ impl Session {
         self.effects.retire_realm(realm);
         self.rejections.retire(realm);
         self.history_retire_realm(realm);
+        self.websockets.retire_realm(realm);
         self.modules.retire(realm, &mut self.dom.loading.outgoing);
         let load = &mut self.dom.loading;
         if let Some(mut t) = self.timelines.remove(&realm)

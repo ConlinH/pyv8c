@@ -624,6 +624,59 @@ int main(int argc, char** argv) {
       drain_tasks();
       Check(a, "window.__prLog.length === 4 && window.__prLog[3] === 'h:later:false:true'");
     }
+    // CloseEvent & WebSocket validation, close clamping, and WS_CONNECT resource emission.
+    {
+      Check(a, R"JS((() => {
+        const c0 = new CloseEvent('close');
+        if (c0.wasClean !== false || c0.code !== 0 || c0.reason !== '' || c0.bubbles !== false || c0.cancelable !== false || c0.composed !== false || c0.isTrusted !== false) return false;
+        const c1 = new CloseEvent('close', { wasClean: true, code: 70000, reason: 'bye', bubbles: true });
+        if (c1.wasClean !== true || c1.code !== 4464 || c1.reason !== 'bye' || c1.bubbles !== true) return false;
+        const errName = fn => { try { fn(); return 'ok'; } catch (e) { return e.name; } };
+        if (errName(() => new WebSocket()) !== 'TypeError') return false;
+        if (errName(() => new WebSocket('http://[bad')) !== 'SyntaxError') return false;
+        if (errName(() => new WebSocket('ftp://example.com/')) !== 'SyntaxError') return false;
+        if (errName(() => new WebSocket('ws://example.com/a#')) !== 'SyntaxError') return false;
+        if (errName(() => new WebSocket('ws://example.com/', ['dup', 'dup'])) !== 'SyntaxError') return false;
+        if (errName(() => new WebSocket('ws://example.com/', [''])) !== 'SyntaxError') return false;
+        if (errName(() => new WebSocket('ws://example.com/', ['a b'])) !== 'SyntaxError') return false;
+        if (WebSocket.CONNECTING !== 0 || WebSocket.OPEN !== 1 || WebSocket.CLOSING !== 2 || WebSocket.CLOSED !== 3) return false;
+        const ws = new WebSocket('ws://127.0.0.1:9001/chat', ['p1', 'p2']);
+        if (ws.url !== 'ws://127.0.0.1:9001/chat' || ws.readyState !== 0 || ws.protocol !== '' || ws.extensions !== '' || ws.bufferedAmount !== 0 || ws.binaryType !== 'blob') return false;
+        ws.binaryType = 'invalid';
+        if (ws.binaryType !== 'blob') return false;
+        ws.binaryType = 'arraybuffer';
+        if (ws.binaryType !== 'arraybuffer') return false;
+        if (errName(() => ws.send('early')) !== 'InvalidStateError') return false;
+        if (errName(() => ws.close(-1)) !== 'InvalidAccessError') return false;
+        if (errName(() => ws.close(1001, 'x'.repeat(130))) !== 'InvalidAccessError') return false;
+        if (errName(() => ws.close(1000, 'a'.repeat(124))) !== 'SyntaxError') return false;
+        return true;
+      })())JS");
+      struct WsCmd {
+        std::uint32_t kind = 0;
+        std::string url;
+        std::vector<std::string> protos;
+      };
+      std::vector<WsCmd> cmds;
+      bindings_resources(
+          bindings.session(), a.id(),
+          [](void* data, const EngineResourceCommand* cmd) {
+            if (cmd && cmd->kind == 9) {
+              WsCmd item;
+              item.kind = cmd->kind;
+              item.url.assign(reinterpret_cast<const char*>(cmd->url.data), cmd->url.len);
+              for (std::size_t i = 0; i < cmd->headers_len; ++i) {
+                const auto& h = cmd->headers[i];
+                item.protos.emplace_back(reinterpret_cast<const char*>(h.value.data), h.value.len);
+              }
+              static_cast<std::vector<WsCmd>*>(data)->push_back(std::move(item));
+            }
+          },
+          &cmds);
+      if (cmds.size() != 1 || cmds[0].url != "http://127.0.0.1:9001/chat" ||
+          cmds[0].protos.size() != 2 || cmds[0].protos[0] != "p1" || cmds[0].protos[1] != "p2")
+        throw std::runtime_error("unexpected WS_CONNECT command emitted");
+    }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

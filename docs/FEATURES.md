@@ -69,10 +69,11 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 | Fetch | HTTP(S)、本 Realm 的 Blob URL、CORS 与预检、凭据、重定向、响应过滤和取消 |
 | AbortController、AbortSignal | reason 身份、throwIfAborted、abort/any/timeout、事件及监听器解绑 |
 | XMLHttpRequest | 异步 open/send/abort、状态和响应头、overrideMimeType（含 charset 解码与跨 open 保留）、upload 上传进度事件（`XMLHttpRequestUpload`）、文本/JSON/ArrayBuffer/Blob、超时与事件 |
+| WebSocket、CloseEvent | `Window` / `DedicatedWorker` 上的真实 RFC 6455 `ws://` / `wss://` 客户端；支持 URL 解析与协议校验、`Origin` / `Cookie` / `Set-Cookie` 共享、`Sec-WebSocket-Protocol` 协商、`USVString` / `Blob` / `ArrayBuffer` / `ArrayBufferView` 发送、`binaryType`（`blob`/`arraybuffer`）动态切换、`bufferedAmount`、分片重组、自动 `Pong`、`close(code, reason)` 校验（`[Clamp]`）与 5s 握手超时、`CONNECTING` 期中止与断流（`1006`，不触发 `error`）及 `CloseEvent` |
 
-导航、子资源、Worker 加载、Fetch、XHR、CORS 预检和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 支持按文档 URL 读写当前 Cookie，排除 `HttpOnly` 并拒绝脚本写入、覆盖或删除 `HttpOnly` 与控制字符，`Secure` 在 HTTPS 及回环来源（`localhost`/`*.localhost`/回环 IP）可用；离线/退役文档静默忽略，非顶层空来源抛 `SecurityError`，并记录带 `source` 的 `pyv8c.cookie` 日志。宿主请求不套用页面脚本的 CORS 规则。
+导航、子资源、Worker 加载、Fetch、XHR、CORS 预检、WebSocket 握手和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 支持按文档 URL 读写当前 Cookie，排除 `HttpOnly` 并拒绝脚本写入、覆盖或删除 `HttpOnly` 与控制字符，`Secure` 在 HTTPS 及回环来源（`localhost`/`*.localhost`/回环 IP）可用；离线/退役文档静默忽略，非顶层空来源抛 `SecurityError`，并记录带 `source` 的 `pyv8c.cookie` 日志。宿主请求不套用页面脚本的 CORS 规则。
 
-响应完整缓冲后交付，不支持正文 Streams、同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度（上传进度在提交与完成/中止/错误时报告完整载荷）；responseXML 等未实现。配置与网络隔离详见[网络文档](NETWORK.md)。
+响应完整缓冲后交付，不支持正文 Streams、同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度（上传进度在提交与完成/中止/错误时报告完整载荷）；responseXML 等未实现。WebSocket 不协商 `permessage-deflate` 压缩（`extensions` 恒为 `""`），不支持 HTTP/2 扩展 CONNECT（RFC 8441）。配置与网络隔离详见[网络文档](NETWORK.md)。
 
 ## 数据对象
 

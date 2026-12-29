@@ -36,7 +36,10 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
         return LOADED;
     }
     let load = &session.dom.loading;
-    if !load.outgoing.is_empty() || !session.messages.outgoing.is_empty() {
+    if !load.outgoing.is_empty()
+        || !session.messages.outgoing.is_empty()
+        || !session.websockets.outbox.is_empty()
+    {
         return RESOURCES;
     }
     session
@@ -52,6 +55,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                 || load.runnable(realm)
                 || session.modules.runnable(realm)
                 || session.messages.runnable(realm)
+                || session.websockets.has_pending(realm)
                 || session.history.has_pending_task(realm)
                 || session.rejections.has_pending(realm)
             {
@@ -110,6 +114,7 @@ extern "C" fn bindings_begin_task(
                     && (load.runnable(**r)
                         || session.modules.runnable(**r)
                         || session.messages.runnable(**r)
+                        || session.websockets.has_pending(**r)
                         || session.history.has_pending_task(**r)
                         || session.rejections.has_pending(**r)
                         || !t.reads.is_empty()
@@ -125,7 +130,7 @@ extern "C" fn bindings_begin_task(
         };
         session.dom.loading.last = realm;
         let start = session.timelines.get(&realm)?.next_source;
-        const SOURCES: u8 = 9;
+        const SOURCES: u8 = 10;
         for offset in 0..SOURCES {
             let source = (start + offset) % SOURCES;
             let t = session.timelines.get_mut(&realm)?;
@@ -196,6 +201,13 @@ extern "C" fn bindings_begin_task(
                     };
                     *output = DataReply::rejection_task(id, handled);
                 }
+                9 => {
+                    let Some(target) = session.websockets.next_delivery(realm) else {
+                        continue;
+                    };
+                    selected.delivery = true;
+                    selected.resolver = target;
+                }
                 _ => {
                     let Some(id) = crate::api::events::take_due(session, realm) else {
                         continue;
@@ -217,6 +229,7 @@ extern "C" fn bindings_cancel_deliveries(session: &mut Session, realm: u32) {
         t.reads.clear();
         t.resources.reset();
     }
+    session.websockets.retire_realm(realm);
     session.modules.cancel_dynamic_imports(realm);
 }
 

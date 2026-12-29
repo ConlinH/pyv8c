@@ -228,6 +228,10 @@ bool Arguments::Convert(const P& p, Local<Value> value) {
         }
         ++index;
       }
+      if (p.flags & P::Permissive) {
+        Push(DataArg::Missing);
+        return true;
+      }
       return Invalid(vm_, "Invalid enumeration value");
     }
     case P::Sequence: return Sequence(p, value);
@@ -455,6 +459,7 @@ bool Arguments::Read(std::span<const P> params, const Info& info) {
           if (arm_params.empty()) continue;
           const auto& first = arm_params[0];
           if ((first.kind == P::View && MatchesTypedView(info[0], first.reserved_field)) ||
+              (first.kind == P::ArrayBuffer && info[0]->IsArrayBuffer()) ||
               (first.kind == P::Native && info[0]->IsObject() &&
                bindings_is_native(state_.session, state_.Unwrap(info[0].As<Object>()),
                                   first.reserved_field))) {
@@ -468,7 +473,8 @@ bool Arguments::Read(std::span<const P> params, const Info& info) {
         for (const auto k : candidates) {
           const auto arm_params = Children(arms[k]);
           if (arm_params.empty() ||
-              (arm_params[0].kind != P::View && arm_params[0].kind != P::Native)) {
+              (arm_params[0].kind != P::View && arm_params[0].kind != P::ArrayBuffer &&
+               arm_params[0].kind != P::Native)) {
             selected = k;
             break;
           }

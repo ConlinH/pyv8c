@@ -359,6 +359,7 @@ fn operate(
         }
         ("readyState", []) => return Some(Return::Number(c.state.into())),
         ("responseType", []) => return Some(text(c.kind)),
+        ("responseType", [Arg::Missing]) => return Some(Return::Undefined),
         ("responseType", [Arg::Enum(index)]) => {
             if c.state >= 3 {
                 return Some(invalid());

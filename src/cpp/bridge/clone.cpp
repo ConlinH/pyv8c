@@ -377,7 +377,9 @@ const char* DeliverMessage(State& state, Local<Context> ctx, std::uint64_t targe
                            const Delivery& delivery, bool top_level) {
   struct Finish {
     State& state;
+    Local<Context> ctx;
     const Delivery& delivery;
+    std::uint64_t target;
     ~Finish() {
       auto release_if_unwrapped = [&](const DataObject& object) {
         if (object.handle && state.Lookup(object.handle).IsEmpty()) bindings_release(state.session, object.handle);
@@ -385,9 +387,15 @@ const char* DeliverMessage(State& state, Local<Context> ctx, std::uint64_t targe
       release_if_unwrapped(delivery.event);
       if (delivery.objects) for (const auto& object : std::span(delivery.objects, delivery.object_count)) release_if_unwrapped(object);
       if (delivery.ports) for (const auto& object : std::span(delivery.ports, delivery.port_count)) release_if_unwrapped(object);
+      if ((delivery.flags & Delivery::ReleaseHold) && !state.vm->IsExecutionTerminating()) {
+        auto table = ctx->GetEmbedderData(state.TimerKey());
+        if (table->IsMap()) {
+          table.As<Map>()->Delete(ctx, BigInt::NewFromUnsigned(state.vm, target)).IsNothing();
+        }
+      }
       bindings_finish_message(state.session, delivery.event.handle);
     }
-  } finish{state, delivery};
+  } finish{state, ctx, delivery, target};
   if (!delivery.event.handle ||
       (!delivery.bytes && delivery.byte_count) || (!delivery.objects && delivery.object_count) ||
       (!delivery.ports && delivery.port_count)) return "invalid message delivery record";
@@ -404,7 +412,31 @@ const char* DeliverMessage(State& state, Local<Context> ctx, std::uint64_t targe
     return "could not freeze transferred ports";
   auto event = state.Wrap(ctx, delivery.event.brand, delivery.event.handle);
   if (event.IsEmpty() || event->InternalFieldCount() < 2) return "could not wrap MessageEvent";
-  if (!(delivery.flags & Delivery::Failed)) {
+  if (delivery.flags & Delivery::Utf8Text) {
+    Local<String> str;
+    if (delivery.byte_count == 0) {
+      str = String::Empty(state.vm);
+    } else if (!String::NewFromUtf8(state.vm, reinterpret_cast<const char*>(delivery.bytes),
+                                    NewStringType::kNormal, static_cast<int>(delivery.byte_count))
+                    .ToLocal(&str)) {
+      return "could not decode UTF-8 payload";
+    }
+    Local<Value> details[]{str, ports};
+    event->SetInternalField(1, Array::New(state.vm, details, 2));
+  } else if (delivery.flags & Delivery::ArrayBuffer) {
+    auto store = ArrayBuffer::NewBackingStore(state.vm, delivery.byte_count);
+    if (!store) return "could not allocate ArrayBuffer";
+    if (delivery.byte_count) std::memcpy(store->Data(), delivery.bytes, delivery.byte_count);
+    auto buf = ArrayBuffer::New(state.vm, std::shared_ptr<BackingStore>(std::move(store)));
+    Local<Value> details[]{buf, ports};
+    event->SetInternalField(1, Array::New(state.vm, details, 2));
+  } else if (delivery.flags & Delivery::NativeObject) {
+    if (delivery.object_count != 1) return "invalid native payload count";
+    auto obj = state.Wrap(ctx, delivery.objects[0].brand, delivery.objects[0].handle);
+    if (obj.IsEmpty()) return "could not wrap native payload";
+    Local<Value> details[]{obj, ports};
+    event->SetInternalField(1, Array::New(state.vm, details, 2));
+  } else if (!(delivery.flags & Delivery::Failed)) {
     Local<Value> data;
     if (!Deserialize(state, ctx, {delivery.bytes, delivery.byte_count},
                      {delivery.objects, delivery.object_count},

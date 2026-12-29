@@ -41,6 +41,7 @@ pub(crate) enum Input {
     ByteString,
     ByteRecord,
     Short,
+    ClampedShort,
     Double,
     Float,
     UnrestrictedDouble,

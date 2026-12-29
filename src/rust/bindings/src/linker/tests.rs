@@ -103,6 +103,53 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
                 CALLBACK
             );
         }
+        assert_eq!(
+            worker.slots[worker.interfaces[worker.classes["WebSocket"] as usize].slot as usize]
+                .kind,
+            DATA
+        );
+        for key in [
+            "url",
+            "readyState",
+            "bufferedAmount",
+            "extensions",
+            "protocol",
+            "binaryType",
+            "send",
+            "close",
+        ] {
+            assert_eq!(
+                worker.slots[worker_member("WebSocket", key).slot as usize].kind,
+                DATA,
+                "worker WebSocket.{key}"
+            );
+        }
+        for key in ["onopen", "onmessage", "onerror", "onclose"] {
+            assert_eq!(
+                worker.slots[worker_member("WebSocket", key).slot as usize].kind,
+                CALLBACK,
+                "worker WebSocket.{key}"
+            );
+        }
+        for key in ["CONNECTING", "OPEN", "CLOSING", "CLOSED"] {
+            assert!(
+                worker_member("WebSocket", key).slot != ABSENT
+                    || worker.interfaces[worker.classes["WebSocket"] as usize].first != ABSENT
+            );
+            let _ = worker_member("WebSocket", key);
+        }
+        assert_eq!(
+            worker.slots[worker.interfaces[worker.classes["CloseEvent"] as usize].slot as usize]
+                .kind,
+            CALLBACK
+        );
+        for key in ["wasClean", "code", "reason", "isTrusted"] {
+            assert_eq!(
+                worker.slots[worker_member("CloseEvent", key).slot as usize].kind,
+                CALLBACK,
+                "worker CloseEvent.{key}"
+            );
+        }
         let plan = link(&package, Realm::Window)?;
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         for call in plan.calls.iter().chain(&worker.calls) {
@@ -402,6 +449,22 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             ("HTMLBodyElement", "onrejectionhandled", CALLBACK),
             ("HTMLFrameSetElement", "onunhandledrejection", CALLBACK),
             ("HTMLFrameSetElement", "onrejectionhandled", CALLBACK),
+            ("WebSocket", "url", DATA),
+            ("WebSocket", "readyState", DATA),
+            ("WebSocket", "bufferedAmount", DATA),
+            ("WebSocket", "extensions", DATA),
+            ("WebSocket", "protocol", DATA),
+            ("WebSocket", "binaryType", DATA),
+            ("WebSocket", "send", DATA),
+            ("WebSocket", "close", DATA),
+            ("WebSocket", "onopen", CALLBACK),
+            ("WebSocket", "onmessage", CALLBACK),
+            ("WebSocket", "onerror", CALLBACK),
+            ("WebSocket", "onclose", CALLBACK),
+            ("CloseEvent", "wasClean", CALLBACK),
+            ("CloseEvent", "code", CALLBACK),
+            ("CloseEvent", "reason", CALLBACK),
+            ("CloseEvent", "isTrusted", CALLBACK),
         ] {
             assert_eq!(
                 plan.slots[member(iface, key).slot as usize].kind,
@@ -422,12 +485,17 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             "WheelEvent",
             "InputEvent",
             "PromiseRejectionEvent",
+            "CloseEvent",
         ] {
             assert_eq!(
                 plan.slots[interface(iface_name).slot as usize].kind,
                 CALLBACK,
                 "{iface_name}.constructor"
             );
+        }
+        assert_eq!(plan.slots[interface("WebSocket").slot as usize].kind, DATA);
+        for key in ["CONNECTING", "OPEN", "CLOSING", "CLOSED"] {
+            let _ = member("WebSocket", key);
         }
         assert_eq!(
             plan.slots[interface("HTMLElement").slot as usize].kind,

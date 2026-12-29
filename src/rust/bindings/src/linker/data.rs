@@ -3,7 +3,7 @@
 use super::{
     ABSENT, Action, Builder, Conversion as C, Declaration, Definition, Optionality, Parameter,
     Slot, Type,
-    parameters::{NULLABLE, OPTIONAL, named},
+    parameters::{NULLABLE, OPTIONAL, PERMISSIVE, named},
 };
 use crate::bridge::arguments::{Input, Inputs};
 use anyhow::{Context, Result, bail, ensure};
@@ -71,6 +71,14 @@ impl Input {
             Float => named(ty, "float") || optional_named(ty, "float"),
             UnrestrictedDouble => named(ty, "unrestricted double"),
             Short => named(ty, "unsigned short"),
+            ClampedShort => {
+                ty.kind == "named"
+                    && ty.annotations == ["Clamp"]
+                    && matches!(
+                        ty.name.as_deref(),
+                        Some("unsigned short" | "optional [Clamp] unsigned short")
+                    )
+            }
             Unsigned => named(ty, "unsigned long") || optional_named(ty, "unsigned long"),
             AsAny(_) | Json => named(ty, "any"),
             Nullable(p) => {
@@ -336,6 +344,9 @@ impl Builder<'_> {
         if let Some(pos) = shorter {
             roots[pos].flags |= SHORT_OVERLOAD;
         }
+        if action == Action::Set && matches!(inputs, [Input::Enum(..)]) {
+            roots[0].flags |= PERMISSIVE;
+        }
         slot.first = self.plan.parameters.len().try_into()?;
         slot.count = roots.len().try_into()?;
         self.plan.parameters.extend(roots);
@@ -442,8 +453,8 @@ impl Builder<'_> {
                 node.flags |= NULLABLE;
                 node
             }
-            Text | ByteString | Short | Double | Float | UnrestrictedDouble | EnforceRangeLong
-            | Long | Unsigned | UnsignedInteger | Integer | ClampedInteger => {
+            Text | ByteString | Short | ClampedShort | Double | Float | UnrestrictedDouble
+            | EnforceRangeLong | Long | Unsigned | UnsignedInteger | Integer | ClampedInteger => {
                 let mut p = leaf(if matches!(input, ByteString) {
                     C::ByteString
                 } else if matches!(input, Text) {
