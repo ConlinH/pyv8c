@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "engine_resources.h"
+#include "override.h"
 
 #if defined(_WIN32)
 #define NR_ENGINE_API __declspec(dllexport)
@@ -13,7 +14,6 @@
 // response-body lease may transfer while its allocator stays in the source DLL.
 struct EngineSession;
 using ResourceSink = void (*)(void*,const EngineResourceCommand*);
-using Sink = void (*)(void*, const char*, std::size_t);
 // Sync, host-owned Jar; neither read, write nor sink may call JS or run a loader.
 using ReadCookies = bool (*)(const void*, const char*, std::size_t, Sink, void*);
 using WriteCookies = bool (*)(const void*, const char*, std::size_t, const char*, std::size_t);
@@ -24,14 +24,6 @@ using FetchResource = bool (*)(const void*, const char*, std::size_t, const char
 // callback only wakes the owner and never calls back into the engine.
 using OwnerWake = void (*)(void*);
 using LogSink = bool (*)(void*, std::uint8_t, const char*, std::size_t);
-using Extension = int (*)(void*, const char*, std::size_t, Sink, void*);
-struct OverrideEntry {
-  // Null fixed and callback denote environment provenance only (trace).
-  const char *interface_name, *member, *kind, *fixed;
-  Extension callback;
-  void* data;
-};
-static_assert(sizeof(OverrideEntry) == 48 && offsetof(OverrideEntry, data) == 40);
 extern "C" {
 // Engine ABI has its own namespace and version, independent of the legacy Host SDK.
 // Allocated and released by Rust inside the engine DLL. The caller owns
@@ -86,6 +78,7 @@ NR_ENGINE_API bool nr_engine_resource_complete(EngineSession*,std::uint64_t,Engi
 NR_ENGINE_API std::uint64_t nr_engine_task_wait(EngineSession*) noexcept;
 NR_ENGINE_API std::int32_t nr_engine_task_run(EngineSession*, Sink, void*) noexcept;
 NR_ENGINE_API void nr_engine_interrupt(EngineSession*) noexcept;
+NR_ENGINE_API void nr_engine_drain_extensions(EngineSession*, Sink, void*) noexcept;
 NR_ENGINE_API void nr_engine_reset(EngineSession*) noexcept;
 NR_ENGINE_API void nr_engine_destroy(EngineSession*) noexcept;
 NR_ENGINE_API std::int32_t nr_engine_diagnostics(EngineSession*, bool, Sink, void*) noexcept;

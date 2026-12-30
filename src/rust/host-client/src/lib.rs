@@ -15,7 +15,7 @@ mod resource_abi;
 mod task_wait_abi;
 
 pub use operation::Operation;
-pub use overrides::{Override, in_callback};
+pub use overrides::{Override, in_callback, scope_access};
 pub use owner::{Error, InputSpec, LoadState, MouseButton, Owner};
 #[cfg(feature = "navigation")]
 pub use owner::{PageFetchBody, PageFetchSpec};

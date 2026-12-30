@@ -6,7 +6,7 @@ pyv8c 当前版本为 1.0.0b1 测试版。它是嵌入 Python 进程的浏览器
 | --- | --- |
 | 加载页面、读取 JS 结果、等待元素、点击或并发执行 | [Python API](USAGE.md) · [异步调用与取消](USAGE.md#异步调用与取消) |
 | 判断某个浏览器接口能否实际使用 | [功能范围与限制](FEATURES.md) · [未实现成员的返回值与诊断](ENVIRONMENT.md#未实现成员) |
-| 切换 Chrome 接口、设置语言与设备、覆盖单个成员 | [环境与接口配置](ENVIRONMENT.md) |
+| 切换 Chrome 接口、设置语言与设备、用固定值、Python 类或 JS 覆盖成员 | [环境与接口配置](ENVIRONMENT.md) |
 | 配置代理、设置超时、区分宿主请求与页面 Fetch | [网络传输](NETWORK.md) · [请求方式](USAGE.md#页面导航与宿主请求) · [TLS 预设](NETWORK-TLS-PRESETS.md) |
 | 保存 Cookie 和本地存储 | [会话持久化](USAGE.md#会话持久化) |
 | 排查请求、导航、事件和关闭时序 | [运行日志](LOGGING.md#框架-debug--trace) |

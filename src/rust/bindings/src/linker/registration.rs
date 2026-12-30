@@ -104,11 +104,41 @@ impl Builder<'_> {
             None => (fallback, Target::General),
         };
         slot.kind = kind;
+        // A class may only produce the interface declared by this slot. Reject
+        // ambiguous overloads instead of inferring a brand from Python input.
+        fn result_name(mut ty: &Type) -> Option<&str> {
+            while matches!(ty.kind.as_str(), "promise" | "nullable") {
+                ty = ty.inner.as_deref()?;
+            }
+            ty.name.as_deref().filter(|_| ty.kind == "named")
+        }
+        let result_name = declaration
+            .and_then(|m| match action {
+                Action::Get => result_name(&m.result),
+                Action::Method | Action::Static => {
+                    let mut results = m
+                        .overloads
+                        .iter()
+                        .map(|o| o.return_type.as_ref().and_then(result_name));
+                    let first = results.next()??;
+                    results.all(|v| v == Some(first)).then_some(first)
+                }
+                _ => None,
+            })
+            .map(|name| self.offset(name))
+            .transpose()?;
         Ok((
             slot,
             crate::Call {
                 action,
                 target,
+                result_name,
+                same_object: action == Action::Get
+                    && declaration.is_some_and(|item| {
+                        item.extended_attributes
+                            .iter()
+                            .any(|attr| attr == "SameObject")
+                    }),
                 is_static: action == Action::Static
                     || declaration.is_some_and(|item| item.is_static),
             },

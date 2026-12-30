@@ -7,8 +7,8 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 | 边界 | 声明 | 职责 |
 | --- | --- | --- |
 | 公开 SDK（16） | [host_abi.h](../../src/abi/host_abi.h)、[resource_abi.h](../../src/abi/resource_abi.h) | Browser、Profile、Page、操作票据、请求视图和回调 |
-| Host 与 Engine（`0x4e520017`） | [host.h](../../src/abi/host.h)、[engine_resources.h](../../src/abi/engine_resources.h) | 会话、执行、导航、调度与资源交接 |
-| 绑定计划（19） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约（含 `Parameter::Promise`、`LoadStep::Effect`、`Positional` `Number` 转换） |
+| Host 与 Engine（`0x4e52001b`） | [host.h](../../src/abi/host.h)、[engine_resources.h](../../src/abi/engine_resources.h) | 会话、执行、导航、调度与资源交接 |
+| 绑定计划（21） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约（含 `Parameter::Promise`、`LoadStep::Effect`、`Positional` `Number` 转换） |
 | 引擎内数据与动作 | [data.h](../../src/abi/data.h)、[effects.h](../../src/abi/effects.h) | 转换输入、包装结果、执行回调、帧动作、宏任务效果与 Promise 拒绝钩子 |
 | 引擎内 Trace | [trace.h](../../src/abi/trace.h) | 过滤掩码和同步借用的调用快照 |
 
@@ -49,6 +49,8 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 - `HostReply` 数据属于生成它的 SDK。读取后必须通过 `nr_reply_free()` 恰好释放一次，不得用 Python、Rust 或另一个 CRT 的 allocator 释放。
 - 回调参数及输出必须按长度读取，不能依赖 NUL 结尾。零长度 buffer 按结构契约处理。
 - Runtime/Engine opaque pointer 必须在使用期间存活；close 后销毁，禁止与 destroy 并发访问。owner 检查不能修复悬空指针。
+- [覆盖调用](../../src/abi/override.h)中 `OverrideEntry` 为 56 字节。Engine 注册时复制脚本和固定值，借用由宿主会话持有的单一回调指针和数据，直至会话销毁。Python 类成员在 owner 栈上借用 access 和 frame；独立的原生 SDK 回调只收发 JSON，不获取访问能力。V8 Local 表只存在于当前调用栈。Rust 在当前线程发布唯一票据，进入 JS 时暂时撤销它，回调返回或异常时销毁。禁止把 frame、操作函数或对象引用放进异步任务。公开 SDK 的 JSON 回调 ABI 不变。
+- 类扩展的登记标记由 Rust 解析，区分构造后初始化、实例调用和静态方法。跨层传递的是接收者 ID 与调用期值，不传 Python 实例。原始成员调用仍使用 IDL 的接收者和参数转换。Rust 在包装器释放或 Realm 退役时收集 ID，owner 在执行边界通过 `nr_engine_drain_extensions` 取走整批并用保留票据 0 通知宿主清理。Page 关闭时解除剩余引用；批量关闭时，等最外层关闭锁释放后才销毁 Python 扩展对象。V8 弱回调不调用 Python。直接调用可调用对象与调用其原型方法可复用同一原生槽位，递归检查单独标识入口。BigInt 使用带符号十六进制值，不借用 V8 引用或调整 Python 整数限制。
 - [PyO3 回调表](../../src/rust/pyv8c/src/callbacks.rs)只在主解释器扩展内持有回调引用。显式覆盖、loader、interceptor 和异步完成通知的闭包持有不可复制的 CallbackId。调用时先附加解释器，在锁内取本地引用，解锁后才执行 Python 或格式化异常。闭包销毁时撤销 ID，在锁外释放引用，包含取消和提交失败。
 - JS/V8 Handle、Context、Python object 不跨线程。跨线程只交付 bytes、字符串、ID、ticket、deadline 和取消通知。
 - 宿主请求只发布一次完成结果。`Operation::result_ref` 在操作存活期间借用不可变响应，PyO3 和 SDK 在各自的返回边界复制；取消、超时或释放某个等待者不能移动其他等待者的结果。
@@ -57,7 +59,7 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 ### 接收者、访问控制与包装器
 
 - `ServiceInput` 中的 UTF-16 由本次 C++ 调用帧持有，节点只传包装器 ID。转换可能重入 JS，不能在转换期间持有 Rust 的树借用。Rust 按计划重新校验标签与对象归属。返回文本在下次服务调用前复制到 V8，构造或抛出对象时由包装器接管句柄。
-- `nr_engine_catalog_idl` 一次校验输入并返回版本和可覆盖槽位，字节仅在 sink 内有效。Host 按 Browser 保存只读目录，首次按名查询时构造索引。环境覆盖在 Profile 冻结时已生效，`fixed` 与 `callback` 同为空仅标记 Trace 来源，由 Rust 校验所属槽位；实际读取仍走原生 getter。
+- `nr_engine_catalog_idl` 一次校验输入并返回版本和可覆盖槽位，字节仅在 sink 内有效。Host 按 Browser 保存只读目录，首次按名查询时构造索引。环境覆盖在 Profile 冻结时已生效，无固定值、回调或脚本的条目仅标记 Trace 来源，由 Rust 校验所属槽位；实际读取仍走原生 getter。
 - `Slot.access` 标明普通调用、同源限定和允许跨源调用。`bindings_remote_keys` 按接口借出只读的 `RemoteProperty` 数组，随绑定计划销毁。`bindings_remote` 按操作、目标 Realm 和属性返回一条 32 字节描述，拒绝时不输出任何目标数据。V8 函数模板仅保存槽位，在调用方 Context 中物化，实际接收者每次重验。`bindings_access_error` 将异常句柄交给调用方包装器。`bindings_service` 对需要转换实参的受保护操作额外传递发起调用的 Realm ID，Rust 据此复核导航权限。
 - `bindings_index` 和 `bindings_named` 在 `read=false` 时只查询存在性及访问异常。`bindings_set_named` 复用 `ServiceInput` 与 `ServiceReply`。`AllKeys` 允许新建属性，其他写入先查询名称是否受支持。转换完成后提交名称和 UTF-16、null 或表示删除的 `Missing`。Rust 在转换后重新检查有效性，处理写入、异常和观察者引用边。
 - `ServiceReply.links` 是 Rust 会话借出的 `ObjectLink` 数组，下一次服务或集合查询前由 C++ 同步消费，不跨回调保留。Rust 选择节点所属分组、集合根和同一对象关系，V8 以堆内引用实现。静态列表按「列表、组件根」统计成员数，移动时只增量发送首个成员的 `Retain` 和最后一个成员的 `Release`，先保活新根再断开旧边。GC 弱回调只释放句柄，不重写待消费的边。

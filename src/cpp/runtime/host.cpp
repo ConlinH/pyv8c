@@ -65,8 +65,7 @@ struct EngineSession {
       bindings.Environment(environment ? environment : "", profile);
     for (std::size_t i = 0; i < count; ++i) {
       const auto &e = entries[i];
-      bindings.Override(e.interface_name, e.member, e.kind, e.fixed, e.callback,
-                        e.data);
+      bindings.Override(e);
     }
   }
   pyv8c::Realm &Current() {
@@ -78,7 +77,7 @@ struct EngineSession {
   }
 };
 
-std::uint32_t nr_engine_abi() noexcept { return 0x4e520017U; }
+std::uint32_t nr_engine_abi() noexcept { return 0x4e52001bU; }
 
 std::int32_t nr_engine_initialize(const char *directory) noexcept {
   if (!directory)
@@ -284,6 +283,9 @@ std::int32_t nr_engine_input(EngineSession *session, const char *command,
 // Only this operation is allowed off-owner, protected by the current JS ticket.
 void nr_engine_interrupt(EngineSession *session) noexcept {
   session->vm->TerminateExecution();
+}
+void nr_engine_drain_extensions(EngineSession* session, Sink sink, void* out) noexcept {
+  pyv8c::bridge::bindings_drain_extensions(session->bindings.session(), sink, out);
 }
 void nr_engine_reset(EngineSession *session) noexcept {
   session->vm->CancelTerminateExecution();

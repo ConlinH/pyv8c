@@ -54,7 +54,7 @@ MaybeLocal<Function> FunctionFor(State& state, const Row& row, Id slot) {
     auto name = state.Text(row.name);
     if (slot == row.getter) name = String::Concat(vm, String::NewFromUtf8Literal(vm, "get "), name);
     if (slot == row.setter) name = String::Concat(vm, String::NewFromUtf8Literal(vm, "set "), name);
-    auto fn = FunctionTemplate::New(vm, State::Call, Integer::NewFromUnsigned(vm, slot), {},
+    auto fn = FunctionTemplate::New(vm, state.Callback(slot), Integer::NewFromUnsigned(vm, slot), {},
                                     slot == row.setter ? 1 : row.length, ConstructorBehavior::kThrow);
     fn->SetClassName(name);
     entry.Reset(vm, fn);

@@ -1,8 +1,6 @@
 name: Build and test abi3 wheels
 
 on:
-  push:
-    branches: [validation/x0-v8-sdk, pyv8c-rust]
   workflow_dispatch:
 
 permissions:

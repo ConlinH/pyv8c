@@ -6,7 +6,9 @@ import json
 import os
 import threading
 import weakref
+from collections import Counter
 from concurrent.futures import Executor
+from contextlib import contextmanager
 from enum import Enum, auto
 from os import PathLike
 from pathlib import Path
@@ -34,8 +36,8 @@ from .network import (
     _prepare_request_payload,
 )
 from .operation import OperationHandle
+from .overrides import Overrides as _Overrides
 from .trace import TraceConfig, TraceReader, TraceReport, _resolve, _toggle
-from .web_api_overrides import WebAPIOverrides
 
 __all__ = [
     "OperationHandle",
@@ -51,7 +53,6 @@ __all__ = [
     "Transport",
     "TLSOptions",
     "CipherSuites",
-    "WebAPIOverrides",
     "TraceConfig",
     "TraceReader",
     "TraceReport",
@@ -90,6 +91,26 @@ def _attempt_all(actions):
                 failure.add_note(f"Additional close failure: {error}")
     if failure is not None:
         raise failure
+
+
+_closing_scope = threading.local()
+
+
+@contextmanager
+def _closing_tree(lock):
+    # Browser -> Profile -> Page close on one thread. User destructors may
+    # re-enter any ancestor, so release their roots outside the outermost lock.
+    roots = getattr(_closing_scope, "roots", None)
+    outer = roots is None
+    if outer:
+        _closing_scope.roots = roots = []
+    try:
+        with lock:
+            yield roots
+    finally:
+        if outer:
+            del _closing_scope.roots
+            roots.clear()
 
 
 def _close_all(items):
@@ -159,8 +180,8 @@ class Browser:
         raw = (default if idl_path is None else Path(idl_path)).read_bytes()
         self._idl = _pyv8c.FrozenIdl(raw)
         self._version = self._idl.version
-        self._overrides = _input(environment)
-        self._environment = _pyv8c.Environment(self._version, self._overrides)
+        self._environment_input = _input(environment)
+        self._environment = _pyv8c.Environment(self._version, self._environment_input)
         self._default: Profile | None = None
         self._profiles: weakref.WeakSet[Profile] | set[Profile] = weakref.WeakSet()
         self._state = _State.OPEN
@@ -257,7 +278,7 @@ class Browser:
 
     def close(self) -> None:
         _pyv8c.guard()
-        with self._closing:
+        with _closing_tree(self._closing):
             if self.closed:
                 # The native writer caches its terminal result for every closer.
                 if self._logs is not None:
@@ -327,7 +348,9 @@ class Profile:
         self._environment = (
             browser._environment
             if environment is None
-            else _pyv8c.Environment(browser.idl_version, browser._overrides, _input(environment))
+            else _pyv8c.Environment(
+                browser.idl_version, browser._environment_input, _input(environment)
+            )
         )
         self._lock = threading.RLock()
         self._network: _pyv8c.Network | None
@@ -343,7 +366,7 @@ class Profile:
         else:
             self._network = None
         try:
-            self.web_api_overrides = WebAPIOverrides(self)
+            self.overrides = _Overrides(self)
             self._cookies = Cookies(self, self._require_network)
             self._state = _State.OPEN
             self._closing = threading.Lock()
@@ -443,16 +466,21 @@ class Profile:
             self._pages.add(page)
         return page
 
-    def _active_pages(self):
+    def unimplemented(self, *, reset: bool = False) -> dict[str, int]:
+        """Count unimplemented IDL calls across active pages, optionally resetting each page."""
         _pyv8c.guard()
         with self._lock:
             if self._closed:
                 raise _closed("Profile")
-            return list(self._pages)
+            pages = list(self._pages)
+        counts: Counter[str] = Counter()
+        for page in pages:
+            counts.update(json.loads(page._page.diagnostics(reset)))
+        return dict(counts)
 
     def close(self) -> None:
         _pyv8c.guard()
-        with self._closing:
+        with _closing_tree(self._closing) as roots:
             with self._lock:
                 if self._state is _State.CLOSED:
                     return
@@ -480,8 +508,9 @@ class Profile:
                 network.release_persistence()
             with self._lock:
                 self._network = None
+                roots.append(self._hooks)
                 self._hooks = (None, None)
-                self.web_api_overrides._close()
+                self.overrides._close(roots)
                 self._state = _State.CLOSED
             _lifecycle(self.browser, "profile.closed", python_object=id(self))
 
@@ -610,10 +639,11 @@ class Page:
         self._trace = _resolve(trace, profile._trace)
         if self._trace is not None:
             profile.browser._ensure_trace_logging()
+        entries, self._extensions = profile.overrides._snapshot()
         self._page = _pyv8c.NativePage(
             profile.browser._idl,
             profile._environment,
-            profile.web_api_overrides._snapshot(),
+            entries,
             profile._network,
             self._trace._command() if self._trace is not None else None,
             profile.browser._logs._native if profile.browser._logs is not None else None,
@@ -940,7 +970,7 @@ class Page:
 
     def close(self) -> None:
         _pyv8c.guard()
-        with self._closing:
+        with _closing_tree(self._closing) as roots:
             with self._lock:
                 if self._state is _State.CLOSED:
                     return
@@ -956,3 +986,5 @@ class Page:
             _lifecycle(self.profile.browser, "page.closed", python_object=id(self))
             with self.profile._lock:
                 self.profile._pages.discard(self)
+            if self._extensions is not None:
+                self._extensions.close(roots)

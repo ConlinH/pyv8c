@@ -1,5 +1,6 @@
 #pragma once
 #include "bridge.h"
+#include "override.h"
 #include <trace.h>
 #include "bridge/bindings.h"
 #include <v8.h>
@@ -64,13 +65,17 @@ struct State {
   std::span<const Member> Members(const Interface& type) const {
     return {view.members + type.first, type.count};
   }
+  struct Override;
   static void Call(const Info&);
+  static void CallOverride(const Info&);
+  static void CallInstance(const Info&);
+  v8::FunctionCallback Callback(Id slot) const;
   bool IllegalCall(Id index, const Info& info) const {
     const auto& type = view.interfaces[view.slots[index].owner];
     return info.IsConstructCall() ? type.call_slot == index : type.slot == index;
   }
-  void Invoke(Id, const Info&);
-  void Observe(Id, const Info&);
+  void Invoke(Id, const Info&, const Override* = nullptr);
+  void Observe(Id, const Info&, const Override*);
   void AttachProperties(v8::Local<v8::ObjectTemplate>, Id);
   void ProbeProperty(v8::Local<v8::Context>, v8::Local<v8::Object>, Id, TraceProperty::Kind,
                      v8::Local<v8::String>, v8::Local<v8::Value>, bool) noexcept;
@@ -100,10 +105,14 @@ struct State {
   v8::MaybeLocal<v8::Array> StringList(v8::Local<v8::Context>, const ServiceReply&);
   struct Override {
     std::string fixed;
-    Bindings::Fn callback;
+    Extension callback;
     void* data;
+    enum Flags : std::uint8_t { Class = 1, Initialize = 2, CallableObject = 4, Static = 8 };
+    std::string script;
+    std::uint8_t flags;
+    bool Callable() const { return callback || !script.empty(); }
   };
-  std::unordered_map<Id, Override> overrides;
+  std::unordered_map<Id, Override> overrides, instance_calls;
   void InvokeOverride(Id, const Override&, const Info&);
   void ReturnPromise(const Info&, v8::Local<v8::Value>, bool reject);
   std::uint64_t Unwrap(v8::Local<v8::Object>);

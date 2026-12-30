@@ -10,7 +10,7 @@
 
 [![Windows / Linux / macOS](https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-2563eb)](docs/USAGE.md) [![CPython 3.11–3.15](https://img.shields.io/badge/CPython-3.11--3.15-3974a5)](docs/USAGE.md) [![Chrome IDL 145 / 154](https://img.shields.io/badge/Chrome_IDL-145%20%7C%20154-147d71)](idls/) [![MIT](https://img.shields.io/badge/license-MIT-178550)](LICENSE)
 
-[快速开始](#快速开始) · [Chrome 接口与环境](#chrome-接口与环境) · [TLS 与代理](#tls-与代理) · [并发与隔离](#并发与隔离) · [性能实测](#性能实测) · [Web API Trace](#web-api-trace) · [完整文档](docs/README.md)
+[快速开始](#快速开始) · [Chrome 接口与环境](#chrome-接口与环境) · [用 Python 实现 Web 对象](#用-python-实现-web-对象) · [TLS 与代理](#tls-与代理) · [并发与隔离](#并发与隔离) · [性能实测](#性能实测) · [Web API Trace](#web-api-trace) · [完整文档](docs/README.md)
 
 </div>
 
@@ -51,6 +51,7 @@ Python 提供同步和 `asyncio` 两套 API，V8 执行 JavaScript，Rust 管理
 | 运行页面脚本 | HTML 解析、DOM 查询与修改、事件、Promise、定时器、ES 模块、iframe 和经典 DedicatedWorker |
 | 切换 Chrome 接口 | 用版本化 IDL 安装构造器、原型链、属性描述符和方法签名 |
 | 定制浏览器环境 | 按 Profile 覆盖语言、插件、设备参数、屏幕与视口，隔离 Cookie 和同源存储 |
+| 快速验证 Web API | 用 Python 类为当前 Profile 补齐属性和方法，直接在页面脚本中验证，无需重新编译 Rust 或等待发版 |
 | 控制网络请求 | 页面导航、Fetch、异步 XHR、请求拦截、TLS 预设和代理 |
 | 并发运行页面 | 独立顶层页面分别使用自己的执行线程和 V8 Isolate |
 | 排查脚本差异 | 用 Web API Trace 查看属性读写、方法调用、异常和源码位置 |
@@ -59,12 +60,13 @@ Python 提供同步和 `asyncio` 两套 API，V8 执行 JavaScript，Rust 管理
 
 ## Chrome 接口与环境
 
-`Browser` 创建时确定接口版本。页面能访问哪些接口、读到哪些环境值，以及怎样建立网络连接，可以分别配置：
+`Browser` 创建时确定接口版本。接口形态、环境值、成员行为和网络连接可以分别配置。
 
 | 配置 | 控制内容 | 使用方式 |
 | --- | --- | --- |
 | [IDL](idls/) | 构造器、原型及成员的暴露与形态 | `Browser(idl_path=...)` |
 | [Environment](envs/) | 语言、硬件、屏幕等浏览器属性值 | `Browser(environment=...)` 或 `browser.new_profile(environment=...)` |
+| [Overrides](#用-python-实现-web-对象) | 为已暴露的成员指定固定值、Python 类实现或 JavaScript 函数 | `profile.overrides` |
 | [Transport](docs/NETWORK.md) | TLS、代理及超时 | `Browser(transport=...)` 或 `browser.new_profile(transport=...)` |
 
 在仓库根目录运行以下代码，比较同一个 JavaScript 表达式在两套 Chrome 接口下的结果：
@@ -92,6 +94,46 @@ for version in ("145.0.7632.162", "154.0.8030.0"):
 | 函数、getter、setter 的名称和参数长度 | 9,022 / 9,022 | 9,382 / 9,382 |
 
 这是**接口形态**对照。切换 IDL 不会更换 V8 引擎，已经暴露的成员也可能仍是占位。查看[已实现行为与限制](docs/FEATURES.md)、[如何生成其他版本](docs/development/IDL.md)和[如何复测](tests/chrome/README.md)。
+
+## 用 Python 实现 Web 对象
+
+页面脚本依赖的 Web API 只有接口定义，暂时缺少实现？可以先用 `WebAPI` 子类补上脚本实际调用的几个成员。**改完 Python 代码，重新运行脚本就能验证，无需编译 Rust、重新打包或等待 pyv8c 发版。**
+
+例如，页面会调用 `navigator.gpu.getPreferredCanvasFormat()` 选择像素格式。用两个 Python 类就能离线验证这段逻辑，同时检查页面拿到的对象是否具有 `GPU` 原型，以及重复读取时是否仍是同一个对象。
+
+```python
+from pyv8c import Browser, WebAPI
+
+
+class Navigator(WebAPI):
+    @property
+    def gpu(self):
+        return GPU()
+
+
+class GPU(WebAPI):
+    def getPreferredCanvasFormat(self):
+        return "bgra8unorm"
+
+
+with Browser() as browser, browser.new_profile() as profile:
+    profile.overrides.register(Navigator, GPU)
+    page = profile.new_page()
+    page.set_content("<canvas></canvas>", url="https://example.test/")
+    print(page.evaluate_json("""[
+        navigator.gpu.getPreferredCanvasFormat(),
+        navigator.gpu instanceof GPU,
+        navigator.gpu === navigator.gpu
+    ]"""))
+```
+
+```text
+['bgra8unorm', True, True]
+```
+
+把返回值改为 `"rgba8unorm"`，就能测试页面对另一种格式的处理。示例只模拟格式查询，不执行 GPU 运算。pyv8c 根据 IDL 保持对象原型和身份。
+
+在 Profile 首次建页前登记，覆盖只对该 Profile 的页面和 iframe 生效。未覆盖的原生成员继续直接执行，不经过 Python。只改固定值可用 `configure()`，需要在 V8 中运行函数可用 `javascript()`。更多示例见[返回真实 DOM 节点、调用原生方法和维护实例状态](docs/ENVIRONMENT.md#显式覆盖-web-api)。
 
 ## TLS 与代理
 

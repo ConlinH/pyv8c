@@ -7,6 +7,7 @@ impl Session {
         let Some((cleanup, effects)) = self.objects.detach(id) else {
             return;
         };
+        self.extensions.release(id);
         if effects {
             self.effects.release(id);
         }
@@ -46,6 +47,7 @@ impl Session {
         runtime_log!(Reporter::for_session(self), 1, "realm.retiring", {"realm":realm});
         self.messages
             .retire_with_hub(realm, &self.storage.profile.broadcast);
+        self.extensions.retire(realm);
         self.storage.retire(realm, &mut self.objects);
         self.performance.retire(realm);
         self.crypto.retire(realm);

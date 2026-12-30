@@ -295,16 +295,17 @@ void State::ProbeProperty(v8::Local<v8::Context> ctx, v8::Local<v8::Object> hold
   }
 }
 
-void State::Observe(Id index, const Info& info) {
+void State::Observe(Id index, const Info& info, const Override* entry) {
   auto ctx = vm->GetCurrentContext();
   auto target = TraceInput::Linked;
   if (IllegalCall(index, info))
     target = TraceInput::IllegalConstructor;
-  else if (auto entry = overrides.find(index); entry != overrides.end())
-    target = entry->second.callback ? TraceInput::Callback : TraceInput::Fixed;
-  const auto mask = trace_slots ? trace_slots[index] : 0x0f;
-  const bool exceptions_only = mask & (0x10u << target);
-  if (!exceptions_only && !(mask & (1u << target))) return Invoke(index, info);
+  else if (entry)
+    target = !entry->script.empty() ? TraceInput::JavaScript
+             : entry->Callable() ? TraceInput::Callback : TraceInput::Fixed;
+  const auto mask = trace_slots ? trace_slots[index] : 0x1f;
+  if (!(mask & (1u << target))) return Invoke(index, info, entry);
+  const bool exceptions_only = mask & 0x80;
   TraceInput in{};
   in.slot = index;
   in.target = target;
@@ -316,7 +317,7 @@ void State::Observe(Id index, const Info& info) {
     } catch (...) {
       // A failed source preview must never skip or retry the binding.
     }
-    if (!selected) return Invoke(index, info);
+    if (!selected) return Invoke(index, info, entry);
   }
 
   if (!exceptions_only && (trace_filters & 4)) {
@@ -343,7 +344,7 @@ void State::Observe(Id index, const Info& info) {
       ~Depth() { --count; }
     } depth{trace_depth};
     ++trace_depth;
-    Invoke(index, info);
+    Invoke(index, info, entry);
   }
   if (exceptions_only && !caught.HasCaught()) return;
   if (!caught.HasTerminated() && !vm->IsExecutionTerminating()) {

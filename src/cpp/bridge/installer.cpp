@@ -29,9 +29,9 @@ struct Installation {
     return Text(offset);
   }
   TemplateFn FunctionFor(const Member& m, bool setter = false) {
-    auto data = Integer::NewFromUnsigned(vm, setter ? m.setter : m.slot);
-    auto fn =
-        FunctionTemplate::New(vm, State::Call, data, {}, setter ? 1 : m.length, ConstructorBehavior::kThrow);
+    const Id slot = setter ? m.setter : m.slot;
+    auto fn = FunctionTemplate::New(vm, state.Callback(slot), Integer::NewFromUnsigned(vm, slot),
+                                    {}, setter ? 1 : m.length, ConstructorBehavior::kThrow);
     auto name = Text(m.name);
     if (m.kind == Kind::Accessor) {
       auto prefix = setter ? String::NewFromUtf8Literal(vm, "set ") : String::NewFromUtf8Literal(vm, "get ");
@@ -47,7 +47,7 @@ struct Installation {
     const auto& row = view.interfaces[i];
     auto fn = row.slot == absent
                   ? FunctionTemplate::New(vm)
-                  : FunctionTemplate::New(vm, State::Call, Integer::NewFromUnsigned(vm, row.slot));
+                  : FunctionTemplate::New(vm, state.Callback(row.slot), Integer::NewFromUnsigned(vm, row.slot));
     if (row.shape == Shape::Callback)
       fn->RemovePrototype();
     else if (row.prototype_flags == 7)
@@ -58,8 +58,11 @@ struct Installation {
     auto instance = fn->InstanceTemplate();
     // Wrapper identity and V8-visible reachability edges respectively.
     instance->SetInternalFieldCount(2);
-    if (row.call_slot != absent)
-      instance->SetCallAsFunctionHandler(State::Call, Integer::NewFromUnsigned(vm, row.call_slot));
+    if (row.call_slot != absent) {
+      // The instance and a prototype method can share an underlying native slot.
+      auto call = state.instance_calls.contains(row.call_slot) ? State::CallInstance : State::Call;
+      instance->SetCallAsFunctionHandler(call, Integer::NewFromUnsigned(vm, row.call_slot));
+    }
     if (row.instance_flags & Interface::Undetectable) instance->MarkAsUndetectable();
     if (row.instance_flags & Interface::CheckAccess) state.Protect(instance, i);
     if (row.indexed || (state.trace_probes && state.trace_probes[i]))

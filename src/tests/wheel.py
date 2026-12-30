@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from pyv8c import Browser, LogConfig, NativeError, Response, _pyv8c
+from pyv8c import Browser, LogConfig, NativeError, Response, WebAPI, _pyv8c
 from pyv8c.async_api import Browser as AsyncBrowser
 
 
@@ -153,11 +153,13 @@ def check_evaluate_contracts():
             profile = browser.new_profile()
             entered, release = threading.Event(), threading.Event()
 
-            @profile.web_api_overrides.method("Document", "hasFocus")
-            def focus():
-                entered.set()
-                assert release.wait(5)
-                return True
+            class Document(WebAPI):
+                def hasFocus(self):
+                    entered.set()
+                    assert release.wait(5)
+                    return True
+
+            profile.overrides.register(Document)
 
             page = profile.new_page()
             active = pool.submit(page.evaluate, "document.hasFocus()", timeout=None)
@@ -195,7 +197,7 @@ def check_evaluate_contracts():
 def check_override_contracts():
     with Browser() as browser:
         profile = browser.new_profile()
-        overrides = profile.web_api_overrides
+        overrides = profile.overrides
         try:
             overrides.configure(
                 {"Navigator.vendor": "must roll back", "Navigator.hardwareConcurrency": -1}
@@ -241,21 +243,32 @@ def check_override_contracts():
             profile2 = browser.new_profile(
                 loader=lambda request: observed.append(request.headers) or Response(200)
             )
-            profile2.web_api_overrides.configure({"Navigator.language": "de-DE"})
+            profile2.overrides.configure({"Navigator.language": "de-DE"})
             page2 = profile2.new_page()
             page2.request("https://fixture.invalid/header")
             headers = dict(observed[-1])
             assert headers["accept-language"] == "de-DE"
 
         try:
-            profile.web_api_overrides.method("Document", "notARealMethod", lambda: None)
+
+            class Document(WebAPI):
+                def notARealMethod(self):
+                    return None
+
+            with browser.new_profile() as invalid:
+                invalid.overrides.register(Document)
         except NativeError:
             pass
         else:
             raise AssertionError("Unknown override was accepted")
 
         profile3 = browser.new_profile()
-        profile3.web_api_overrides.method("Document", "hasFocus", lambda: "x" * (1024 * 1024 + 1))
+
+        class Document(WebAPI):
+            def hasFocus(self):
+                return "x" * (1024 * 1024 + 1)
+
+        profile3.overrides.register(Document)
         try:
             profile3.new_page().evaluate("document.hasFocus()")
         except NativeError as error:
@@ -267,17 +280,21 @@ def check_override_contracts():
 def check_callbacks():
     with Browser() as browser:
         profile = browser.new_profile()
-        overrides = profile.web_api_overrides
+        overrides = profile.overrides
         overrides.configure({"Navigator.vendor": "local", "AudioContext.baseLatency": 0.25})
-        overrides.method("Document", "requestStorageAccess", lambda: "custom")
 
-        @overrides.getter("Document", "title")
-        def title():
-            return "示例"
+        class Document(WebAPI):
+            def requestStorageAccess(self):
+                return "custom"
 
-        @overrides.method("Document", "hasFocus")
-        def focus():
-            page.evaluate("1")
+            @property
+            def title(self):
+                return "示例"
+
+            def hasFocus(self):
+                page.evaluate("1")
+
+        overrides.register(Document)
 
         page = profile.new_page()
         assert page.evaluate("document.title + navigator.vendor") == "示例local"
@@ -290,21 +307,24 @@ def check_callbacks():
             assert (
                 current.evaluate("document.createRange() === undefined && document.title") == "示例"
             )
-        assert overrides.diagnostics(reset=True) == {"Document.createRange.method": 2}
-        assert overrides.diagnostics() == {}
+        assert profile.unimplemented(reset=True) == {"Document.createRange.method": 2}
+        assert profile.unimplemented() == {}
         assert page.evaluate("new AudioContext().baseLatency") == "0.25"
         page.evaluate("document.requestStorageAccess().then(v => globalThis.custom = v)")
         assert page.evaluate("custom") == "custom"
-        assert overrides.diagnostics() == {"AudioContext.constructor": 1}
+        assert profile.unimplemented() == {"AudioContext.constructor": 1}
 
         # A registered callback may close over its page. Only Python owns that
         # cycle, so an otherwise unreferenced Profile must be collectible.
         def cycle():
             isolated = browser.new_profile()
 
-            @isolated.web_api_overrides.getter("Document", "title")
-            def title():
-                return "alive" if target.profile is isolated else "lost"
+            class Document(WebAPI):
+                @property
+                def title(self):
+                    return "alive" if target.profile is isolated else "lost"
+
+            isolated.overrides.register(Document)
 
             target = isolated.new_page()
             assert target.evaluate("document.title") == "alive"
@@ -478,11 +498,15 @@ def check_data_objects():
         assert page.evaluate("fileLog.join()") == "1,2,€"
 
         profile = browser.new_profile()
-        profile.web_api_overrides.method("Blob", "text", lambda: "override")
 
-        @profile.web_api_overrides.method("Blob", "bytes")
-        def reject():
-            raise ValueError("rejection")
+        class Blob(WebAPI):
+            def text(self):
+                return "override"
+
+            def bytes(self):
+                raise ValueError("rejection")
+
+        profile.overrides.register(Blob)
 
         page = profile.new_page()
         assert (
@@ -502,15 +526,17 @@ def check_dom_events():
         profile = browser.new_profile()
         queued, stale = threading.Event(), threading.Event()
 
-        @profile.web_api_overrides.getter("Document", "title")
-        def signal():
-            queued.set()
-            return ""
+        class Document(WebAPI):
+            @property
+            def title(self):
+                queued.set()
+                return ""
 
-        @profile.web_api_overrides.method("Document", "hasFocus")
-        def unexpected():
-            stale.set()
-            return False
+            def hasFocus(self):
+                stale.set()
+                return False
+
+        profile.overrides.register(Document)
 
         page = profile.new_page()
         sync = page.evaluate("""
@@ -601,11 +627,13 @@ def check_timers():
         tick = threading.Event()
         calls = []
 
-        @profile.web_api_overrides.method("Document", "hasFocus")
-        def notify():
-            calls.append(1)
-            tick.set()
-            return True
+        class Document(WebAPI):
+            def hasFocus(self):
+                calls.append(1)
+                tick.set()
+                return True
+
+        profile.overrides.register(Document)
 
         page = profile.new_page()
         origin = float(
@@ -653,12 +681,15 @@ def check_messaging():
     with Browser() as browser:
         profile = browser.new_profile()
 
-        @profile.web_api_overrides.getter("Document", "title")
-        def notify():
-            nonlocal calls
-            calls += 1
-            completed.set()
-            return ""
+        class Document(WebAPI):
+            @property
+            def title(self):
+                nonlocal calls
+                calls += 1
+                completed.set()
+                return ""
+
+        profile.overrides.register(Document)
 
         page = profile.new_page()
         result = page.evaluate("""
@@ -747,10 +778,13 @@ def check_messaging():
         profile.close()
         profile = browser.new_profile(loader=load)
 
-        @profile.web_api_overrides.getter("Document", "title")
-        def notify_worker():
-            completed.set()
-            return ""
+        class Document(WebAPI):
+            @property
+            def title(self):
+                completed.set()
+                return ""
+
+        profile.overrides.register(Document)
 
         page = profile.new_page()
         page.goto("https://fixture.invalid/start")
@@ -916,10 +950,12 @@ def check_navigation():
             with Browser(environment={"navigator": {"language": "fr"}}) as browser:
                 profile = browser.new_profile()
 
-                @profile.web_api_overrides.method("Document", "hasFocus")
-                def resume_navigation():
-                    redirect.set()
-                    return True
+                class Document(WebAPI):
+                    def hasFocus(self):
+                        redirect.set()
+                        return True
+
+                profile.overrides.register(Document)
 
                 page = profile.new_page()
                 assert json.loads(
@@ -1055,6 +1091,9 @@ async def check_async():
         profile = await browser.new_profile()
         page = await profile.new_page()
         assert await page.evaluate("1 + 1") == "2"
+        await page.evaluate("document.createRange()")
+        assert await profile.unimplemented(reset=True) == {"Document.createRange.method": 1}
+        assert await profile.unimplemented() == {}
         if hasattr(_pyv8c, "Network"):
             new = await browser.new_profile(loader=lambda _: Response(200, b"loaded"))
             active = await new.new_page()
@@ -1090,11 +1129,13 @@ async def check_async():
             unblock = threading.Event()
             profile = sync_browser.new_profile()
 
-            @profile.web_api_overrides.method("Document", "hasFocus")
-            def focus():
-                loop.call_soon_threadsafe(entered.set)
-                unblock.wait(5)
-                return True
+            class Document(WebAPI):
+                def hasFocus(self):
+                    loop.call_soon_threadsafe(entered.set)
+                    unblock.wait(5)
+                    return True
+
+            profile.overrides.register(Document)
 
             shared = profile.new_page().submit("document.hasFocus()")
             skipped = asyncio.create_task(shared.wait())

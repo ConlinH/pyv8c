@@ -46,22 +46,39 @@ fn guard() -> PyResult<()> {
     Ok(())
 }
 
-type Input = (String, String, String, Option<String>, Option<Py<PyAny>>);
-fn process_override((interface, member, kind, fixed, callback): Input) -> PyResult<Override> {
-    match (fixed, callback) {
-        (Some(_), None) if Effective::supports(&interface, &member) => {
+#[pyfunction]
+fn _override_access(py: Python<'_>, ticket: u64, request: String) -> PyResult<String> {
+    py.detach(move || host::scope_access(ticket, &request))
+        .map_err(pyo3::exceptions::PyReferenceError::new_err)
+}
+
+type Input = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<Py<PyAny>>,
+    Option<String>,
+);
+fn process_override(
+    (interface, member, kind, fixed, callback, script): Input,
+) -> PyResult<Override> {
+    match (fixed, callback, script) {
+        (Some(_), None, None) if Effective::supports(&interface, &member) => {
             Ok(Override::environment(interface, member, kind)?)
         }
-        (Some(json), None) => Ok(Override::fixed(interface, member, kind, json)?),
-        (None, Some(callback)) => {
+        (Some(json), None, None) => Ok(Override::fixed(interface, member, kind, json)?),
+        (None, None, Some(source)) => Ok(Override::script(interface, member, kind, source)?),
+        (None, Some(callback), None) if kind.starts_with("class_") => {
             let id = CallbackId::register(callback)?;
-            Ok(Override::callback(interface, member, kind, move |args| {
-                id.invoke(|callback| callback.call1((args,))?.extract())
-            })?)
+            Ok(Override::class_member(
+                interface,
+                member,
+                kind,
+                move |ticket, args| id.invoke(|callback| callback.call1((ticket, args))?.extract()),
+            )?)
         }
-        _ => Err(NativeError::new_err(
-            "Expected either a value or a callback",
-        )),
+        _ => Err(NativeError::new_err("Invalid Web API override target")),
     }
 }
 
@@ -79,6 +96,9 @@ impl FrozenIdl {
     #[getter]
     fn version(&self) -> &str {
         self.0.version()
+    }
+    fn class_info(&self, name: &str) -> PyResult<(bool, bool)> {
+        self.0.class_info(name).map_err(NativeError::new_err)
     }
 }
 
@@ -129,12 +149,26 @@ impl Environment {
         entries: Vec<Input>,
     ) -> PyResult<Option<(Self, bool)>> {
         let mut patch = serde_json::json!({});
-        for (interface, member, kind, fixed, callback) in entries {
+        for (interface, member, kind, fixed, callback, script) in entries {
+            if kind.starts_with("class_") != callback.is_some()
+                || script
+                    .as_ref()
+                    .is_some_and(|s| s.trim().is_empty() || s.contains('\0'))
+                || [fixed.is_some(), callback.is_some(), script.is_some()]
+                    .into_iter()
+                    .filter(|b| *b)
+                    .count()
+                    != 1
+            {
+                return Err(NativeError::new_err(
+                    "Expected one valid Web API override target",
+                ));
+            }
             idl.0
-                .member(&interface, &member, &kind)
+                .check_override(&interface, &member, &kind)
                 .map_err(NativeError::new_err)?;
             let slot = Effective::override_slot(&mut patch, &interface, &member);
-            if slot.is_some() && (kind != "getter" || callback.is_some()) {
+            if slot.is_some() && (kind != "getter" || fixed.is_none()) {
                 return Err(NativeError::new_err(format!(
                     "environment override must be a fixed getter: {interface}.{member}"
                 )));
@@ -1128,6 +1162,7 @@ fn _pyv8c(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<FrozenIdl>()?;
     module.add_class::<Environment>()?;
     module.add_function(wrap_pyfunction!(guard, module)?)?;
+    module.add_function(wrap_pyfunction!(_override_access, module)?)?;
     #[cfg(feature = "navigation")]
     {
         module.add_class::<navigation::Transport>()?;

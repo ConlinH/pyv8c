@@ -9,7 +9,7 @@ struct TraceControl {
   Id filtered;
   // Optional immutable mask per interface, owned by the recorder until close.
   const std::uint8_t* probes;  // bits 0..5: operation, bit 7: test the key before sampling
-  const std::uint8_t* slots;   // low nibble: selected targets; high: exceptions only
+  const std::uint8_t* slots;   // bits 0..4: selected targets; bit 7: exceptions only
 };
 struct TraceProperty {
   enum Kind : Id { Has, Descriptor, Get, Set, Define, Delete } kind;
@@ -36,7 +36,7 @@ struct TraceFrame {
   Id script_id, line, column, is_eval;
 };
 struct TraceInput {
-  enum Target : Id { Linked, Callback, Fixed, IllegalConstructor };
+  enum Target : Id { Linked, Callback, Fixed, IllegalConstructor, JavaScript };
   Id slot, depth, generation, realm, target, flags;
   const char* script;
   std::size_t script_length;

@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 const ABSENT: u32 = u32::MAX;
 pub(crate) const PLACEHOLDER: u32 = 0;
-const ILLEGAL_CONSTRUCTOR: u32 = 1;
+pub(crate) const ILLEGAL_CONSTRUCTOR: u32 = 1;
 const GLOBAL_THIS: u32 = 2;
 const NATIVE: u32 = 3;
 const DICTIONARY: u32 = 4;

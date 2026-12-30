@@ -11,6 +11,7 @@ _dll_context = (
 )
 with _dll_context:
     from . import _pyv8c as _native
+    from ._override_scope import WebObject, undefined
     from ._pyv8c import NativeError
     from .logging import LogBackpressureError, LogConfig, LogError, LogReceipt, Logs, LogStats
     from .network import (
@@ -26,7 +27,7 @@ with _dll_context:
     from .operation import OperationHandle
     from .sync_api import Browser, Keyboard, Mouse, Page, Profile, _shutdown
     from .trace import TraceConfig, TraceReader, TraceReport
-    from .web_api_overrides import WebAPIOverrides
+    from .web_api import WebAPI
 
 _native.initialize(str(_package))
 _atexit.register(_shutdown)
@@ -38,7 +39,9 @@ __all__ = [
     "Mouse",
     "Keyboard",
     "NativeError",
-    "WebAPIOverrides",
+    "WebAPI",
+    "WebObject",
+    "undefined",
     "Cookie",
     "Cookies",
     "FetchOptions",

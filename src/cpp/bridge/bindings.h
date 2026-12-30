@@ -2,6 +2,7 @@
 #include "runtime/realm.h"
 #include <span>
 
+struct OverrideEntry;
 namespace pyv8c {
 namespace bridge {
 struct State;
@@ -26,9 +27,7 @@ class Bindings final {
   Result RunTask(Realm&);
   void ReportError(v8::Local<v8::Context>, v8::TryCatch&, std::string_view fallback_url);
   bridge::Session* session() const noexcept;
-  using Fn = int (*)(void*, const char*, std::size_t, void (*)(void*, const char*, std::size_t), void*);
-  void Override(const char* interface_name, const char* key, const char* kind, const char* fixed_json,
-                Fn callback, void* data);
+  void Override(const OverrideEntry&);
   void Environment(std::string_view json, const void* profile = nullptr);
   void Mount(v8::Local<v8::Context> context, std::string_view snapshot);
 

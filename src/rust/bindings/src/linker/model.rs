@@ -72,6 +72,8 @@ pub(crate) struct Call {
     pub(crate) action: pyv8c_web::Action,
     pub(crate) target: Target,
     pub(crate) is_static: bool,
+    pub(crate) same_object: bool,
+    pub(crate) result_name: Option<u32>,
 }
 
 #[derive(Default)]
@@ -89,8 +91,47 @@ pub(crate) struct Plan {
     pub(crate) args: Vec<Arg>,
     pub(crate) parameters: Vec<linker::Parameter>,
     pub(crate) global: u32,
+    // Class extensions are optional. Do not build this index for normal pages.
+    pub(super) extension_factories: std::sync::OnceLock<Vec<bool>>,
 }
 impl Plan {
+    pub(crate) fn extension_factory(&self, mut brand: u32) -> bool {
+        let eligible = self.extension_factories.get_or_init(|| {
+            let mut flags: Vec<_> = self
+                .interfaces
+                .iter()
+                .map(|c| {
+                    c.shape == 0
+                        && c.instance_flags == 0
+                        && c.call_slot == u32::MAX
+                        && c.indexed == Default::default()
+                        && c.named == Default::default()
+                        && !matches!(
+                            self.name(c.name),
+                            "GPUDevice" | "MessagePort" | "WebSocket" | "Response"
+                        )
+                })
+                .collect();
+            for (call, slot) in self.calls.iter().zip(&self.slots) {
+                if !call.is_static && !matches!(call.target, Target::General) {
+                    flags[slot.owner as usize] = false;
+                }
+            }
+            flags
+        });
+        // Only the generic EventTarget base is provided by Object::placeholder.
+        let event = self.classes.get("EventTarget").copied();
+        while let Some(row) = self.interfaces.get(brand as usize) {
+            if Some(brand) == event {
+                return true;
+            }
+            if !eligible[brand as usize] {
+                return false;
+            }
+            brand = row.parent;
+        }
+        true
+    }
     pub(crate) fn inherits(&self, mut id: u32, base: u32) -> bool {
         while let Some(interface) = self.interfaces.get(id as usize) {
             if id == base {

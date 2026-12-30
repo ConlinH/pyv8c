@@ -25,6 +25,7 @@ pub(super) fn execute<'a, T>(
     state.active = Some((id, session.interrupt()));
     drop(state);
     let outcome = catch_unwind(AssertUnwindSafe(run));
+    session.recycle_extensions();
     let mut state = shared.lock().unwrap();
     state.active = None;
     session.reset();

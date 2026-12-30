@@ -37,7 +37,7 @@
 
 省略 idl_path 时使用随包默认版本。Profile 的 environment 覆盖环境值，不改变 Browser 的 IDL。不同 Browser 可以加载不同 IDL；相同输入的只读计划可共享，V8 对象和动态覆盖不在计划中共享。
 
-[覆盖目录](../../src/rust/bindings/src/overrides.rs)与运行时使用相同的准入规则。`profile.web_api_overrides.configure()` 先验证整批输入，再合并环境值。环境覆盖沿用真实的原生读取路径，例如同一 Navigator 返回同一个冻结的 `languages` 数组。非环境覆盖不会重建网络会话；只有 User-Agent 或 Accept-Language 改变时才更新会话。
+[覆盖目录](../../src/rust/bindings/src/overrides.rs)与运行时使用相同的准入规则。`profile.overrides.configure()` 先验证整批输入，再合并环境值。环境覆盖沿用真实的原生读取路径，例如同一 Navigator 返回同一个冻结的 `languages` 数组。非环境覆盖不会重建网络会话；只有 User-Agent 或 Accept-Language 改变时才更新会话。
 
 ## 新增或更新定义包
 

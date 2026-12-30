@@ -26,6 +26,7 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 | Worker、MessagePort、结构化克隆 | [api/messaging/](src/api/messaging/)：worker 创建，transfer 验证，publish 提交，broker 排队，delivery 交付 |
 | CSSOM、Canvas、几何、时钟 | [style.rs](src/api/style.rs)、[canvas/](src/api/canvas/)、[geometry.rs](src/api/geometry.rs)、[timers.rs](src/api/timers.rs)、[performance.rs](src/api/performance.rs) |
 | HTML 解析、脚本、样式表与加载屏障 | [document/](src/document/)；跨 Realm 任务选择在 [runtime/tasks.rs](src/runtime/tasks.rs) |
+| 显式 Web API 覆盖 | [目录、登记与递归检查](src/overrides.rs)、[接收者、原生访问与身份回收](src/overrides/instances.rs)、[host-client 作用域票据](../host-client/src/overrides.rs) |
 | 句柄、对象可达性、退役和关闭 | [runtime/objects.rs](src/runtime/objects.rs)、[graph.rs](src/runtime/graph.rs)、[lifecycle.rs](src/runtime/lifecycle.rs) |
 | 引擎输入、类型化结果、回调命令、资源票据 | [bridge/](src/bridge/)；不要按接口名新增 ABI |
 

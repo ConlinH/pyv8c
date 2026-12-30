@@ -21,7 +21,7 @@
 - 排队操作使用现有绝对 deadline、operation ticket、取消和关闭机制；重试/转发不能重置预算。迟到结果只释放资源，不执行已关闭或已替换文档的脚本。
 - 调用 JavaScript 前释放 Rust 状态锁和可变借用。JS 异常、Rust 错误、C++ 异常及 V8 termination 分层处理；任何语言异常都不能 unwind 越过 C ABI。普通 JS listener 异常按事件规则报告，不能与宿主故障混淆。
 - 所有跨 DLL 输入必须说明是同步借用还是转移所有权；分配内存必须由所属 DLL 的释放函数释放。详情见[ABI 文档](ABI.md)。
-- Web API 默认实现不得回调 Python。只有用户主动注册的 WebAPIOverrides、loader 或 interceptor 可进入 Python，而且应通过既有受控入口和生命周期机制。
+- Web API 默认实现不得回调 Python。只有用户通过 `register()` 显式登记的 Python 类、loader 或 interceptor 可进入 Python，而且应通过既有受控入口和生命周期机制。
 
 ## 目录放置
 
@@ -75,6 +75,8 @@ Python 开发工具与构建解释器使用常规 CPython 3.15。PyO3 固定 `ab
 构建时运行 wheel 自检。verify_python.py 在两个干净环境运行公开 API 测试，audit_pyo3.py 核对两个解释器加载同一份扩展及 SDK、源码、资源的一致性。
 
 ### 三平台 wheel
+
+三平台编译仅手动触发。在 [GitHub Actions 的 wheels.yml 页面](https://github.com/ConlinH/pyv8c/actions/workflows/wheels.yml) 点击 **Run workflow**，选择 `pyv8c-rust` 分支后运行。也可在仓库目录执行 `gh workflow run wheels.yml --ref pyv8c-rust`。推送和 PR 仍会自动执行[源码检查](../../.github/workflows/source-checks.yml)，不编译 wheel。
 
 [构建工作流](../../.github/workflows/wheels.yml)按平台执行一次 `python tools/verify_native.py --v8-root <V8目录> --wheel`。它先尝试只读还原平台匹配的 V8 SDK，未命中时从固定版本源码构建。还原与新构建都要经过 SDK 清单检查、Realm、两版 IDL、Rust 和 SDK 消费者测试。
 

@@ -40,8 +40,8 @@ from .network import (
     TransportCapabilities,
     TransportInput,
 )
+from .overrides import Overrides as _Overrides
 from .trace import TraceConfig, TraceReader, TraceReport
-from .web_api_overrides import WebAPIOverrides
 
 __all__ = [
     "Browser",
@@ -57,7 +57,6 @@ __all__ = [
     "Transport",
     "TLSOptions",
     "CipherSuites",
-    "WebAPIOverrides",
     "TraceConfig",
     "TraceReader",
     "TraceReport",
@@ -272,8 +271,13 @@ class Profile(_Closable[sync_api.Profile]):
         return self._native.transport
 
     @property
-    def web_api_overrides(self) -> WebAPIOverrides:
-        return self._native.web_api_overrides
+    def overrides(self) -> _Overrides:
+        return self._native.overrides
+
+    async def unimplemented(self, *, reset: bool = False) -> dict[str, int]:
+        """Collect per-page counts without blocking the event loop."""
+        _pyv8c.guard()
+        return await asyncio.to_thread(self._native.unimplemented, reset=reset)
 
     @property
     def cookies(self) -> Cookies:

@@ -201,7 +201,7 @@ impl Config {
             let target = if let Some(callback) = entry.callback {
                 ensure!(entry.json.is_null(), "callback and fixed value conflict");
                 let data = entry.data as usize;
-                Override::callback(
+                Override::sdk(
                     interface.clone(),
                     key.clone(),
                     action.clone(),

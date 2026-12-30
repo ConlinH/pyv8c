@@ -108,7 +108,7 @@ with Browser(
 | `exclude_members` | 排除指定成员的所有操作，如 `("Window.parse*", "Navigator.lang?age")`。 |
 | `keep_members` | 仅豁免内置降噪，如 `"Window.Array"`，不能覆盖显式排除或其他选择条件。 |
 | `events` | `get`、`set`、`method`、`construct`；深度模式另支持 `has`、`descriptor`、`define`、`delete`。 |
-| `routes` | 按环境值、Rust 路由、覆盖、占位、异常或 `property` 探针过滤。 |
+| `routes` | 按环境值、Rust 路由、覆盖、占位、异常或 `property` 探针过滤。覆盖分为 `fixed_override`、`python_override` 和 `javascript_override`。 |
 | `max_string_length` | 单个字符串预览的 UTF-16 码元数，范围 1–65536，默认 4096。敏感成员的值和参数会隐藏。 |
 | `record_calls` | 同时发布具有相同 `call_id` 的 `phase=enter` 和 `phase=complete` 事件。可配对嵌套调用并确认最后一个未完成调用；会增加事件数量和采集开销。 |
 

@@ -129,7 +129,8 @@ pub(super) fn slots(config: &Config, plan: &Plan) -> Vec<u8> {
     }
     let alternatives = (u8::from(matches(&config.routes, "python_override")) << 1)
         | (u8::from(matches(&config.routes, "fixed_override")) << 2)
-        | (u8::from(matches(&config.routes, "illegal_constructor")) << 3);
+        | (u8::from(matches(&config.routes, "illegal_constructor")) << 3)
+        | (u8::from(matches(&config.routes, "javascript_override")) << 4);
     (0..plan.slots.len())
         .map(|i| {
             let (interface, member, kind, route) = identity(plan, i, 0);
@@ -145,8 +146,8 @@ pub(super) fn slots(config: &Config, plan: &Plan) -> Vec<u8> {
                 && quiet(config, interface, member)
                 && !matches!(route, "unimplemented" | "unimplemented_promise")
             {
-                // High nibble: only keep a binding if it throws.
-                targets << 4
+                // All selected targets of this quiet getter are exceptions only.
+                targets | 0x80
             } else {
                 targets
             }

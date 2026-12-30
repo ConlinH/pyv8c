@@ -90,6 +90,7 @@ fn identity(plan: &Plan, i: usize, target: u32) -> (&str, &str, &'static str, &'
         1 => "python_override",
         2 => "fixed_override",
         3 => "illegal_constructor",
+        4 => "javascript_override",
         _ => linker::route(slot, interface, member).unwrap_or("unknown"),
     };
     (interface, member, kind, route)

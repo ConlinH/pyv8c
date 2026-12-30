@@ -1,6 +1,6 @@
 # 功能范围与限制
 
-本页按可使用的功能描述当前范围。V8 提供 JavaScript 语言内建，pyv8c 提供部分浏览器行为；IDL 能暴露的接口多于已实现的接口。未实现成员遵循[占位规则](ENVIRONMENT.md#未实现成员)，显式 Python 覆盖不计为默认能力。
+本页按可使用的功能描述当前范围。V8 提供 JavaScript 语言内建，pyv8c 提供部分浏览器行为；IDL 能暴露的接口多于已实现的接口。未实现成员遵循[占位规则](ENVIRONMENT.md#未实现成员)，[固定值、Python 类与 JS 覆盖](ENVIRONMENT.md#显式覆盖-web-api)不计为默认能力。
 
 ## 文档与脚本
 

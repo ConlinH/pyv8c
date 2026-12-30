@@ -106,7 +106,12 @@ impl Address {
     }
 
     pub fn read(&self, key: &str) -> Option<Vec<u16>> {
-        Some(self.component(key)?.encode_utf16().collect())
+        let component = self.component(key)?;
+        // UTF-8 byte length bounds the number of UTF-16 units. Encode directly
+        // into a single allocation, including for non-ASCII opaque URLs.
+        let mut text = Vec::with_capacity(component.len());
+        text.extend(component.encode_utf16());
+        Some(text)
     }
 
     pub(crate) fn component(&self, key: &str) -> Option<Cow<'_, str>> {

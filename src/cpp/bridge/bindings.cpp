@@ -122,7 +122,7 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
                           log, log_data,
                           &view, error, sizeof(error));
   if (!session) throw std::runtime_error(error);
-  if (view.version != 19 || view.size != sizeof(View) || view.global >= view.count) {
+  if (view.version != 21 || view.size != sizeof(View) || view.global >= view.count) {
     bindings_close(session);
     throw std::runtime_error("Invalid IDL plan ABI");
   }
@@ -226,7 +226,7 @@ void State::Call(const Info& info) {
   auto data = vm->GetCurrentContext()->GetEmbedderData(kState);
   auto* state = static_cast<State*>(data.As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
   const auto index = info.Data().As<v8::Uint32>()->Value();
-  if (state->trace_limit) return state->Observe(index, info);
+  if (state->trace_limit) return state->Observe(index, info, nullptr);
   state->Invoke(index, info);
 }
 void State::ReturnPromise(const Info& info, v8::Local<v8::Value> value, bool reject) {
@@ -237,7 +237,7 @@ void State::ReturnPromise(const Info& info, v8::Local<v8::Value> value, bool rej
   if (settled.FromMaybe(false)) info.GetReturnValue().Set(resolver->GetPromise());
 }
 
-void State::Invoke(Id index, const Info& info) try {
+void State::Invoke(Id index, const Info& info, const Override* entry) try {
   const auto& slot = view.slots[index];
   const auto ctx = vm->GetCurrentContext();
   const auto receiver = info.This();
@@ -250,11 +250,8 @@ void State::Invoke(Id index, const Info& info) try {
     if (receiver->GetCreationContext().ToLocal(&owner) &&
         owner->GetSecurityToken() != ctx->GetSecurityToken()) return DenyAccess();
   }
-  if (!overrides.empty()) {
-    auto entry = overrides.find(index);
-    if (entry != overrides.end() && (entry->second.callback || !entry->second.fixed.empty()))
-      return InvokeOverride(index, entry->second, info);
-  }
+  if (entry && (entry->Callable() || !entry->fixed.empty()))
+    return InvokeOverride(index, *entry, info);
   switch (slot.route) {
     case Route::Global: {
       auto source = ctx;

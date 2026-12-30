@@ -238,7 +238,14 @@ Session* bindings_open(const std::uint8_t*, std::size_t, std::uint64_t, const ch
 bool bindings_stub(Session*, Id, std::uint64_t, bool, std::uint64_t* handle) noexcept;
 const char* bindings_report(Session*, bool, std::size_t*) noexcept;
 void bindings_close(Session*) noexcept;
-Id bindings_override(const Session*, const char*, const char*, const char*, const char*, bool) noexcept;
+// 0 rejects recursion, 1 invokes normally, 2 retains a SameObject result.
+std::uint8_t bindings_enter_override(Session*, Id, Id, std::uint64_t, bool instance_call) noexcept;
+void bindings_leave_override(Session*) noexcept;
+Id bindings_override(const Session*, const char*, const char*, const char*, const char*, bool, std::uint8_t*) noexcept;
+std::uint64_t bindings_extension_id(Session*, Id, std::uint64_t) noexcept;
+void bindings_drain_extensions(Session*, void (*)(void*, const char*, std::size_t), void*) noexcept;
+Id bindings_original_slot(const Session*, Id, std::uint64_t, const char*, std::uint8_t) noexcept;
+std::uint64_t bindings_extension_object(Session*, Id, Id, const char*, std::uint64_t, Id*) noexcept;
 bool bindings_receiver(const Session*, Id, std::uint64_t, bool) noexcept;
 bool bindings_is_node(const Session*, std::uint64_t handle) noexcept;
 bool bindings_is_native(const Session*, std::uint64_t, Id interface_name) noexcept;

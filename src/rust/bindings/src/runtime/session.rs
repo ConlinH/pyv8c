@@ -46,6 +46,7 @@ pub(crate) struct Session {
     pub(crate) dom: crate::runtime::dom::DomState,
     pub(crate) trace: crate::trace::State,
     pub(crate) fields: Vec<Field>,
+    pub(crate) extensions: crate::overrides::Extensions,
     pub(crate) misses: HashMap<u32, u64>,
     pub(crate) report: Vec<u8>,
     pub(super) next: u64,
@@ -114,7 +115,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::api::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 19,
+            version: 21,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,
@@ -150,6 +151,7 @@ unsafe extern "C" fn bindings_open(
             timelines: Default::default(),
             trace: Default::default(),
             fields: Vec::new(),
+            extensions: Default::default(),
             misses: HashMap::new(),
             report: Vec::new(),
             next: 0,

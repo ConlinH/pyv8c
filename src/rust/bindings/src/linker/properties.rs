@@ -2,7 +2,7 @@
 /// The immutable row fully specifies shadowing, out-of-range interception,
 /// property attributes and the result of rejected writes. Zero falls through.
 #[repr(transparent)]
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct PropertyPolicy([u8; 6]);
 
 impl PropertyPolicy {

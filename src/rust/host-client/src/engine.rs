@@ -121,6 +121,7 @@ unsafe extern "C" {
     ) -> bool;
     fn nr_engine_task_run(page: *mut c_void, sink: Sink, data: *mut c_void) -> i32;
     fn nr_engine_interrupt(page: *mut c_void);
+    fn nr_engine_drain_extensions(page: *mut c_void, sink: Sink, out: *mut c_void);
     fn nr_engine_reset(page: *mut c_void);
     fn nr_engine_destroy(page: *mut c_void);
     #[cfg(feature = "navigation")]
@@ -136,7 +137,7 @@ unsafe extern "C" {
     fn nr_engine_cancel_load(page: *mut c_void);
 }
 
-unsafe extern "C" fn collect(data: *mut c_void, text: *const u8, size: usize) {
+pub(crate) unsafe extern "C" fn collect(data: *mut c_void, text: *const u8, size: usize) {
     if size != 0 {
         let bytes = unsafe { std::slice::from_raw_parts(text, size) };
         let output = unsafe { &mut *data.cast::<Result<String, std::str::Utf8Error>>() };
@@ -376,7 +377,8 @@ pub struct Session {
     ptr: NonNull<c_void>,
     // The DLL unregisters all callbacks during nr_engine_destroy, before
     // Rust releases the stable storage borrowed by those callbacks.
-    _overrides: Vec<Override>,
+    overrides: Vec<Override>,
+    recycler: Option<usize>,
     _wake: Box<Wake>,
     _profile: Option<Arc<ProfileState>>,
     _logs: Option<Arc<LogContext>>,
@@ -531,7 +533,10 @@ impl Session {
         NonNull::new(out)
             .map(|ptr| Self {
                 ptr,
-                _overrides: overrides,
+                recycler: overrides
+                    .iter()
+                    .position(|entry| entry.recycler().is_some()),
+                overrides,
                 _wake: wake,
                 _profile: profile,
                 _logs: logs,
@@ -610,6 +615,39 @@ impl Session {
             2 => Err(TaskError::Terminated),
             _ => Err(TaskError::Failed(text)),
         }
+    }
+    // Called outside shared locks and JS execution. The engine only copies
+    // retired IDs, then host destructors may run inside the callback guard.
+    pub(crate) fn recycle_extensions(&self) {
+        let Some(i) = self.recycler else {
+            return;
+        };
+        let mut ids: Result<String, std::str::Utf8Error> = Ok(String::new());
+        unsafe {
+            nr_engine_drain_extensions(
+                self.ptr.as_ptr(),
+                collect,
+                std::ptr::from_mut(&mut ids).cast(),
+            )
+        };
+        let failure = match ids {
+            Ok(ids) if ids.is_empty() => return,
+            Ok(ids) => match self.overrides[i].recycler() {
+                Some(run) => match crate::overrides::callback(|| run(0, &ids)) {
+                    Ok(Ok(_)) => return,
+                    Ok(Err(message)) => message,
+                    Err(_) => "recycler panicked".to_owned(),
+                },
+                None => "no recycler registered".to_owned(),
+            },
+            Err(error) => error.to_string(),
+        };
+        // A cleanup diagnostic must not replace the original operation outcome.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "[pyv8c] Web API cleanup failed: {failure}"
+        );
     }
     pub fn reset(&self) {
         unsafe { nr_engine_reset(self.ptr.as_ptr()) }

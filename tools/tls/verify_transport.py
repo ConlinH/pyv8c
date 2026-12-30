@@ -24,7 +24,7 @@ def verify_page(browser, origin, version):
     config = {"tls": {"min_version": version, "max_version": version}}
     with browser.new_profile(transport=config) as profile:
         ua = "pyv8c-transport-test"
-        profile.web_api_overrides.configure({"Navigator.userAgent": ua})
+        profile.overrides.configure({"Navigator.userAgent": ua})
         page = profile.new_page()
         assert page.goto(origin + "/page", timeout=4) == origin + "/page"
         assert page.evaluate("navigator.userAgent") == ua

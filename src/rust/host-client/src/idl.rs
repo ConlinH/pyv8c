@@ -17,12 +17,14 @@ impl Member {
         (&self.interface, &self.key, &self.action)
     }
 }
-type Catalog = (String, Vec<(u32, String, String, String)>);
+type Class = (String, bool, bool, Vec<u32>);
+type Catalog = (String, Vec<(u32, String, String, String)>, Vec<Class>);
 pub struct Idl {
     version: String,
     bytes: Arc<[u8]>,
     members: BTreeMap<u32, Member>,
     by_name: OnceLock<Vec<u32>>,
+    classes: BTreeMap<String, (bool, bool, Vec<u32>)>,
 }
 unsafe extern "C" fn collect(data: *mut c_void, p: *const u8, len: usize) {
     if len == 0 {
@@ -50,7 +52,8 @@ impl Idl {
                 catalog
             });
         }
-        let (version, rows): Catalog = serde_json::from_str(&catalog).map_err(|e| e.to_string())?;
+        let (version, rows, classes): Catalog =
+            serde_json::from_str(&catalog).map_err(|e| e.to_string())?;
         let mut members = BTreeMap::new();
         for (id, interface, key, action) in rows {
             if members
@@ -72,6 +75,10 @@ impl Idl {
             bytes,
             members,
             by_name: OnceLock::new(),
+            classes: classes
+                .into_iter()
+                .map(|(name, init, call, statics)| (name, (init, call, statics)))
+                .collect(),
         })
     }
     pub fn version(&self) -> &str {
@@ -82,6 +89,34 @@ impl Idl {
     }
     pub fn members(&self) -> &BTreeMap<u32, Member> {
         &self.members
+    }
+    pub fn class_info(&self, name: &str) -> Result<(bool, bool), String> {
+        self.classes
+            .get(name)
+            .map(|(init, call, _)| (*init, *call))
+            .ok_or_else(|| format!("Unknown IDL interface: {name}"))
+    }
+    pub fn check_override(&self, name: &str, key: &str, kind: &str) -> Result<(), String> {
+        let Some(action) = kind.strip_prefix("class_") else {
+            return self.member(name, key, kind).map(|_| ());
+        };
+        let (init, call) = self.class_info(name)?;
+        if (action == "init" && init && key == "__init__")
+            || (action == "call" && call && key == "__call__")
+        {
+            return Ok(());
+        }
+        let id = self.member(
+            name,
+            key,
+            if action == "static" { "method" } else { action },
+        )?;
+        if matches!(action, "static" | "method")
+            && self.classes[name].2.contains(&id) != (action == "static")
+        {
+            return Err(format!("Wrong static/instance method: {name}.{key}"));
+        }
+        Ok(())
     }
     pub fn member(&self, interface: &str, key: &str, kind: &str) -> Result<u32, String> {
         // Most browsers have no overrides. Index names only on first lookup.

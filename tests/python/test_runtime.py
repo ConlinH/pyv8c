@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from pyv8c import Browser, NativeError, Response
+from pyv8c import Browser, NativeError, Response, WebAPI
 from pyv8c.async_api import Browser as AsyncBrowser
 from src.tests import wheel
 
@@ -110,10 +110,12 @@ def test_resource_handoff_keeps_clone_bytes_and_headers_after_consumption():
     with Browser() as browser:
         profile = browser.new_profile(loader=loader)
 
-        @profile.web_api_overrides.method("Document", "hasFocus")
-        def finish():
-            completed.set()
-            return True
+        class Document(WebAPI):
+            def hasFocus(self):
+                completed.set()
+                return True
+
+        profile.overrides.register(Document)
 
         page = profile.new_page()
         for _ in range(3):
@@ -475,15 +477,17 @@ def test_fetch_cancellation_and_retirement():
     with Browser() as browser:
         profile = browser.new_profile(loader=load)
 
-        @profile.web_api_overrides.method("Document", "hasFocus")
-        def unexpected():
-            stale.set()
-            return False
+        class Document(WebAPI):
+            def hasFocus(self):
+                stale.set()
+                return False
 
-        @profile.web_api_overrides.getter("Document", "title")
-        def complete():
-            delivered.set()
-            return ""
+            @property
+            def title(self):
+                delivered.set()
+                return ""
+
+        profile.overrides.register(Document)
 
         for action in ("abort", "navigate", "close"):
             for signal in entered, release, returned, delivered:
@@ -592,17 +596,19 @@ def test_document_resource_cancellation():
     with Browser() as browser, ThreadPoolExecutor(max_workers=1) as pool:
         profile = browser.new_profile(loader=load)
 
-        @profile.web_api_overrides.method("Document", "hasFocus")
-        def unexpected():
-            stale.set()
-            return False
-
         progress = threading.Event()
 
-        @profile.web_api_overrides.getter("Document", "title")
-        def mark():
-            progress.set()
-            return ""
+        class Document(WebAPI):
+            def hasFocus(self):
+                stale.set()
+                return False
+
+            @property
+            def title(self):
+                progress.set()
+                return ""
+
+        profile.overrides.register(Document)
 
         for resource, action in (
             ("script", "navigate"),
@@ -4992,7 +4998,7 @@ def test_h5_profile_persistence_sync(tmp_path):
                     persist_session_cookies=keep_session,
                 ) as profile:
                     # Header override reconfiguration must preserve lock, cookies, and localStorage
-                    profile.web_api_overrides.configure({"Navigator.userAgent": "CustomUA/1.0"})
+                    profile.overrides.configure({"Navigator.userAgent": "CustomUA/1.0"})
                     page = profile.new_page()
                     assert page.evaluate("navigator.userAgent") == "CustomUA/1.0"
                     page.goto(f"{base}/login", wait_until="load")
