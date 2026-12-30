@@ -8,7 +8,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{num::NonZeroU32, time::Duration};
-use wreq::tls::{TlsOptions, trust::CertStore};
+use wreq::tls::{AlpsProtocol, TlsOptions, trust::CertStore};
 
 impl From<TlsVersion> for wreq::tls::TlsVersion {
     fn from(version: TlsVersion) -> Self {
@@ -85,7 +85,7 @@ fn trust_anchor_ids(values: &[String]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-fn tls_options(tls: &Tls, force_http1: bool) -> Result<TlsOptions> {
+fn tls_options(tls: &Tls) -> Result<TlsOptions> {
     let mut options = TlsOptions::builder()
         .min_tls_version(tls.min_version.map(wreq::tls::TlsVersion::from))
         .max_tls_version(tls.max_version.map(wreq::tls::TlsVersion::from))
@@ -94,9 +94,7 @@ fn tls_options(tls: &Tls, force_http1: bool) -> Result<TlsOptions> {
         .permute_extensions(tls.permute_extensions)
         .grease_sigalgs_enabled(tls.grease_sigalgs)
         .grease_enabled(tls.grease);
-    if force_http1 {
-        options = options.alpn_protocols([wreq::tls::AlpnProtocol::HTTP1]);
-    } else if let Some(protocols) = &tls.alpn_protocols {
+    if let Some(protocols) = &tls.alpn_protocols {
         options = options.alpn_protocols(convert(protocols, ALPN_PROTOCOLS)?);
     }
     if !tls.alps_protocols.is_empty() {
@@ -165,47 +163,64 @@ fn tls_options(tls: &Tls, force_http1: bool) -> Result<TlsOptions> {
 }
 
 impl TransportConfig {
-    pub(crate) fn client(&self) -> Result<wreq::Client> {
+    fn client_builder(&self, options: TlsOptions) -> wreq::ClientBuilder {
         let settings = &self.0.effective;
-        let tls = &settings.tls;
         let mut client = wreq::Client::builder()
             .redirect(wreq::redirect::Policy::none())
             .no_proxy()
-            .tls_options(tls_options(tls, false)?);
-        if let Some(roots) = &tls.roots {
+            .tls_options(options);
+        if let Some(roots) = &settings.tls.roots {
             client = client.tls_cert_store(roots.clone());
         }
         if let Some(proxy) = &settings.route {
             client = client.proxy(proxy.clone());
         }
-        let duration = |ms: NonZeroU32| Duration::from_millis(ms.get().into());
         if let Some(ms) = settings.connect_timeout_ms {
             client = client.connect_timeout(duration(ms));
         }
+        client
+    }
+
+    pub(crate) fn client(&self) -> Result<wreq::Client> {
+        let settings = &self.0.effective;
+        let mut client = self.client_builder(tls_options(&settings.tls)?);
         if let Some(ms) = settings.read_timeout_ms {
             client = client.read_timeout(duration(ms));
         }
         Ok(client.build()?)
     }
 
-    /// HTTP/1.1-only client for RFC 6455 upgrades without read timeouts.
+    pub(crate) fn supports_wss(&self) -> bool {
+        self.0
+            .effective
+            .tls
+            .alpn_protocols
+            .as_deref()
+            .is_none_or(|names| names.is_empty() || names.iter().any(|name| name == "http/1.1"))
+    }
+
+    /// RFC 6455 uses Upgrade, never HTTP/2 extended CONNECT. Keep the HTTP
+    /// pool's options untouched and omit its response-body read timeout.
     pub(crate) fn ws_client(&self) -> Result<wreq::Client> {
-        let settings = &self.0.effective;
-        let tls = &settings.tls;
-        let mut client = wreq::Client::builder()
-            .redirect(wreq::redirect::Policy::none())
-            .no_proxy()
-            .http1_only()
-            .tls_options(tls_options(tls, true)?);
-        if let Some(roots) = &tls.roots {
-            client = client.tls_cert_store(roots.clone());
+        let mut options = tls_options(&self.0.effective.tls)?;
+        let no_alpn = matches!(options.alpn_protocols.as_deref(), Some([]));
+        if let Some(protocols) = options.alps_protocols.as_mut() {
+            protocols.to_mut().retain(|p| *p == AlpsProtocol::HTTP1);
+            if protocols.is_empty() {
+                options.alps_protocols = None;
+                options.alps_use_new_codepoint = false;
+            }
         }
-        if let Some(proxy) = &settings.route {
-            client = client.proxy(proxy.clone());
-        }
-        if let Some(ms) = settings.connect_timeout_ms {
-            client = client.connect_timeout(Duration::from_millis(ms.get().into()));
+        let mut client = self.client_builder(options);
+        // wreq's http1_only() and RequestBuilder::version() both force an
+        // ALPN offer. With an empty list the backend falls back to HTTP/1.1.
+        if !no_alpn {
+            client = client.http1_only();
         }
         Ok(client.build()?)
     }
+}
+
+fn duration(ms: NonZeroU32) -> Duration {
+    Duration::from_millis(ms.get().into())
 }

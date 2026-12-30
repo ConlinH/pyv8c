@@ -27,6 +27,8 @@ python tools/tls/verify_cipher_suites.py --python build/runtime-ninja/verify-311
 
 脚本使用临时证书和本机回环服务，检查 TLS 1.2/1.3、单独指定 TLS 1.3 套件、HTTP/2、gzip、代理隧道、连接复用与隔离，以及协议不兼容、证书不受信、主机名不符时的失败。它还检查响应停顿与持续读取的区别、操作超时和取消关闭后的连接释放。套件范围脚本逐项写入后端识别的 TLS 1.2/1.3 列表，通过抓取 ClientHello 确认是否实际发送，并尝试使用匹配的本地服务端套件完成握手。报告将 ClientHello 可见性、握手成功和服务端/套件不兼容分开记录；当前 wreq 没有 PSK 密钥回调，因此 PSK 套件会被后端在 ClientHello 之前停用并单独计数。
 
+报告的 `wss` 部分来自 Window 和 DedicatedWorker 真实建连。回环服务记录 ClientHello 和协商结果，页面检查 `probe` 子协议、消息回显和正常关闭。测试覆盖内置预设、外部 JSON、TLS 1.2 上限、ALPN/ALPS、CONNECT 代理、证书拒绝和同一 Profile 下的 HTTPS HTTP/2。仅允许 `h2` 时确认服务端未收到 ClientHello，证书不受信或主机名错误时则应收到握手尝试。
+
 结果中 `protocols` 与 `tls13_independent` 是服务端实际协商结果。`client_hello.extended` 记录自定义预设及覆盖值。服务端每次响应后关闭 TCP，`first`、`resumed`、`isolated` 通过服务端的 `session_reused` 区分首次握手、同一 Profile 恢复、新 Profile 独立握手。`protocols` 子项检查强制 ALPN 后实际使用的 HTTP 版本。ALPS、ECH GREASE、OCSP/SCT 请求、委托凭据、信任锚、记录大小与填充验证的是 ClientHello 声明，不表示服务端协商或履行了这些请求。
 
 另有两项专项验证，以下命令使用同一个已安装 wheel 的环境；切换 `verify-311` 可复测最低支持版本。

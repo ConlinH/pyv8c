@@ -52,6 +52,9 @@ impl Parameter {
     pub fn required_interface(&self) -> Option<u32> {
         (self.reserved_field != super::ABSENT).then_some(self.reserved_field)
     }
+    pub(crate) fn ignores_invalid_enum(&self) -> bool {
+        self.kind == Conversion::Enumeration && self.flags & PERMISSIVE != 0
+    }
     pub fn optional(&self) -> bool {
         self.flags & OPTIONAL != 0
     }

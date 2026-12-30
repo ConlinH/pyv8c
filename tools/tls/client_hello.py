@@ -178,6 +178,7 @@ class HelloServer(ThreadingMixIn, HTTPServer):
                     {
                         "client_hello": getattr(stream, "hello", None),
                         "version": stream.version(),
+                        "negotiated_alpn": stream.selected_alpn_protocol(),
                         "cipher": stream.cipher()[0],
                         "complete": True,
                     }

@@ -85,7 +85,7 @@ fn spawn_ws_server() -> (u16, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = thread::spawn(move || {
-        for incoming in listener.incoming().take(5) {
+        for incoming in listener.incoming().take(7) {
             let mut stream = incoming.unwrap();
             let (path, headers) = read_http_request(&mut stream);
             let key = headers
@@ -103,17 +103,6 @@ fn spawn_ws_server() -> (u16, thread::JoinHandle<()>) {
                 continue;
             }
             let extra = if path == "/proto" {
-                let cookie = headers
-                    .iter()
-                    .find(|(k, _)| k == "cookie")
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or("");
-                let origin = headers
-                    .iter()
-                    .find(|(k, _)| k == "origin")
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or("");
-                let _ = (cookie, origin);
                 "Sec-WebSocket-Protocol: chat\r\nSet-Cookie: ws_resp=ok1; Path=/\r\n"
             } else {
                 ""
@@ -173,6 +162,19 @@ fn spawn_ws_server() -> (u16, thread::JoinHandle<()>) {
                 }
                 "/drop" => {
                     drop(stream);
+                }
+                "/bad-text" => {
+                    write_server_frame(&mut stream, true, 1, &[0xff]);
+                    let (op, data) = read_client_frame(&mut stream);
+                    assert_eq!((op, parse_close_payload(&data).unwrap().0), (8, 1007));
+                }
+                "/bad-after-close" => {
+                    assert_eq!(read_client_frame(&mut stream).0, 8);
+                    stream.write_all(&[0x88, 1, 1]).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0, "duplicate Close");
                 }
                 "/hang" => {
                     thread::sleep(Duration::from_millis(500));
@@ -348,6 +350,41 @@ fn websocket_roundtrip_subprotocol_cookies_drop_and_cancel() {
             reason: String::new(),
         }
     );
+
+    // Wire failures are not the close status exposed to JS.
+    for path in ["bad-text", "bad-after-close"] {
+        let (tx, rx) = mpsc::channel();
+        let handle = session
+            .submit_websocket(
+                WsConnect {
+                    http_url: format!("http://127.0.0.1:{port}/{path}"),
+                    origin: format!("http://127.0.0.1:{port}"),
+                    protocols: vec![],
+                },
+                Cancel::new(),
+                move |ev| {
+                    let _ = tx.send(ev);
+                },
+            )
+            .unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(next(), WsEvent::Open { .. }));
+        if path == "bad-after-close" {
+            assert!(handle.send(WsCommand::Close {
+                code: Some(1000),
+                reason: String::new()
+            }));
+        }
+        assert_eq!(next(), WsEvent::Error);
+        assert_eq!(
+            next(),
+            WsEvent::Closed {
+                was_clean: false,
+                code: 1006,
+                reason: String::new()
+            }
+        );
+    }
 
     // 5. Cancel suppresses subsequent events.
     let (tx, rx) = mpsc::channel();

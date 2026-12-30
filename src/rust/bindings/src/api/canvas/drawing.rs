@@ -503,7 +503,6 @@ pub(crate) fn execute(
                     .collect(),
             ));
         }
-        ("imageSmoothingQuality", Set, [Missing]) => return Some(Return::Undefined),
         ("imageSmoothingQuality", Set, [Enum(idx)]) => {
             let quality = SMOOTHING_QUALITY.get(*idx as usize)?;
             s.canvas_surface(id)?.set_image_smoothing_quality(quality);

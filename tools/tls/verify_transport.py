@@ -114,6 +114,103 @@ def verify_extensions(browser, observe, url):
     )
 
 
+def verify_websockets(browser, cert, key, profiles_path, observe):
+    """Exercise the JS Upgrade path and inspect TLS at the opposite end."""
+    import threading
+
+    from client_hello import HelloServer
+    from fixture import STATE, Origin, Proxy, ProxyServer
+
+    from pyv8c import Browser
+
+    results = {}
+
+    def exchange(page, name, *, host="127.0.0.1", reject=False, worker=False):
+        url = f"wss://{host}:{server.server_port}/ws"
+        script = """
+            const events = [], socket = new WebSocket(URL_HERE, 'probe');
+            socket.onopen = () => socket.send('ping');
+            socket.onmessage = e => { events.push(socket.protocol, e.data); socket.close(1000); };
+            socket.onerror = () => events.push('error');
+            socket.onclose = e => done([...events, e.code, e.wasClean]);
+        """.replace("URL_HERE", json.dumps(url))
+        if worker:
+            source = json.dumps("const done = data => postMessage(data);" + script)
+            script = f"""
+                const worker = new Worker(URL.createObjectURL(new Blob([{source}],
+                    {{type: 'text/javascript'}})));
+                worker.onmessage = e => done(e.data);
+            """
+        count = len(server.offers)
+        page.evaluate("let result = null; const done = data => result = data;" + script)
+        page.wait_for("result !== null", timeout=7)
+        result = page.evaluate_json("result")
+        if reject:
+            assert result == ["error", 1006, False], (name, result)
+            results[name] = {"events": result, "offers": len(server.offers) - count}
+            return
+        assert result == ["probe", "ping", 1000, True], (name, result)
+        assert len(server.offers) == count + 1, name
+        handshake = server.handshakes[-1]
+        assert handshake["complete"], handshake
+        offer = handshake["client_hello"]
+        expected = None if name == "no_alpn" else "http/1.1"
+        assert handshake["negotiated_alpn"] == expected, handshake
+        assert offer.get("alpn") == ([expected] if expected else None), offer
+        assert offer.get("alps") == (["http/1.1"] if name == "alps1" else None), offer
+        assert handshake["version"] == ("TLSv1.2" if name == "tls12" else "TLSv1.3")
+        results[name] = handshake
+
+    with HelloServer(cert, key) as server:
+        server.RequestHandlerClass = Origin
+        server.context.set_alpn_protocols(["h2", "http/1.1"])
+        for name in ("chrome145", "chrome154", "chrome159"):
+            with browser.new_profile(transport={"tls_profile": name}) as profile:
+                page = profile.new_page()
+                exchange(page, name)
+                assert observe(page)["alpn"] == "h2"
+        for name, tls in (
+            ("no_alpn", {"alpn_protocols": []}),
+            ("alps1", {"alps_protocols": ["http/1.1"]}),
+            ("tls12", {"max_version": "1.2"}),
+            ("h2_only", {"alpn_protocols": ["h2"]}),
+            ("untrusted", {"ca_pem": None}),
+        ):
+            with browser.new_profile(transport={"tls_profile": "chrome154", "tls": tls}) as profile:
+                page = profile.new_page()
+                exchange(page, name, reject=name in ("h2_only", "untrusted"))
+                if name == "h2_only":
+                    assert observe(page)["alpn"] == "h2"
+        assert results["h2_only"]["offers"] == 0
+        assert results["untrusted"]["offers"] == 1
+        with ProxyServer(("127.0.0.1", 0), Proxy) as proxy:
+            proxy.require_auth = False
+            proxy.allowed_ports = {server.server_port}
+            thread = threading.Thread(target=proxy.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                route = f"http://127.0.0.1:{proxy.server_address[1]}"
+                with browser.new_profile(transport={"proxy": route}) as profile:
+                    exchange(profile.new_page(), "proxy")
+                assert {
+                    "kind": "proxy",
+                    "method": "CONNECT",
+                    "target": f"127.0.0.1:{server.server_port}",
+                } in STATE.events
+            finally:
+                proxy.shutdown()
+                thread.join()
+        with browser.new_profile() as profile:
+            exchange(profile.new_page(), "wrong_host", host="localhost", reject=True)
+        assert results["wrong_host"]["offers"] == 1
+        if profiles_path:
+            with Browser(
+                tls_profiles_path=profiles_path, transport={"tls_profile": "local_fixture"}
+            ) as custom:
+                exchange(custom.new_page(), "custom", worker=True)
+    return results
+
+
 def probe(ca, cert_path, key_path, port, limited, proxy, secure, stalled, profiles_path=None):
     from pyv8c import Browser, NativeError
 
@@ -345,6 +442,10 @@ def probe(ca, cert_path, key_path, port, limited, proxy, secure, stalled, profil
                 assert custom["sigalgs"] == [0x0804, 0x0403], custom
                 assert custom["key_shares"] == [23], custom
                 assert custom["version"] == "TLSv1.3", custom
+        wss = verify_websockets(browser, cert_path, key_path, profiles_path, observe)
+        if custom:
+            for field in ("cipher", "curves", "sigalgs", "key_shares"):
+                assert wss["custom"]["client_hello"][field] == custom[field], field
     with Browser() as browser:
         rejected(browser.new_page(), origin)
     return {
@@ -361,6 +462,7 @@ def probe(ca, cert_path, key_path, port, limited, proxy, secure, stalled, profil
         "pending": cancelled,
         "client_hello": client_hello,
         "custom_profile_client_hello": custom,
+        "wss": wss,
         "passed": True,
     }
 

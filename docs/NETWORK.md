@@ -49,6 +49,6 @@ JSON 文件中的 `null` 和 `false` 分别对应 Python 的 `None` 和 `False`�
 
 ## 共享范围
 
-同一 Profile 下，页面导航、子资源、Worker、Fetch、XHR、CORS 预检和 `page.request()` 共用网络会话。首次实际联网才创建 wreq Client 和连接池。不同 Profile 即使配置相同，也不共享连接池、TLS 会话缓存或 Cookie。要更改策略，请新建 Profile。
+同一 Profile 下，页面导航、子资源、Worker、Fetch、XHR、CORS 预检和 `page.request()` 共用网络会话。WebSocket 握手复用这个 Profile 的 Cookie、代理和连接超时，服务端使用 `wss://` 时还会应用[同一份 TLS 预设与覆盖项](NETWORK-TLS-PRESETS.md#websocket-握手)。HTTP 请求与 WebSocket 升级分别按需创建客户端，避免协议协商和读取超时互相影响。不同 Profile 即使配置相同，也不共享连接池、TLS 会话缓存或 Cookie。要更改策略，请新建 Profile。
 
 请求头由环境和请求本身决定。Rust 会话负责逐跳重定向、Cookie、取消和截止时间；`page.request()` 是宿主请求，不套用脚本的 CORS 规则。只有显式注册的 `loader` 或 `interceptor` 才会进入 Python。

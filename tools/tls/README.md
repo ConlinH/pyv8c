@@ -22,7 +22,7 @@ python tools/tls/generate_profile.py --update-catalog src/pyv8c/tls_profiles.jso
 
 ## 脚本
 
-- `verify_transport.py`：HTTPS、TLS 1.2/1.3、HTTP/2、代理、连接隔离、请求超时、Fetch、XHR、Worker 和取消关闭。`client_hello.user_choice`、`bound` 和 `user_choice_12` 验证外部 JSON 中套件顺序、根库切换和信任锚作用域。需要 Node.js、`cryptography` 与待测 wheel。使用 `fixture.py` 和 `transport.cjs`。
+- `verify_transport.py`：HTTPS、WSS（预设、Worker、ALPN/ALPS、证书拒绝、CONNECT 和回显）、TLS 1.2/1.3、HTTP/2、代理、连接隔离、请求超时、Fetch、XHR、Worker 和取消关闭。`client_hello.user_choice`、`bound` 和 `user_choice_12` 验证外部 JSON 中套件顺序、根库切换和信任锚作用域。需要 Node.js、`cryptography` 与待测 wheel。使用 `fixture.py` 和 `transport.cjs`。
 - `verify_cipher_suites.py`：逐项从当前 wheel 的 TLS 1.2/1.3 清单加载套件，检查独立配置和 ClientHello，并尝试与本地匹配套件完成握手。结果区分配置失败、ClientHello 可见但握手失败、握手成功、服务端不支持，以及后端在 ClientHello 前停用的 PSK 套件。需要 `cryptography` 与待测 wheel。
 - `verify_mldsa.py`：检查实际 TLS 1.3 证书签名算法及证书链验证。需要 OpenSSL 3.5+ 和支持对应算法的 Python 3.15。
 - `verify_certificate.py`：检查 RFC 8879 Brotli 证书压缩、普通证书回退和损坏消息处理。需要 MSVC、PowerShell、Node.js、`cryptography` 与本机 BoringSSL 构建缓存；C++ 服务端只用于测试。

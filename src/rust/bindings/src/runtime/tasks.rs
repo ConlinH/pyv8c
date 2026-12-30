@@ -229,7 +229,8 @@ extern "C" fn bindings_cancel_deliveries(session: &mut Session, realm: u32) {
         t.reads.clear();
         t.resources.reset();
     }
-    session.websockets.retire_realm(realm);
+    // A terminated script does not retire the document. Message delivery
+    // leases are returned separately by bindings_finish_message.
     session.modules.cancel_dynamic_imports(realm);
 }
 

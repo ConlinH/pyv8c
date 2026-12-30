@@ -109,6 +109,30 @@ with Browser(transport={"tls_profile": "chrome154", "tls": {"min_version": "1.2"
 
 常规选项、列表和空值的规则见[继承和清除](NETWORK.md#继承和清除)。
 
+## WebSocket 握手
+
+Window 和 DedicatedWorker 中的 `new WebSocket("wss://…")` 自动使用所在 Profile 的 TLS 配置。内置预设和通过 `tls_profiles_path` 加载的外部预设都适用。`ws://` 明文连接不执行 TLS 握手。
+
+```python
+from pyv8c import Browser
+
+with Browser(transport={"tls_profile": "chrome154"}) as browser:
+    profile = browser.new_profile(transport={"tls": {"min_version": "1.3"}})
+    page = profile.new_page()
+    # 在页面中调用 connect(url) 时，HTTPS 和 WSS 均要求 TLS 1.3。
+    page.evaluate("globalThis.connect = url => new WebSocket(url)")
+```
+
+WSS 使用 HTTP/1.1 Upgrade。`profile.transport` 保留通用配置，实际握手按连接类型选择协议。
+
+| 有效配置 | WSS 行为 |
+| --- | --- |
+| 未指定 ALPN 或列表包含 `http/1.1` | 仅协商 `http/1.1`，仅保留显式允许的 `http/1.1` ALPS。内置预设的 `h2` ALPS 会被移除。 |
+| `alpn_protocols: []` | 不发送 ALPN 和 ALPS，使用 HTTP/1.1。 |
+| `alpn_protocols: ["h2"]` | 不发起 TLS 握手，异步触发 `error` 和 `close`（1006）。当前不支持 HTTP/2 扩展 CONNECT。 |
+
+HTTPS 仍可协商 HTTP/2。WebSocket 握手包含证书链和主机名校验，升级后的连接不使用 HTTP 正文读取超时。握手、关闭和队列限制见[功能范围](FEATURES.md)。
+
 ## 独立设置 HTTPS 策略
 
 无需选择预设。下面的示例仅指定 TLS 1.3 套件，不限制连接只能协商 TLS 1.3。若服务端只允许 TLS 1.2，仍可使用后端默认的 TLS 1.2 套件。若只允许 TLS 1.3，应另设 `min_version`。

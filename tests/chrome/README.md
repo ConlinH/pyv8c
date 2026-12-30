@@ -21,7 +21,7 @@ $env:PYV8C_CHROME_ROOT = "build/verification"
 | 功能验收 | `--check` | 两种 Python、默认 IDL。不指定场景则跑全部 |
 | 阶段验收 | `--full` | 全部 IDL、全部场景、全部 Trace 模式、两种 Python。忽略历史缓存，逐版实时采集 |
 
-不指定分级参数时，单解释器运行所列场景，省略场景则运行全部。每版共 16 个场景，`integration` 展开成 4 项，合计每种 Python 19 项。默认使用 `build/runtime-ninja/verify-315` 和 `verify-311` 下的解释器。单环境找不到默认解释器时使用驱动自身。用 `--python` 指定安装目标 wheel 的解释器，双环境需重复传入两条路径。只有驱动机实时采集原型和整页需要安装 [websockets](https://websockets.readthedocs.io/en/stable/reference/sync/client.html)。
+不指定分级参数时，单解释器运行所列场景，省略场景则运行全部。可用 `--list` 查看当前场景，默认将 `integration` 展开成 4 项。默认使用 `build/runtime-ninja/verify-315` 和 `verify-311` 下的解释器。单环境找不到默认解释器时使用驱动自身。用 `--python` 指定安装目标 wheel 的解释器，双环境需重复传入两条路径。只有驱动机实时采集原型和整页需要安装 [websockets](https://websockets.readthedocs.io/en/stable/reference/sync/client.html)。
 
 默认 IDL 来自 `idls/default.txt`。Windows 按 `<根目录>/chrome<主版本>/chrome-win64/chrome.exe` 查找浏览器。根目录默认为 `build/verification`，可用 `--chrome-root` 或 `PYV8C_CHROME_ROOT` 更换。macOS 默认使用本机 Google Chrome。指定单版本时可用 `--idl`、`--chrome`（或 `PYV8C_IDL`、`PYV8C_CHROME`），`--environment` 可指定环境 JSON。命令行优先。即使在 `--full` 下，指定 IDL 也只运行该版本。跑全矩阵前检查环境变量。
 
@@ -75,6 +75,10 @@ $env:PYV8C_CHROME_ROOT = "build/verification"
 ```
 
 手动复用必须指定与采集相同的 Chrome、IDL 和参考目录，缺失或失效直接报错。变更页面、探针、IDL 或浏览器后重新采集。原型检查只证明接口形状，行为仍需实际页面验证。
+
+## WebSocket 回环对照
+
+[websocket.py](websocket.py) 和 [Python 测试](../python/test_websocket.py) 共用[回环服务端](../support/websocket.py)。用 `--check --refresh websocket` 对照真实收发、枚举赋值、分片、协议失败和关闭事件。服务端观察到的关闭帧与页面收到的 `CloseEvent` 分开验证，前者见 [Rust 传输测试](../../src/rust/core/tests/websocket.rs)。框架发送上限只在 Python 回归中检查。
 
 ## 新增对照
 

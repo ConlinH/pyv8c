@@ -21,11 +21,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.x509.oid import NameOID
-
 
 class State:
     def __init__(self):
@@ -242,9 +237,11 @@ class Proxy(socketserver.StreamRequestHandler):
         headers = []
         while (line := self.rfile.readline()) not in (b"\r\n", b""):
             headers.append(line)
-        if b"Proxy-Authorization: Basic cHJvYmU6c2VjcmV0\r\n".lower() not in [
-            h.lower() for h in headers
-        ]:
+        if (
+            self.server.require_auth
+            and b"Proxy-Authorization: Basic cHJvYmU6c2VjcmV0\r\n".lower()
+            not in [h.lower() for h in headers]
+        ):
             self.wfile.write(
                 b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=probe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
@@ -287,11 +284,17 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 class ProxyServer(socketserver.ThreadingTCPServer):
+    require_auth = True
     allow_reuse_address = True
     daemon_threads = True
 
 
 def certificate(directory, *, localhost=False, key_type="rsa"):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    from cryptography.x509.oid import NameOID
+
     directory.mkdir(exist_ok=True, parents=True)
     if key_type == "rsa":
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

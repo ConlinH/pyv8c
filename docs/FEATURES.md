@@ -69,7 +69,14 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 | Fetch | HTTP(S)、本 Realm 的 Blob URL、CORS 与预检、凭据、重定向、响应过滤和取消 |
 | AbortController、AbortSignal | reason 身份、throwIfAborted、abort/any/timeout、事件及监听器解绑 |
 | XMLHttpRequest | 异步 open/send/abort、状态和响应头、overrideMimeType（含 charset 解码与跨 open 保留）、upload 上传进度事件（`XMLHttpRequestUpload`）、文本/JSON/ArrayBuffer/Blob、超时与事件 |
-| WebSocket、CloseEvent | `Window` / `DedicatedWorker` 上的真实 RFC 6455 `ws://` / `wss://` 客户端；支持 URL 解析与协议校验、`Origin` / `Cookie` / `Set-Cookie` 共享、`Sec-WebSocket-Protocol` 协商、`USVString` / `Blob` / `ArrayBuffer` / `ArrayBufferView` 发送、`binaryType`（`blob`/`arraybuffer`）动态切换、`bufferedAmount`、分片重组、自动 `Pong`、`close(code, reason)` 校验（`[Clamp]`）与 5s 握手超时、`CONNECTING` 期中止与断流（`1006`，不触发 `error`）及 `CloseEvent` |
+| WebSocket、CloseEvent | `Window` / `DedicatedWorker` 上的真实 RFC 6455 `ws://` / `wss://` 客户端；支持 URL 解析与协议校验、`Origin` / `Cookie` / `Set-Cookie` 共享、`Sec-WebSocket-Protocol` 协商、`USVString` / `Blob` / `ArrayBuffer` / `ArrayBufferView` 发送、`binaryType`（`blob`/`arraybuffer`）动态切换、`bufferedAmount`、分片重组、自动 `Pong`、`close(code, reason)` 校验（`[Clamp]`）及 `CloseEvent` |
+
+WebSocket 的行为和资源限制如下。
+
+- `wss://` 使用 Profile 的 [TLS 配置](NETWORK-TLS-PRESETS.md#websocket-握手)，只通过 HTTP/1.1 Upgrade 建连。握手含 HTTP 升级，限时 5 秒。握手失败、超时或在 `CONNECTING` 期间主动关闭时，依次触发 `error` 和 `close`。连接建立后不设空闲读取超时，单帧写入和刷新合计最多 30 秒，发出关闭帧后最多等 5 秒。
+- 对端的帧违反协议或文本不是有效 UTF-8 时，页面收到 `error` 和非正常 `close`（`code=1006`、`reason=""`、`wasClean=false`）。线路上的错误应答码不作为对端的关闭码。JS 执行超时不会销毁连接，文档退役或页面关闭会取消传输。
+- pyv8c 限制每条连接最多积压 4,096 条待确认的发送消息，合计正文最多 64 MiB，空消息也占一条。超限时取消发送并异步报告 `error` 和 `close`（1006）。接收端单条消息含所有分片最多 64 MiB。这些上限是框架的资源策略。
+- `CLOSING` 和 `CLOSED` 期间调用 `send()` 不发送数据，丢弃的字节仍计入 `bufferedAmount`，独立于待发送字节。给 `binaryType` 赋无效字符串会保留原值，字符串转换异常仍向调用方传播。
 
 导航、子资源、Worker 加载、Fetch、XHR、CORS 预检、WebSocket 握手和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 支持按文档 URL 读写当前 Cookie，排除 `HttpOnly` 并拒绝脚本写入、覆盖或删除 `HttpOnly` 与控制字符，`Secure` 在 HTTPS 及回环来源（`localhost`/`*.localhost`/回环 IP）可用；离线/退役文档静默忽略，非顶层空来源抛 `SecurityError`，并记录带 `source` 的 `pyv8c.cookie` 日志。宿主请求不套用页面脚本的 CORS 规则。
 

@@ -36,6 +36,17 @@ unsafe extern "C" fn bindings_data(
         let crate::Target::Data(domain) = plan.calls[index].target else {
             return None;
         };
+        // The linked scalar enum setter alone maps an unknown string to Missing.
+        // Conversion exceptions and strict argument/dictionary enums never arrive here.
+        if matches!(args.as_slice(), [Arg::Missing])
+            && row.count == 1
+            && plan
+                .parameters
+                .get(row.first as usize)?
+                .ignores_invalid_enum()
+        {
+            return Return::Undefined.lower(session, realm);
+        }
         domain
             .execute(session, owner, key, action, receiver, realm, &args)?
             .lower(session, realm)
