@@ -289,6 +289,23 @@ impl Builder<'_> {
         if definition.name == "Window" {
             item.indexed = PropertyPolicy::collection(false, false);
         }
+        if definition.name == "WindowProperties" {
+            ensure!(
+                prototype_only
+                    && ["named", "indexed"].iter().all(|kind| {
+                        definition.handlers.iter().any(|h| {
+                            h.kind == *kind
+                                && h.site == Site::Prototype
+                                && h.operations.iter().any(|op| op == "getter")
+                                && (h.kind != "named" || h.flags.iter().any(|f| f == "NonMasking"))
+                        })
+                    }),
+                "missing named-properties prototype handlers"
+            );
+            item.named_non_masking = 1;
+            item.named = PropertyPolicy::named_prototype();
+            item.indexed = PropertyPolicy::named_prototype();
+        }
         if definition.name == "DOMStringMap" {
             for kind in ["indexed", "named"] {
                 ensure!(
@@ -360,6 +377,13 @@ impl Builder<'_> {
                     "missing writable named handler"
                 );
                 item.named = PropertyPolicy::named_text();
+            } else if named
+                && definition
+                    .extended_attributes
+                    .iter()
+                    .any(|a| a == "LegacyOverrideBuiltIns")
+            {
+                item.named = PropertyPolicy::override_builtins();
             } else if named {
                 if matches!(
                     definition.name.as_str(),

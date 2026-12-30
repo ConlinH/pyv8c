@@ -54,6 +54,27 @@ impl Loading {
     }
 }
 impl DomState {
+    pub(crate) fn named_child(&self, realm: Realm, name: &str) -> Option<Realm> {
+        let load = &self.loading;
+        if name.is_empty()
+            || !load
+                .frames
+                .values()
+                .any(|child| child.parent == realm && load.window_name(child.active) == name)
+        {
+            return None;
+        }
+        // Scoped child lookup uses document order, excluding shadow trees.
+        let root = load.document_node(realm)?;
+        let (node, child) = self.tree.subtree(root).find_map(|node| {
+            let child = load.child(node)?;
+            (child.parent == realm && load.window_name(child.active) == name)
+                .then_some((node, child.active))
+        })?;
+        (load.same_origin(realm, child) || self.tree[node].attr("name") == Some(name))
+            .then_some(child)
+    }
+
     pub(crate) fn location_url(&self, realm: Realm) -> Option<&str> {
         self.tree
             .document_url(self.loading.documents.get(&realm)?.node)
@@ -548,14 +569,9 @@ unsafe extern "C" fn bindings_remote(
         if !matches!(operation, GET | DESCRIBE) {
             return None;
         }
-        let load = &s.dom.loading;
-        let tree = &s.dom.tree;
-        let root = load.documents.get(&realm)?.node;
-        tree.subtree(root).find_map(|node| {
-            let frame = load.frames.get(&node)?;
-            (frame.parent == realm && tree[node].attr("name") == Some(key))
-                .then(|| PropertyView::child(frame.active, false))
-        })
+        s.dom
+            .named_child(realm, key)
+            .map(|child| PropertyView::child(child, false))
     })
 }
 

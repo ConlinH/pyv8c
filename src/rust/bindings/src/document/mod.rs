@@ -191,7 +191,14 @@ impl DomState {
                 history
                     .inner
                     .commit_frame(frame.key(), url.clone(), doc_referrer.clone(), push);
-            (doc_id, entry_id, String::new())
+            // The context takes its initial name from its container. Later
+            // attribute writes do not rename an existing browsing context.
+            let name = self
+                .loading
+                .child(frame)
+                .map(|child| self.loading.window_name(child.active))
+                .unwrap_or_else(|| self.tree[frame].attr("name").unwrap_or_default());
+            (doc_id, entry_id, name.to_owned())
         } else {
             history.pending_top_nav = None;
             let (doc_id, entry_id) = if initial {

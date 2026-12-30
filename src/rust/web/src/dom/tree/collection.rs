@@ -5,12 +5,13 @@ use crate::{
     Object,
     protocol::service::{Argument, ResultValue},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Filter {
     All,
     AllNamed(String),
+    WindowNamed(String),
     ChildNodes,
     Children,
     Scripts,
@@ -45,6 +46,62 @@ fn all_name(node: &LiveNode) -> Option<&str> {
 
 fn all_matches(node: &LiveNode, name: &str) -> bool {
     node.attr("id") == Some(name) || all_name(node) == Some(name)
+}
+
+// Unlike document.all, only these four HTML tags contribute a name to Window.
+fn window_name(node: &LiveNode) -> Option<&str> {
+    match node.name.as_str() {
+        "embed" | "form" | "img" | "object" if node.namespace == HTML => node.attr("name"),
+        _ => None,
+    }
+}
+
+// Cache document names, never arbitrary keys looked up by script. A duplicate
+// needs a live view, not a snapshot of the nodes at the time of this lookup.
+pub(super) struct WindowNames {
+    version: (u64, u64),
+    entries: HashMap<String, Option<NodeId>>,
+}
+
+impl Tree {
+    pub fn window_named_item(&mut self, root: NodeId, key: &str) -> Option<ResultValue> {
+        if key.is_empty() {
+            return None;
+        }
+        let version = (self.structure, self.attributes);
+        let index = self.documents.get(&root)?.window_names.as_ref();
+        if index.is_none_or(|cache| cache.version != version) {
+            let mut entries = HashMap::new();
+            for id in self.subtree(root).skip(1) {
+                let node = &self[id];
+                if node.kind != 1 {
+                    continue;
+                }
+                let attr = node.attr("id");
+                let name = window_name(node).filter(|&s| Some(s) != attr);
+                for key in [attr, name].into_iter().flatten().filter(|s| !s.is_empty()) {
+                    entries
+                        .entry(key.to_owned())
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some(id));
+                }
+            }
+            self.documents.get_mut(&root)?.window_names = Some(WindowNames { version, entries });
+        }
+        Some(
+            match self.documents[&root]
+                .window_names
+                .as_ref()?
+                .entries
+                .get(key)?
+            {
+                Some(id) => ResultValue::Node(*id),
+                None => {
+                    ResultValue::Collection(Collection::new(root, Filter::WindowNamed(key.into())))
+                }
+            },
+        )
+    }
 }
 
 pub struct Collection {
@@ -98,6 +155,7 @@ impl Collection {
                 Filter::Classes(_)
                     | Filter::Name(_)
                     | Filter::AllNamed(_)
+                    | Filter::WindowNamed(_)
                     | Filter::Links
                     | Filter::FormElements
                     | Filter::FormNamed(_)
@@ -126,12 +184,7 @@ impl Collection {
                 ),
                 Filter::FormElements => self.members.extend(tree.form_controls(self.root)),
                 Filter::FormNamed(name) => {
-                    self.members
-                        .extend(tree.form_controls(self.root).into_iter().filter(|&id| {
-                            let node = &tree[id];
-                            node.attr("id") == Some(name.as_str())
-                                || node.attr("name") == Some(name.as_str())
-                        }))
+                    self.members.extend(tree.named_controls(self.root, name))
                 }
                 Filter::FieldSetElements => self.members.extend(tree.fieldset_controls(self.root)),
                 Filter::SelectOptions => self.members.extend(tree.select_options(self.root)),
@@ -158,6 +211,9 @@ impl Collection {
                         match filter {
                             Filter::All => true,
                             Filter::AllNamed(name) => all_matches(node, name),
+                            Filter::WindowNamed(name) => {
+                                node.attr("id") == Some(name) || window_name(node) == Some(name)
+                            }
                             Filter::Scripts => node.namespace == HTML && node.name == "script",
                             Filter::Forms => node.namespace == HTML && node.name == "form",
                             Filter::Images => node.namespace == HTML && node.name == "img",

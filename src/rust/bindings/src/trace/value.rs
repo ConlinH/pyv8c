@@ -78,6 +78,14 @@ impl Snapshot {
 }
 
 impl RawValue {
+    pub(super) fn object_id(&self) -> Option<u64> {
+        (self.kind == 5).then_some(self.object)
+    }
+
+    pub(super) fn boolean(&self) -> Option<bool> {
+        (self.kind == 2).then_some(self.number != 0.0)
+    }
+
     fn text(&self) -> String {
         if self.length == 0 || self.text.is_null() {
             return String::new();

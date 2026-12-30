@@ -46,6 +46,7 @@ impl Session {
     }
     fn retire_realm(&mut self, realm: u32) {
         runtime_log!(Reporter::for_session(self), 1, "realm.retiring", {"realm":realm});
+        self.trace.reset_assignment();
         self.messages
             .retire_with_hub(realm, &self.storage.profile.broadcast);
         self.extensions.retire(realm);

@@ -55,13 +55,36 @@ with Browser(trace=True) as browser:
 
 - `standard`：时间、等级、线程、页面和 Realm、操作、表达式。末尾仅显示脚本文件名，去掉查询串和片段。
 - `compact`：只保留时分秒与毫秒、页面和 Realm、操作及表达式。
-- `detailed`：显示原生类型、已有的非零对象编号和完整脚本来源。仅此模式请求 V8 真实栈帧，位置从第 1 行、第 1 列开始计数。此操作有额外成本。没有可靠身份或来源时省略对应信息。
+- `detailed`：显示原生类型、已有的非零对象编号和完整脚本来源。行列从 1 开始计数。获取详细调用帧有额外成本，没有可靠身份或来源时省略对应信息。
 
 `P1:R2` 表示 Trace 页编号 1、Realm 2。`HTMLDivElement#12` 中的数字是已有包装器的对象 ID；开启 `record_calls` 后的 `[enter #17]` 和 `[complete #17]` 则用来配对调用，进入时还没有返回值。`GET`、`CALL`、`NEW` 用 `→` 表示结果，`SET` 用 `=` 表示输入。`→ !` 表示抛出异常，`[unimplemented]` 标识占位，`[redacted]` 表示脱敏，`[truncated]` 表示摘要被截断。字符串带引号，数组和二进制视图只显示类型与长度，不展开内容。
 
-深度探针只记录可安全观察的信息。`HAS` 记录存在性，`DESC` 的 `<present>` 只表示有自有属性。`DEF` 和 `DEL` 的 `[probe]` 表示观察到了请求，不保证操作最终成功。`<unknown>` 与 JS 的 `undefined` 不同。未启用的探针不会因为切换文本风格自动打开。
+深度探针只记录可安全观察的信息。`HAS` 记录存在性，`DESC` 的 `<present>` 只表示有自有属性。`DEF` 和 `DEL` 的 `[probe]` 表示观察到了请求，不保证操作最终成功。GET 的值区分 `<missing>`（Rust 属性策略确认虚拟属性不存在，或整个可安全检查的原型链没有属性）、`undefined`（读取结果确为 JS undefined）和 `<unknown>`（当前拦截器拿不到安全的读取结果）。遇到访问器、Proxy 或后续 V8 拦截器时不额外执行读取，也不臆断属性缺失。未启用的探针不会因为切换文本风格自动打开。
+
+### 赋值探针降噪
+
+深度模式下，缺失属性的 GET 显示为 `<missing>`，实际的 `undefined` 值显示为 `undefined`。若当前拦截器无法安全读取值，Trace 显示 `<unknown>`，不会为了记录而重复执行属性读取。
+
+`standard`、`compact` 和 `detailed` 默认使用相同的降噪规则，无需额外配置。`deep` 模式下，控制台和 Loguru 文本跳过推断为赋值内部检查的 `DESC` 和 `HAS`，保留 `SET`。`bindings` 本身不采集这些属性探针。比如执行 `input.content = "action"` 后再查询 `"content" in input`，详细风格会显示以下两行。
+
+```text
+SET  | HTMLInputElement#3.content = "action" | probe.js:1:51
+HAS  | "content" in HTMLInputElement#3 → true | probe.js:1:72
+```
+
+JSONL 仍按原顺序保存 `SET`、`DESC`、`HAS`、`HAS` 四条记录，只有中间两条带 `probe_origin="assignment_resolution"`。使用 `LogConfig(output="trace.jsonl", format="jsonl", console=True)` 可同时查看精简的控制台输出和完整的文件记录。
+
+V8 不提供查询原因，Rust 根据连续事件推断。关联要求 Realm、文档代次、调用深度、脚本 ID、行列、属性名和接收对象一致。全局对象按 Realm 识别，首次写入时允许中间出现同名的 `WindowProperties.has(false)`。以下序列都可能出现：
+
+- `SET → DESC(false) → HAS(false)`。覆盖继承属性时最后一个 `HAS` 也可能为真。
+- `SET → DESC(false)` 或 `SET → HAS(false)`。引擎可能省略一次检查，过滤配置也可能只选中部分操作。
+- `SET Window → HAS WindowProperties(false) → DESC Window(false) → HAS Window(false)`。
+
+单独的查询、不同源码位置的显式查询、缺少可靠位置或没有记录对应 `SET` 时，文本保留查询。`standard` 和 `compact` 只在关联所需的探针上读取栈顶位置，不输出行列。需要逐条核实时请以 JSONL 为准，尤其是多个操作共用同一源码位置的情况。
 
 控制台按操作、值类型和异常着色，遵循 `NO_COLOR` 和 `FORCE_COLOR`。文件不写入终端颜色。`LogConfig(format="jsonl", console=True, output="trace.jsonl")` 可以同时保存结构化文件和显示可读文本。JSONL 保留完整脚本来源与结构化参数、值、调用编号；`style` 记录所选风格，`line` 和 `column` 仅在采集到可靠位置时出现。
+
+属性探针无法安全读取值时，文本可能先出现 `<unknown>`。如果同一 Realm、同一属性和同一源码位置紧接着收到 Rust 或原生绑定的真实结果，Loguru 文件和控制台会合并掉前一条探针；没有匹配结果的 `<unknown>` 仍会保留。JSONL 始终保存探针和真实结果两条原始记录，适合需要完整审计时使用。
 
 ### 匿名脚本的定位
 

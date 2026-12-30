@@ -3,6 +3,72 @@ use super::Event;
 use serde_json::Value;
 use std::io::{self, Write};
 
+fn field<'a>(event: &'a Event, key: &str) -> &'a Value {
+    event.fields.get(key).unwrap_or(&Value::Null)
+}
+
+fn text<'a>(event: &'a Event, key: &str) -> &'a str {
+    field(event, key).as_str().unwrap_or("")
+}
+
+fn receiver_id(event: &Event) -> Option<u64> {
+    field(event, "receiver")["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+}
+
+fn same_location(previous: &Event, current: &Event) -> bool {
+    ["script", "script_id", "line", "column"]
+        .into_iter()
+        .all(|key| field(previous, key) == field(current, key))
+}
+
+/// Returns whether a property probe is immediately superseded by the Rust/native
+/// binding result for the same read. The probe is kept in JSONL, but hiding it
+/// from human text avoids showing two values for one JavaScript access.
+pub(super) fn is_probe_unknown(event: &Event) -> bool {
+    event.name == "web_api.trace"
+        && text(event, "route") == "property"
+        && text(event, "kind") == "get"
+        && text(event, "outcome") == "probe"
+        && field(event, "value")["type"] == "unknown"
+}
+
+pub(super) fn is_shadowed_probe_unknown(previous: &Event, current: &Event) -> bool {
+    if !is_probe_unknown(previous)
+        || current.name != "web_api.trace"
+        || text(current, "kind") != "get"
+        || text(current, "outcome") == "probe"
+        || !matches!(
+            text(current, "route"),
+            "environment"
+                | "global_reference"
+                | "rust_value"
+                | "rust_dictionary"
+                | "rust_effect"
+                | "rust_data"
+                | "rust_service"
+        )
+        || field(current, "value")["type"] == "unknown"
+        || field(previous, "page_id") != field(current, "page_id")
+        || field(previous, "realm_id") != field(current, "realm_id")
+        || field(previous, "generation") != field(current, "generation")
+        || field(previous, "sequence")
+            .as_u64()
+            .and_then(|n| n.checked_add(1))
+            != field(current, "sequence").as_u64()
+        || text(previous, "member") != text(current, "member")
+        || !same_location(previous, current)
+    {
+        return false;
+    }
+
+    match (receiver_id(previous), receiver_id(current)) {
+        (Some(left), Some(right)) => left == right,
+        _ => field(previous, "receiver") == field(current, "receiver"),
+    }
+}
+
 struct Line<'a> {
     out: &'a mut Vec<u8>,
     color: bool,
@@ -88,7 +154,7 @@ impl Line<'_> {
             _ => match kind {
                 "number" | "bigint" => "33",
                 "error" => "31",
-                "undefined" | "redacted" | "unknown" => "90",
+                "missing" | "undefined" | "redacted" | "unknown" => "90",
                 _ => "36",
             },
         })?;
@@ -117,6 +183,7 @@ impl Line<'_> {
                     text.strip_prefix("Uncaught ").unwrap_or(text)
                 })?,
                 "undefined" => write!(self.out, "undefined")?,
+                "missing" => write!(self.out, "<missing>")?,
                 "redacted" => write!(self.out, "[redacted]")?,
                 _ if v["length"].is_u64() => write!(self.out, "{kind}({})", v["length"])?,
                 _ => write!(self.out, "<unknown>")?,
@@ -200,6 +267,10 @@ pub(super) fn render(
     let field = |key: &str| event.fields.get(key).unwrap_or(&Value::Null);
     let text = |key: &str| field(key).as_str().unwrap_or("");
     let kind = text("kind");
+    // Keep both probes in JSONL. The original SET is sufficient in text.
+    if matches!(kind, "descriptor" | "has") && text("probe_origin") == "assignment_resolution" {
+        return Ok(());
+    }
     let (verb, tint) = match kind {
         "get" => ("GET", "36"),
         "set" => ("SET", "33"),

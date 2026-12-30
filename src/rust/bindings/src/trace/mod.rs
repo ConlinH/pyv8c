@@ -1,5 +1,6 @@
 //! An owner-local recorder. No JS handles, Python callbacks or mutable state
 //! in the shared binding plan. Complete snapshots publish to the Browser log queue.
+mod assignment;
 mod defaults;
 mod filter;
 mod record;
@@ -39,6 +40,8 @@ enum Style {
 
 #[derive(Deserialize, serde::Serialize)]
 struct Config {
+    #[serde(default)]
+    text_only: bool,
     #[serde(default)]
     style: Style,
     mode: Mode,
@@ -106,6 +109,7 @@ struct Recorder {
     last_script: Option<std::rc::Rc<str>>,
     scratch: Vec<u8>,
     failed: Option<String>,
+    assignment: Option<assignment::Assignment>,
 }
 
 impl Recorder {
@@ -124,6 +128,7 @@ impl Recorder {
             last_script: None,
             scratch: Vec::new(),
             failed: None,
+            assignment: None,
         })
     }
 
@@ -136,6 +141,10 @@ impl Recorder {
         >,
         data: *mut std::ffi::c_void,
     ) {
+        let probe_origin = assignment::observe(&mut self.assignment, plan, input);
+        if self.config.text_only && probe_origin.is_some() {
+            return;
+        }
         self.sequence += 1;
         let record = Record::capture(
             plan,
@@ -143,15 +152,17 @@ impl Recorder {
             self.sequence,
             self.start.elapsed().as_nanos(),
             &mut self.last_script,
+            self.config.style == Style::Detailed,
         );
         let Some(log) = log else {
             self.failed = Some("Trace requires Browser(log=...)".to_owned());
             return;
         };
+
         self.scratch.clear();
         if serde_json::to_writer(
             &mut self.scratch,
-            &record.event(self.page_id, plan, self.config.style),
+            &record.event(self.page_id, plan, self.config.style, probe_origin),
         )
         .is_err()
         {
@@ -179,6 +190,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn reset_assignment(&mut self) {
+        if let Some(r) = &mut self.recorder {
+            r.assignment = None;
+        }
+    }
+
     fn command(&mut self, cmd: Command, plan: &Plan) -> Result<Vec<u8>> {
         if matches!(cmd, Command::Set { enabled: false }) {
             self.failed = false;
@@ -216,6 +233,7 @@ impl State {
                 } else if enabled {
                     self.recorder = Some(Box::new(Recorder::new(
                         Config {
+                            text_only: false,
                             mode: Mode::Bindings,
                             style: Style::Standard,
                             enabled,
@@ -261,6 +279,7 @@ unsafe extern "C" fn bindings_trace_control(
     data: *mut std::ffi::c_void,
 ) -> bool {
     let trace = &mut s.trace;
+    trace.reset_assignment();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let cmd = serde_json::from_slice(unsafe { slice::from_raw_parts(text, len) })?;
         trace.command(cmd, &s.plan)
@@ -288,6 +307,7 @@ unsafe extern "C" fn bindings_trace_control(
             | (u32::from(r.config.style == Style::Detailed) << 3);
         if !r.probes.is_empty() {
             reply.probes = r.probes.as_ptr();
+            reply.filtered |= assignment::position_mask(&r.probes) << 8;
         }
     }
     ok

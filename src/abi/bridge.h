@@ -27,7 +27,10 @@ struct PropertyPolicy {
     AllKeys = 32, ThrowStrict = 64, SilentSuccess = 128
   };
   std::uint8_t actions[6];  // TraceProperty::Kind; zero means no interception.
-  explicit operator bool() const { return actions[0] != 0; }
+  explicit operator bool() const {
+    for (auto action : actions) if (action) return true;
+    return false;
+  }
 };
 struct Interface {
   Id name, parent, first, count, slot, flags, length, prototype_flags;

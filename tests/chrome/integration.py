@@ -447,6 +447,56 @@ PROBE_DOM = """(() => {
 })()"""
 
 
+PROBE_WINDOW_NAMES = """(() => {
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  root.innerHTML = '<div id="__test__"></div><input name="__ignored__"><i id="__group__"></i>' +
+    '<form name="__group__"></form><img name="__image__"><div id="navigator"></div>' +
+    '<span id="734"></span><div id="__frame__"></div><div id="toString"></div>';
+  const element = root.firstChild, wp = Object.getPrototypeOf(Window.prototype);
+  const d = Object.getOwnPropertyDescriptor(wp, '__test__');
+  const single = [window.__test__ === element, globalThis.__test__ === element,
+    typeof __test__ !== 'undefined' && __test__ === element, '__test__' in window,
+    Object.hasOwn(window, '__test__'), Object.hasOwn(wp, '__test__'),
+    Reflect.ownKeys(wp).includes('__test__'), d && [d.value === element, d.writable, d.enumerable, d.configurable],
+    window[734] === root.querySelector('span'), typeof window.toString, navigator instanceof Navigator,
+    window.__ignored__ === undefined, window.__image__ === root.querySelector('img')];
+  window.__test__ = 42;
+  const shadow = [window.__test__, Object.hasOwn(window, '__test__'), delete window.__test__,
+    window.__test__ === element];
+  element.id = '__changed__';
+  shadow.push('__test__' in window, window.__changed__ === element);
+  const group = window.__group__, form = root.querySelector('form');
+  const multiple = [group instanceof HTMLCollection, group === window.__group__, group?.length,
+    group?.[0] === root.querySelector('i'), group?.[1] === form];
+  form.setAttribute('name', '__other__');
+  multiple.push(group?.length, window.__group__ === root.querySelector('i'), window.__other__ === form);
+  const frame = document.createElement('iframe');
+  frame.name = '__frame__';
+  root.appendChild(frame);
+  const child = frame.contentWindow;
+  const namedFrame = [child.name, window.__frame__ === child];
+  frame.name = '__renamed__';
+  namedFrame.push(child.name, window.__frame__ === child, window.__renamed__ === child);
+  child.document.body.innerHTML = '<i id="__pair__"></i><b id="__pair__"></b>';
+  const pair = child.__pair__;
+  namedFrame.push(pair instanceof child.HTMLCollection, pair?.[0] === child.document.body.firstChild,
+    window.__pair__ === undefined);
+  child.name = '__child__';
+  namedFrame.push(window.__child__ === child, window.__renamed__ === child);
+  frame.remove();
+  namedFrame.push(window.__child__ === undefined, window.__frame__ === root.querySelector('#__frame__'));
+  const host = document.createElement('div');
+  root.appendChild(host);
+  const hidden = document.createElement('div');
+  hidden.id = '__hidden__';
+  host.attachShadow({mode:'open'}).appendChild(hidden);
+  shadow.push('__hidden__' in window);
+  root.remove();
+  return JSON.stringify({single, shadow, multiple, namedFrame, removed: [group?.length, '__changed__' in window]});
+})()"""
+
+
 PROBE_DOCUMENT_ALL = """(() => {
   const doc = document.implementation.createHTMLDocument('test'), all = doc.all;
   const error = f => { try { f(); } catch (e) { return e.name; } };
@@ -815,7 +865,8 @@ LOADING = {
     if (event.data !== 'ping') return;
     parent.postMessage([event.source === parent, parent === top, parent.frames === top,
       top.parent === top, top[1] === window, frameElement === null, top.length,
-      check(() => top.document), check(() => top.location.href), check(() => top.name = 'x'),
+      check(() => top.document), check(() => top.parsed), check(() => top.location.href),
+      check(() => top.name = 'x'),
       check(() => Object.defineProperty(top, 'x', {value:1})), typeof top.postMessage,
       check(() => Object.getOwnPropertyDescriptor(top, 'document'))], event.origin);
   });
@@ -1124,6 +1175,7 @@ def probe(page, url, reflection, deep_fixture=False):
         "w0": json.loads(page.evaluate(PROBE_W0)),
         "dom": json.loads(page.evaluate(PROBE_DOM)),
         "document_all": json.loads(page.evaluate(PROBE_DOCUMENT_ALL)),
+        "window_names": json.loads(page.evaluate(PROBE_WINDOW_NAMES)),
         "interfaces": json.loads(page.evaluate(reflection)),
         "loading": probe_loading(page, url),
         "styles": probe_styles(page, url),

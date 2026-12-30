@@ -21,6 +21,8 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 
 ## Window 与 Navigator
 
+文档中的元素可以通过 `window["元素ID"]` 访问。`form`、`img`、`embed` 和 `object` 还支持按 `name` 查找。已有全局属性优先，同名子窗口优先于元素。多个匹配元素按文档顺序组成实时 `HTMLCollection`，移除或改名后自动更新。Shadow DOM 内部元素不会作为窗口命名属性暴露。
+
 `window.clientInformation` 和 `window.navigator` 在同一个 Window 中返回同一个 Navigator。各 iframe 使用各自的 Navigator。这里只实现了读取，尚未实现给 `clientInformation` 赋值时用普通自有属性替换访问器的行为。
 
 `navigator.plugins`、`navigator.mimeTypes` 和 `navigator.pdfViewerEnabled` 由[环境配置](ENVIRONMENT.md#插件和设备快照)共同决定。支持 `PluginArray`、`Plugin`、`MimeTypeArray` 的索引、具名访问、迭代及只读属性，`MimeType.enabledPlugin` 返回所属插件。`refresh()` 保留静态快照。`navigator.connection` 和 `navigator.getBattery()` 分别读取 `navigator.connection` 和 `navigator.battery` 配置，不生成设备变化事件。同一个 Navigator 的 `getBattery()` 复用同一 Promise，不同 Window 的对象和 Promise 相互独立。
@@ -38,6 +40,8 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 `querySelectorAll()` 返回静态 NodeList；`childNodes`、`children`、`getElementsBy*` 及 `scripts`/`forms`/`images`/`links` 返回会跟随树及相关属性变化的集合；`Element.attributes` / `NamedNodeMap`、`Attr`、`Document.createAttribute*` 与 `Element.*AttributeNode*` 支持实时同步、`NonMasking` 命名属性访问、命名空间属性与归属/冲突异常（`InUseAttributeError`、`NotFoundError`、`InvalidCharacterError`）。`HTMLInputElement.files` 与 `FileList` 支持按 `type="file"` 切换失效、`[SameObject]`、索引/迭代与 `item()`。支持 `:scope`、`:target` 及常用表单状态伪类（含 `form="id"` 关联的 `:default` 和 `<form>` `:valid`/`:invalid`）。`HTMLFormElement`、`HTMLInputElement`、`HTMLTextAreaElement`、`HTMLSelectElement`、`HTMLOptionElement`、`HTMLButtonElement`、`HTMLLabelElement`、`HTMLFieldSetElement`、`HTMLOptGroupElement` 支持常用值、属性反映、`form`/`labels`/`list`/`control` 关联、`elements`/`options`/`selectedOptions`（含 `HTMLFormControlsCollection`、`HTMLOptionsCollection`、`RadioNodeList` 及表单/下拉框索引和具名访问）以及派发可取消 `reset` 事件（含 `onreset` 与重入保护）的 `form.reset()`。
 
 这些功能不包含 `HTMLOptionsCollection.add`/`HTMLSelectElement.add`、完整 HTML5 容错分词或全部 DOM API。
+
+表单按控件的 `id` 或 `name` 查找时，命名属性可以遮蔽原型属性。例如表单含有 `<input name="action">` 时，`form.action` 读到该控件，`form.action = "/save"` 仍会更新提交地址，原始属性可用 `form.getAttribute("action")` 读取。控件改名后，表单保留已读取的旧名称，直到控件解除关联。`form.elements.namedItem()` 只查询当前名称。
 
 ## Shadow DOM、Custom Elements 与高级表单
 

@@ -242,6 +242,7 @@ pub struct Tree {
     arena: Arena,
     documents: HashMap<NodeId, Document>,
     attr_nodes: HashMap<NodeId, Vec<NodeId>>,
+    past_form_names: HashMap<NodeId, HashMap<String, NodeId>>,
     scroll_offsets: HashMap<NodeId, (f64, f64)>,
     canvases: HashMap<NodeId, canvas::Surface>,
     canvas_bytes: usize,
@@ -833,6 +834,9 @@ impl Tree {
                 || (self.is_slot(id) && key == "name") =>
             {
                 return self.shadow_property(id, key, write, args);
+            }
+            "name" if matches!(n.name.as_str(), "img" | "embed" | "object") => {
+                return self.resource_property(id, key, write, args);
             }
             _ if n.name == "a" => return self.anchor_property(id, key, write, args),
             _ if matches!(

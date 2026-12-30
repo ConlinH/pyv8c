@@ -7,9 +7,42 @@ use std::io::{self, Write};
 pub(in crate::logging) struct Clock {
     seconds: Option<u64>,
     prefix: String,
+    pending_trace: Option<Event>,
 }
 
 impl Clock {
+    pub(in crate::logging) fn loguru_batch(
+        &mut self,
+        out: &mut Vec<u8>,
+        events: &[Event],
+        color: bool,
+    ) -> io::Result<()> {
+        for event in events {
+            if let Some(previous) = self.pending_trace.take()
+                && !trace::is_shadowed_probe_unknown(&previous, event)
+            {
+                self.loguru(out, &previous, color)?;
+            }
+            if trace::is_probe_unknown(event) {
+                self.pending_trace = Some(event.clone());
+            } else {
+                self.loguru(out, event, color)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::logging) fn flush_pending(
+        &mut self,
+        out: &mut Vec<u8>,
+        color: bool,
+    ) -> io::Result<()> {
+        if let Some(event) = self.pending_trace.take() {
+            self.loguru(out, &event, color)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::logging) fn loguru(
         &mut self,
         out: &mut Vec<u8>,
@@ -211,5 +244,133 @@ mod tests {
             " | TRACE    | Thread-3 | P3:R4 | GET  | navigator.language [enter #17] | app.js"
         ));
         assert!(!text.contains("undefined"));
+    }
+
+    #[test]
+    fn trace_text_skips_only_marked_assignment_probes() {
+        let mut event = sample();
+        event.level = "TRACE".into();
+        event.module = "pyv8c.trace".into();
+        event.name = "web_api.trace".into();
+        event.message.clear();
+        event.fields = std::collections::BTreeMap::from([
+            ("page_id".into(), serde_json::json!(1)),
+            ("realm_id".into(), serde_json::json!(2)),
+            ("kind".into(), serde_json::json!("descriptor")),
+            ("interface".into(), serde_json::json!("HTMLInputElement")),
+            ("member".into(), serde_json::json!("content")),
+            ("style".into(), serde_json::json!("standard")),
+            (
+                "probe_origin".into(),
+                serde_json::json!("assignment_resolution"),
+            ),
+            (
+                "receiver".into(),
+                serde_json::json!({"type":"object", "interface":"HTMLInputElement"}),
+            ),
+            ("value".into(), serde_json::json!(false)),
+            ("outcome".into(), serde_json::json!("probe")),
+        ]);
+        let mut text = Vec::new();
+        Clock::default().loguru(&mut text, &event, false).unwrap();
+        assert!(text.is_empty());
+
+        event.fields.insert("kind".into(), serde_json::json!("has"));
+        Clock::default().loguru(&mut text, &event, false).unwrap();
+        assert!(text.is_empty());
+
+        event.fields.remove("probe_origin");
+        Clock::default().loguru(&mut text, &event, false).unwrap();
+        assert!(String::from_utf8(text).unwrap().contains("HAS"));
+    }
+
+    fn trace_event(
+        sequence: u64,
+        route: &str,
+        outcome: &str,
+        interface: &str,
+        value: serde_json::Value,
+    ) -> Event {
+        let mut event = sample();
+        event.level = "TRACE".into();
+        event.module = "pyv8c.trace".into();
+        event.name = "web_api.trace".into();
+        event.message.clear();
+        event.fields = BTreeMap::from([
+            ("sequence".into(), serde_json::json!(sequence)),
+            ("page_id".into(), serde_json::json!(1)),
+            ("realm_id".into(), serde_json::json!(2)),
+            ("generation".into(), serde_json::json!(3)),
+            ("kind".into(), serde_json::json!("get")),
+            ("interface".into(), serde_json::json!(interface)),
+            ("member".into(), serde_json::json!("nodeName")),
+            ("route".into(), serde_json::json!(route)),
+            ("outcome".into(), serde_json::json!(outcome)),
+            ("script".into(), serde_json::json!("sample.js")),
+            ("line".into(), serde_json::json!(4)),
+            ("column".into(), serde_json::json!(12)),
+            (
+                "receiver".into(),
+                serde_json::json!({"type":"object", "interface":"HTMLInputElement", "id":7}),
+            ),
+            ("value".into(), value),
+        ]);
+        event
+    }
+
+    #[test]
+    fn text_merges_only_adjacent_probe_unknown_with_real_binding_result() {
+        let probe = trace_event(
+            10,
+            "property",
+            "probe",
+            "HTMLInputElement",
+            serde_json::json!({"type":"unknown"}),
+        );
+        let result = trace_event(
+            11,
+            "rust_service",
+            "return",
+            "Node",
+            serde_json::json!("INPUT"),
+        );
+        assert!(trace::is_shadowed_probe_unknown(&probe, &result));
+        let mut text = Vec::new();
+        Clock::default()
+            .loguru_batch(&mut text, &[probe.clone(), result.clone()], false)
+            .unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(!text.contains("<unknown>"));
+        assert!(text.contains("→ \"INPUT\""));
+
+        let mut rows = Vec::new();
+        jsonl(&mut rows, &probe).unwrap();
+        jsonl(&mut rows, &result).unwrap();
+        assert_eq!(rows.iter().filter(|byte| **byte == b'\n').count(), 2);
+    }
+
+    #[test]
+    fn text_keeps_unknown_without_matching_followup() {
+        let probe = trace_event(
+            10,
+            "property",
+            "probe",
+            "HTMLInputElement",
+            serde_json::json!({"type":"unknown"}),
+        );
+        let unrelated = trace_event(
+            12,
+            "rust_service",
+            "return",
+            "Node",
+            serde_json::json!("INPUT"),
+        );
+        let mut text = Vec::new();
+        Clock::default()
+            .loguru_batch(&mut text, &[probe, unrelated], false)
+            .unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("<unknown>"));
+        assert!(text.contains("→ \"INPUT\""));
     }
 }

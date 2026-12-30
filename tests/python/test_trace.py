@@ -1,10 +1,13 @@
 """Binding events must be passive and remain scoped to the owning page."""
 
 import asyncio
+import re
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import pytest
 
 from pyv8c import Browser, LogConfig, Response, TraceConfig, TraceReader
 from pyv8c.async_api import Browser as AsyncBrowser
@@ -93,6 +96,11 @@ def test_trace_text_styles_are_page_local_and_passive(tmp_path):
             r.custom = obj;
             r.custom = new Uint8Array(3);
             r.custom = [1, 2];
+            const all = document.all;
+            r.custom = all;
+            r.custom = function example() {};
+            r.wrapped = new Proxy(all, { get() { hits++; } });
+            void all.length;
             r.password = 'private-data';
             hits""",
                 filename=source,
@@ -105,8 +113,12 @@ def test_trace_text_styles_are_page_local_and_passive(tmp_path):
     assert 'GET  | navigator.language → "' in text
     call = next(line for line in text.splitlines() if 'document.createElement("div")' in line)
     assert "→ HTMLDivElement" in call and "Thread-" not in call and "app.js" not in call
-    for value in ("Proxy", "Object", "Uint8Array(3)", "Array(2)"):
+    for value in ("Proxy", "Object", "Uint8Array(3)", "Array(2)", "ƒ example()"):
         assert f".custom = {value} | {source}:" in text
+    collection = re.search(r"HTMLDocument#\d+\.all → (HTMLAllCollection#[1-9]\d*) \|", text)
+    assert collection and f".custom = {collection[1]} |" in text
+    assert f"GET  | {collection[1]}.length → " in text
+    assert ".wrapped = Proxy |" in text
     assert "DOMRect#" in text and ".password = [redacted]" in text
 
 
@@ -188,6 +200,178 @@ def test_deep_probes_are_passive_and_separate_from_bindings():
             ("has", "x", True),
             ("descriptor", "x", False),
         ]
+
+
+def test_text_merges_probe_unknown_but_jsonl_keeps_both_events(tmp_path, capfd):
+    config = TraceConfig(mode="deep", style="detailed", default_filter=False, events="get")
+    script = "const input = document.createElement('input'); document.body.appendChild(input); input.nodeName;"
+
+    jsonl_path = tmp_path / "trace.jsonl"
+    with Browser(
+        trace=config,
+        log=LogConfig(output=jsonl_path, format="jsonl", console=True),
+    ) as browser:
+        browser.new_page().evaluate(script, filename="unknown.js")
+        browser.logs.flush()
+    console = capfd.readouterr().err
+    events = [event for event in TraceReader(jsonl_path).events() if event["member"] == "nodeName"]
+    assert [(event["route"], event["value"]) for event in events] == [
+        ("property", {"type": "unknown"}),
+        ("rust_service", "INPUT"),
+    ]
+    assert "HTMLInputElement#" in console
+    assert 'nodeName → "INPUT"' in console
+    assert "nodeName → <unknown>" not in console
+
+    text_path = tmp_path / "trace.log"
+    with Browser(trace=config, log=LogConfig(output=text_path)) as browser:
+        browser.new_page().evaluate(script, filename="unknown.js")
+    lines = [
+        line for line in text_path.read_text(encoding="utf-8").splitlines() if "nodeName" in line
+    ]
+    assert len(lines) == 1
+    assert 'nodeName → "INPUT"' in lines[0]
+    assert "<unknown>" not in lines[0]
+
+
+@pytest.mark.parametrize("style", ["standard", "compact", "detailed"])
+def test_assignment_probes_only_in_jsonl(tmp_path, capfd, monkeypatch, style):
+    monkeypatch.setenv("NO_COLOR", "1")
+    config = TraceConfig(
+        mode="deep",
+        style=style,
+        interfaces=("HTMLInputElement", "Window", "WindowProperties", "Navigator"),
+        events=("set", "has", "descriptor"),
+        routes="property",
+    )
+    script = """const input = document.createElement("input");
+input.content = "action";
+void ("content" in input);
+Object.getOwnPropertyDescriptor(input, "content");
+Object.getOwnPropertyDescriptor(input, "absent");
+void ("absent" in input);
+window.testA = 1; void ("testA" in window); Object.getOwnPropertyDescriptor(window, "testA");
+navigator.sendBeacon = 1;
+for (let i=0; i<3; ++i) document.createElement("input").probeField = i;"""
+    path = tmp_path / "probe.jsonl"
+    with Browser(trace=config, log=LogConfig(output=path, format="jsonl", console=True)) as browser:
+        browser.new_page().evaluate(script, filename="assignment.js")
+        browser.logs.flush()
+        events = list(TraceReader(path).events())
+    console = capfd.readouterr().err
+    assert [
+        e["kind"] for e in events[:7]
+    ] == "set descriptor has has descriptor descriptor has".split()
+    assert [e["value"] for e in events[:7]] == ["action", False, False, True, True, False, False]
+    assert [(e["interface"], e["kind"]) for e in events[7:13]] == [
+        ("Window", "set"),
+        ("WindowProperties", "has"),
+        ("Window", "descriptor"),
+        ("Window", "has"),
+        ("Window", "has"),
+        ("Window", "descriptor"),
+    ]
+    assert [e["value"] for e in events[7:13]] == [1, False, False, False, True, True]
+    assert [e["value"] for e in events[13:16]] == [1, False, True]
+    # V8 can omit HAS when adding the same key to subsequent fresh receivers.
+    assert [
+        e["kind"] for e in events[16:]
+    ] == "set descriptor has set descriptor set descriptor".split()
+    assert [e["sequence"] for e in events] == list(range(1, 24))
+    assert [(e["sequence"], e["probe_origin"]) for e in events if "probe_origin" in e] == [
+        (i, "assignment_resolution") for i in (2, 3, 9, 10, 11, 15, 16, 18, 19, 21, 23)
+    ]
+    if style != "detailed":
+        assert all("line" not in e and "column" not in e for e in events)
+
+    text = tmp_path / "probe.log"
+    with Browser(trace=config, log=LogConfig(output=text)) as browser:
+        browser.new_page().evaluate(script, filename="assignment.js")
+    for output in (console, text.read_text(encoding="utf-8")):
+        lines = [line for line in output.splitlines() if re.search(r"\| P\d+:R\d+ \|", line)]
+        verbs = [line.split("|")[2 if style == "compact" else 4].strip() for line in lines]
+        assert verbs == "SET HAS DESC DESC HAS SET HAS DESC SET SET SET SET".split()
+        assert "[assignment-resolution]" not in output
+        if style != "detailed":
+            continue
+        assert "HTMLInputElement#" in lines[0]
+        assert 'content = "action" | assignment.js:2:' in lines[0]
+        assert "true | assignment.js:3:" in lines[1]
+        assert "<present> | assignment.js:4:" in lines[2]
+        assert "undefined | assignment.js:5:" in lines[3]
+        assert "false | assignment.js:6:" in lines[4]
+
+
+def test_assignment_with_partial_probe_selection(tmp_path):
+    path = tmp_path / "partial.jsonl"
+    script = """const a = document.createElement("input");
+a.custom = "long value"; void ("custom" in a);"""
+    with Browser(log=LogConfig(output=path, format="jsonl")) as browser:
+        for events in (("set", "has"), ("has",)):
+            config = TraceConfig(
+                mode="deep", interfaces="HTMLInputElement", events=events, max_string_length=3
+            )
+            browser.new_page(trace=config).evaluate(script)
+        browser.logs.flush()
+    queries = [e for e in TraceReader(path).events() if e["kind"] == "has"]
+    assert [(e["value"], e.get("probe_origin")) for e in queries] == [
+        (False, "assignment_resolution"),
+        (True, None),
+        (False, None),
+        (True, None),
+    ]
+
+
+@pytest.mark.parametrize("style", ["standard", "compact", "detailed"])
+def test_trace_distinguishes_missing_and_undefined_without_repeating_getters(
+    tmp_path, capfd, style
+):
+    path = tmp_path / "lookups.jsonl"
+    config = TraceConfig(
+        mode="deep",
+        style=style,
+        default_filter=False,
+        interfaces=("Window", "WindowProperties"),
+        events="get",
+        routes="property",
+    )
+    with Browser(trace=config, log=LogConfig(output=path, format="jsonl", console=True)) as browser:
+        page = browser.new_page()
+        result = page.evaluate(
+            """(() => {
+              window.__pyv8cTraceUndefined = undefined;
+              window.__pyv8cTraceGetterCalls = 0;
+              Object.defineProperty(window, "__pyv8cTraceGetter", {
+                configurable: true,
+                get() { window.__pyv8cTraceGetterCalls += 1; return 7; }
+              });
+              const missing = typeof window.__pyv8cTraceMissing__;
+              const undefinedValue = window.__pyv8cTraceUndefined;
+              const getterValue = window.__pyv8cTraceGetter;
+              return JSON.stringify([missing, undefinedValue === undefined,
+                                     getterValue, window.__pyv8cTraceGetterCalls]);
+            })()""",
+            filename="lookups.js",
+        )
+        assert result == '["undefined",true,7,1]'
+        browser.logs.flush()
+    console = capfd.readouterr().err
+    events = [
+        event
+        for event in TraceReader(path).events()
+        if event["kind"] == "get"
+        and event["member"]
+        in {"__pyv8cTraceMissing__", "__pyv8cTraceUndefined", "__pyv8cTraceGetter"}
+    ]
+    missing = [event for event in events if event["member"] == "__pyv8cTraceMissing__"]
+    undefined = [event for event in events if event["member"] == "__pyv8cTraceUndefined"]
+    accessor = [event for event in events if event["member"] == "__pyv8cTraceGetter"]
+    assert len(missing) == 1 and missing[0]["value"] == {"type": "missing"}
+    assert len(undefined) == 1 and undefined[0]["value"] == {"type": "undefined"}
+    # Native observation reads only property metadata, so the JS getter still runs once.
+    assert len(accessor) == 1 and accessor[0]["value"] == {"type": "unknown"}
+    assert "<missing>" in console
+    assert "<unknown>" in console
 
 
 def test_trace_toggle_survives_navigation_and_keeps_generation():

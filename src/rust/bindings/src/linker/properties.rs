@@ -10,6 +10,27 @@ impl PropertyPolicy {
     const CHECK_PROTOTYPE: u8 = 16;
     const SILENT_SUCCESS: u8 = 128;
 
+    // LegacyOverrideBuiltIns reads through the named getter even for "in".
+    // Only assignment defers to a prototype setter. Delete is ordinary.
+    pub(super) fn override_builtins() -> Self {
+        const READ_ONLY: u8 = 1;
+        const DONT_ENUM: u8 = 2;
+        const THROW_STRICT: u8 = 64;
+        let read = READ_ONLY | DONT_ENUM;
+        let reject = read | THROW_STRICT | Self::SILENT_SUCCESS;
+        Self([0, read, read, reject | Self::CHECK_PROTOTYPE, reject, 0])
+    }
+
+    // The named-properties prototype exposes writable, non-enumerable
+    // descriptors. Assignment on the global creates an ordinary own property.
+    pub(super) fn named_prototype() -> Self {
+        const DONT_ENUM: u8 = 2;
+        const REJECT: u8 = 1 | 32 | 64; // read-only operation on every key, throw in strict mode
+        let visible = DONT_ENUM | Self::CHECK_PROTOTYPE;
+        let ignore = REJECT | Self::SILENT_SUCCESS;
+        Self([visible, visible, visible, ignore, ignore, REJECT])
+    }
+
     // Non-masking writable named properties. A descriptor can be writable
     // even when a particular backing object must reject mutation at runtime.
     pub(super) fn named_text() -> Self {

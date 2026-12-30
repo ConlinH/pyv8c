@@ -88,7 +88,16 @@ struct Handlers {
         return true;
       }
     }
-    const auto id = state.Unwrap(holder);
+    // A named-properties prototype has no instance fields. Use the owning
+    // context's mounted document, never the caller's global or JS accessors.
+    Local<Object> owner = holder;
+    if (state.view.interfaces[brand].shape == Shape::Prototype) {
+      if (ctx->GetSecurityToken() != state.vm->GetCurrentContext()->GetSecurityToken()) return false;
+      auto doc = ctx->GetEmbedderData(State::kBrands + state.view.count);
+      if (!doc->IsObject()) return false;
+      owner = doc.As<Object>();
+    }
+    const auto id = state.Unwrap(owner);
     if (!id) return false;
     if constexpr (named) {
       if ((flags & Policy::CheckOwn) && holder->HasRealNamedProperty(ctx, key).FromMaybe(true)) return false;
@@ -252,21 +261,25 @@ bool State::GlobalReceiver(const Slot& slot, v8::Local<v8::Object> receiver,
   return true;
 }
 
-void State::AttachProperties(v8::Local<v8::ObjectTemplate> instance, Id brand) {
+void State::AttachProperties(v8::Local<v8::ObjectTemplate> target, Id brand) {
   using N = Handlers<v8::Local<v8::Name>>;
   using I = Handlers<uint32_t>;
   const auto& row = view.interfaces[brand];
+  const bool enumerate = row.shape != Shape::Prototype;
   const bool trace = trace_probes && trace_probes[brand];
   auto data = v8::Integer::NewFromUnsigned(vm, brand);
   if (row.named || trace) {
     using Flags = v8::PropertyHandlerFlags;
     auto flags = static_cast<int>(Flags::kOnlyInterceptStrings);
     if (row.named_non_masking) flags |= static_cast<int>(Flags::kNonMasking);
-    instance->SetHandler(v8::NamedPropertyHandlerConfiguration(
-        N::Get, N::Set, N::Has, N::Delete, row.named ? N::Keys : nullptr, N::Define, N::Describe, data,
+    // With no query hook V8 uses the getter for existence checks. Keep
+    // observing queries on trace-only templates with no property policy.
+    auto query = row.named && !row.named.actions[Probe::Has] ? nullptr : N::Has;
+    target->SetHandler(v8::NamedPropertyHandlerConfiguration(
+        N::Get, N::Set, query, N::Delete, enumerate && row.named ? N::Keys : nullptr, N::Define, N::Describe, data,
         static_cast<Flags>(flags)));
   }
-  instance->SetHandler(v8::IndexedPropertyHandlerConfiguration(
-      I::Get, I::Set, I::Has, I::Delete, row.indexed ? I::Keys : nullptr, I::Define, I::Describe, data));
+  target->SetHandler(v8::IndexedPropertyHandlerConfiguration(
+      I::Get, I::Set, I::Has, I::Delete, enumerate && row.indexed ? I::Keys : nullptr, I::Define, I::Describe, data));
 }
 }  // namespace pyv8c::bridge

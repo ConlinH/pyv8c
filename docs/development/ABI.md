@@ -100,7 +100,9 @@ Engine Sink 只在同步回调期间借出有效 UTF-8，字节由引擎持有�
 
 ## Trace 与诊断日志
 
-`TraceControl` 借出 Rust 记录器持有的只读槽位和探针掩码，开关切换时不重建，随会话释放。`TraceInput`、`TraceProperty`、栈帧和键值切片只在同步记录时有效。详细模式下，V8 提供执行帧与可选的具名调用帧，行列从 1 开始，0 表示未知。Rust 在 owner 上脱敏并编码；Host 在返回前复制字节，日志线程只处理普通数据。
+`TraceControl` 借出 Rust 记录器持有的只读槽位和探针掩码，随会话释放。`filtered` 的第 8–13 位按 `TraceProperty::Kind` 指定需要栈顶位置的探针。`TraceInput`、`TraceProperty`、栈帧和键值切片只在同步记录时有效。详细模式下，V8 提供执行帧与可选的具名调用帧，行列从 1 开始，0 表示未知。其他风格按掩码提供栈顶位置，供 Rust 关联赋值探针。
+
+跨事件关联只保留位置、身份和属性名副本。`TraceInput.flags` 的第 4 位表示属性名被截断，此时不参与关联。第 5 位表示已确认不存在的 GET。Host 根据 Browser 的输出目标确定是否只写文本。仅文本时，Rust 在编码前跳过已识别的内部探针。启用 JSONL 时保留探针并标明来源，控制台在格式化时跳过它们。Host 在返回前复制字节，日志线程只处理普通数据。
 
 `LogSink` 的 `level` 为 0 时传递显式 Web API Trace（空帧表示记录失败），1–4 为文本诊断，5/6 为自动 TRACE/DEBUG 的 UTF-8 JSON 记录 `{name, fields}`，7/8 只查询相应级别是否开启（`text=null, len=0`），不发布记录。
 

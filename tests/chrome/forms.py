@@ -38,6 +38,51 @@ SCRIPT = r"""(() => {
     badForm.method, badForm.enctype, badForm.encoding, badForm.autocomplete, badForm.action,
   ];
 
+  // Named getter wins over prototype properties even on a detached form.
+  {
+    const f = document.createElement("form");
+    f.id = "original";
+    f.action = "/before";
+    document.body.appendChild(f);
+    document.body.removeChild(f);
+    const add = (id, name) => {
+      const input = document.createElement("input");
+      input.id = id;
+      input.name = name;
+      f.appendChild(input);
+      return input;
+    };
+    const user = add("username", "action");
+    const password = add("password", "textContent");
+    const submit = add("innerText", "id");
+    const d = Object.getOwnPropertyDescriptor(f, "action");
+    out.namedOverrides = [
+      f.action === user, f.textContent === password, f.innerText === submit, f.id === submit,
+      d?.value === user, d?.writable, d?.enumerable, d?.configurable, Reflect.ownKeys(f),
+      f.getAttribute("id"), Reflect.deleteProperty(f, "action"), f.action === user,
+    ];
+    f.action = "/after";
+    const getAction = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get;
+    out.namedWrites = [
+      f.action === user, f.getAttribute("action"), getAction.call(f).endsWith("/after"),
+      Reflect.defineProperty(f, "action", {value: 1}), f.action === user,
+    ];
+    user.name = "renamed";
+    out.pastNames = [f.action === user, f.elements.namedItem("action") === null];
+    f.removeChild(user);
+    f.appendChild(user);
+    out.pastNames.push(f.action === getAction.call(f), f.renamed === user);
+    const other = add("renamed", "other");
+    const group = f.renamed;
+    user.name = "changed";
+    other.id = "changed";
+    out.pastNames.push(group instanceof RadioNodeList, group.length, f.renamed === other);
+    const query = add("query", "item");
+    out.namedQuery = ["query" in f, typeof f.elements.item, f.item === query];
+    query.id = "updated";
+    out.namedQuery.push(f.query === query);
+  }
+
   // RadioNodeList
   const rnl = form.elements.namedItem("grp");
   out.rnl = [

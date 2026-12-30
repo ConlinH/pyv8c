@@ -26,6 +26,10 @@ pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<&'stat
             | "pathname" | "search" | "hash",
         ) => &[Param::UsvString],
         ("HTMLMetaElement", "content") => &[Param::String],
+        (
+            "HTMLIFrameElement" | "HTMLImageElement" | "HTMLEmbedElement" | "HTMLObjectElement",
+            "name",
+        ) => &[Param::String],
         ("HTMLScriptElement", "src") => &[Param::ScriptUrl],
         ("HTMLScriptElement", "text") => &[Param::ScriptText],
         ("HTMLScriptElement", "textContent" | "crossOrigin" | "referrerPolicy") => {

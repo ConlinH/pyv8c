@@ -160,6 +160,7 @@ impl LiveNode {
 
 #[derive(Default)]
 pub(super) struct Document {
+    pub window_names: Option<super::collection::WindowNames>,
     pub style: super::style::State,
     pub adopted_sheets: Vec<super::style::Sheet>,
     pub base_uri: std::cell::RefCell<Option<(u64, String)>>,
@@ -428,6 +429,7 @@ impl Tree {
                 }
             }
             self.documents.remove(&id);
+            self.past_form_names.remove(&id);
             self.scroll_offsets.remove(&id);
             if let Some(surface) = self.canvases.remove(&id) {
                 self.canvas_bytes -= surface.capacity();
@@ -457,6 +459,9 @@ impl Tree {
             self.invalidate_base_uri(self[parent].document);
         }
         self.structure = self.structure.wrapping_add(1);
+        if !removed.is_empty() {
+            self.prune_form_names();
+        }
         self.invalidate_sheet(parent);
         self.detach_sheets(parent, removed);
         if !removed.is_empty() {

@@ -1092,6 +1092,7 @@ def test_h2_set_content_wait_for_selector_and_evaluate_json():
                 assert page.url == "about:blank" and page.origin == "null"
                 assert page.evaluate_json("window.blankRan") == 42
                 assert page.wait_for_selector("#x", timeout=1) is None
+                assert page.evaluate("window['x'] === document.getElementById('x')") == "true"
 
                 # Staged commit -> domcontentloaded -> load without requesting /dir/index.html.
                 try:
@@ -1112,6 +1113,10 @@ def test_h2_set_content_wait_for_selector_and_evaluate_json():
                     assert "/dir/rel.js" in requested_paths
                     assert "/dir/defer.js" in requested_paths
                 assert page.evaluate_json("window.trace") == ["inline", "rel", "defer"]
+                assert (
+                    page.evaluate("!('x' in window) && window.root === document.body.firstChild")
+                    == "true"
+                )
 
                 # wait_for and wait_for_selector wait on timers and microtasks.
                 assert page.wait_for("window.ready", timeout=5) is None
@@ -2441,6 +2446,16 @@ def test_wapi2_forms_cookies_and_state_pseudoclasses(tmp_path):
                                 badForm.autocomplete, badForm.action,
                               ];
 
+                              const control = document.createElement("input");
+                              control.name = "action";
+                              badForm.appendChild(control);
+                              badForm.action = "/save";
+                              out.formShadow = [badForm.action === control, badForm.getAttribute("action")];
+                              control.name = "next";
+                              out.formShadow.push(badForm.action === control, badForm.elements.action === undefined);
+                              badForm.removeChild(control);
+                              out.formShadow.push(badForm.action);
+
                               const rnl = form.elements.namedItem("grp");
                               out.rnl = [
                                 rnl instanceof RadioNodeList,
@@ -2614,6 +2629,7 @@ def test_wapi2_forms_cookies_and_state_pseudoclasses(tmp_path):
                             "on",
                             base + "/page",
                         ]
+                        assert result["formShadow"] == [True, "/save", True, True, base + "/save"]
                         assert result["rnl"] == [True, True, True, 2, "r1"]
                         assert result["rnlAfterSet"] == ["r2", False, True]
                         assert result["rnlAfterMissing"] == ["r2", True]

@@ -6,7 +6,7 @@
 namespace pyv8c::bridge {
 struct TraceControl {
   Id max_string;  // zero disables the observation path
-  Id filtered;
+  Id filtered;  // bits 8..13: property kinds requiring a top-frame position
   // Optional immutable mask per interface, owned by the recorder until close.
   const std::uint8_t* probes;  // bits 0..5: operation, bit 7: test the key before sampling
   const std::uint8_t* slots;   // bits 0..4: selected targets; bit 7: exceptions only
@@ -37,7 +37,7 @@ struct TraceFrame {
 };
 struct TraceInput {
   enum Target : Id { Linked, Callback, Fixed, IllegalConstructor, JavaScript };
-  Id slot, depth, generation, realm, target, flags;
+  Id slot, depth, generation, realm, target, flags; // bit 4: key truncated, bit 5: confirmed missing GET
   const char* script;
   std::size_t script_length;
   TraceValue receiver, value, error;

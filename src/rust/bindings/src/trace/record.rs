@@ -125,6 +125,8 @@ pub(super) struct Event<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     caller: Option<&'a Location>,
     style: super::Style,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_origin: Option<&'static str>,
 }
 
 impl Record {
@@ -134,6 +136,7 @@ impl Record {
         sequence: u64,
         timestamp_ns: u128,
         last: &mut Option<Rc<str>>,
+        detailed: bool,
     ) -> Self {
         // Property probes have no callable slot and never borrow argument data.
         let mut origin = if let Some(p) = unsafe { input.property.as_ref() } {
@@ -166,7 +169,9 @@ impl Record {
             }
         };
         // All frame and UTF-8 pointers are borrowed only for this callback.
-        let (location, caller) = if let Some([top, outer]) = unsafe { input.frames.as_ref() } {
+        let (location, caller) = if detailed
+            && let Some([top, outer]) = unsafe { input.frames.as_ref() }
+        {
             let top = Location::capture(top, last);
             let caller = (top.script.is_none() && outer.script_length > 0)
                 .then(|| Location::capture(outer, last));
@@ -198,6 +203,8 @@ impl Record {
                     preview(&input.value)
                 }
             }
+        } else if input.flags & (1 << 5) != 0 {
+            Snapshot::Tagged("missing", None)
         } else {
             preview(&input.value)
         };
@@ -223,6 +230,7 @@ impl Record {
         page_id: u64,
         plan: &'a Plan,
         style: super::Style,
+        probe_origin: Option<&'static str>,
     ) -> Event<'a> {
         let (interface, member, kind, route) = self.origin.identify(plan);
         Event {
@@ -265,6 +273,7 @@ impl Record {
             location: &self.location,
             caller: self.caller.as_ref(),
             style,
+            probe_origin,
         }
     }
 }

@@ -9,10 +9,7 @@ use crate::{
     primitives::exception::DomException,
     protocol::service::{Argument, Param, ResultValue},
 };
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::{borrow::Cow, collections::HashMap};
 
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Param]> {
     let readonly = matches!(
@@ -298,40 +295,91 @@ impl Tree {
         self.form_controls(form).get(index as usize).copied()
     }
 
-    pub fn form_control_names(&self, form: NodeId) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut names = Vec::new();
-        for id in self.form_controls(form) {
+    pub(crate) fn named_controls<'a>(
+        &'a self,
+        form: NodeId,
+        name: &'a str,
+    ) -> impl Iterator<Item = NodeId> + 'a {
+        self.subtree(self.root(form)).filter(move |&id| {
             let node = &self[id];
-            for value in [node.attr("id"), node.attr("name")].into_iter().flatten() {
-                if !value.is_empty() && seen.insert(value) {
-                    names.push(value.to_owned());
-                }
-            }
-        }
-        names
+            self.is_listed_control(id)
+                && (node.attr("id") == Some(name) || node.attr("name") == Some(name))
+                && self.form_owner(id) == Some(form)
+        })
     }
 
-    pub fn form_named_item(&self, form: NodeId, name: &str) -> Option<ResultValue> {
+    // Blink's named cache returns id matches before name matches. The live
+    // RadioNodeList itself always follows tree order.
+    fn named_control(&self, form: NodeId, name: &str) -> Option<(NodeId, ResultValue)> {
         if name.is_empty() {
             return None;
         }
-        let matches: Vec<_> = self
-            .form_controls(form)
-            .into_iter()
-            .filter(|&id| {
-                let node = &self[id];
-                node.attr("id") == Some(name) || node.attr("name") == Some(name)
-            })
-            .collect();
-        match matches.as_slice() {
-            [] => None,
-            [single] => Some(ResultValue::Node(*single)),
-            _ => Some(ResultValue::Collection(Collection::new(
-                form,
-                Filter::FormNamed(name.to_owned()),
-            ))),
+        let mut matches = self.named_controls(form, name).peekable();
+        let first = matches.next()?;
+        if matches.peek().is_none() {
+            return Some((first, ResultValue::Node(first)));
         }
+        let past = std::iter::once(first)
+            .chain(matches)
+            .find(|&id| self[id].attr("id") == Some(name))
+            .unwrap_or(first);
+        let list = Collection::new(form, Filter::FormNamed(name.to_owned()));
+        Some((past, ResultValue::Collection(list)))
+    }
+
+    pub fn form_has_named_property(&self, form: NodeId, name: &str) -> bool {
+        self.past_form_names
+            .get(&form)
+            .is_some_and(|names| names.contains_key(name))
+            || self.named_controls(form, name).next().is_some()
+    }
+
+    pub(crate) fn form_named_item(&self, form: NodeId, name: &str) -> Option<ResultValue> {
+        self.named_control(form, name).map(|(_, value)| value)
+    }
+
+    // Only the form's named getter remembers a match. Its elements collection
+    // and the write/define visibility checks must not populate past names.
+    pub fn form_named_property(
+        &mut self,
+        form: NodeId,
+        name: &str,
+        read: bool,
+    ) -> Option<ResultValue> {
+        if !read {
+            return self
+                .form_has_named_property(form, name)
+                .then_some(ResultValue::Null);
+        }
+        let past = self
+            .past_form_names
+            .get(&form)
+            .and_then(|names| names.get(name))
+            .copied();
+        let Some((first, value)) = self.named_control(form, name) else {
+            return past.map(ResultValue::Node);
+        };
+        if past != Some(first) {
+            self.past_form_names
+                .entry(form)
+                .or_default()
+                .insert(name.to_owned(), first);
+        }
+        Some(value)
+    }
+
+    // A name survives a rename, but never dissociation, even when a control
+    // is reinserted before the next property lookup.
+    pub(in crate::dom::tree) fn prune_form_names(&mut self) {
+        if self.past_form_names.is_empty() {
+            return;
+        }
+        let mut past = std::mem::take(&mut self.past_form_names);
+        past.retain(|&form, names| {
+            names.retain(|_, id| self.form_owner(*id) == Some(form));
+            !names.is_empty()
+        });
+        self.past_form_names = past;
     }
 
     pub(crate) fn select_options(&self, select: NodeId) -> Vec<NodeId> {
@@ -839,6 +887,9 @@ impl Tree {
     }
 
     pub(crate) fn form_attr_changed(&mut self, id: NodeId, name: &str) {
+        if matches!(name, "form" | "id") {
+            self.prune_form_names();
+        }
         let node = &self[id];
         if node.namespace != HTML {
             return;

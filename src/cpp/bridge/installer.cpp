@@ -65,8 +65,13 @@ struct Installation {
     }
     if (row.instance_flags & Interface::Undetectable) instance->MarkAsUndetectable();
     if (row.instance_flags & Interface::CheckAccess) state.Protect(instance, i);
-    if (row.indexed || (state.trace_probes && state.trace_probes[i]))
+    if (row.shape == Shape::Prototype && row.named) {
+      auto prototype = fn->PrototypeTemplate();
+      prototype->SetImmutableProto();
+      state.AttachProperties(prototype, i);
+    } else if (row.indexed || row.named || (state.trace_probes && state.trace_probes[i])) {
       state.AttachProperties(instance, i);
+    }
     for (const auto& m : state.Members(row)) {
       if (m.site != Site::Instance) continue;
       auto key = Key(m.name);

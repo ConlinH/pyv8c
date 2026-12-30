@@ -381,7 +381,7 @@ pub struct Session {
     recycler: Option<usize>,
     _wake: Box<Wake>,
     _profile: Option<Arc<ProfileState>>,
-    _logs: Option<Arc<LogContext>>,
+    logs: Option<Arc<LogContext>>,
     child_trace: std::cell::RefCell<Option<Arc<str>>>,
     trace_enabled: std::cell::Cell<bool>,
 }
@@ -539,7 +539,7 @@ impl Session {
                 overrides,
                 _wake: wake,
                 _profile: profile,
-                _logs: logs,
+                logs,
                 child_trace: Default::default(),
                 trace_enabled: Default::default(),
             })
@@ -554,6 +554,19 @@ impl Session {
     pub fn trace(&self, command: &str) -> Result<String, String> {
         let mut input: serde_json::Value =
             serde_json::from_str(command).map_err(|e| e.to_string())?;
+        // The Browser owns the sinks. Determine delivery once, including for workers.
+        let configured;
+        let command = if input["op"] == "configure" {
+            input["text_only"] = self
+                .logs
+                .as_ref()
+                .is_some_and(|log| !log.writes_jsonl())
+                .into();
+            configured = input.to_string();
+            configured.as_str()
+        } else {
+            command
+        };
         let result = self.call(|p, sink, data| unsafe {
             nr_engine_trace(p, command.as_ptr(), command.len(), sink, data)
         })?;

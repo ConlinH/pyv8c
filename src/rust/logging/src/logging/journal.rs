@@ -65,17 +65,25 @@ impl Journal {
     /// Appends ordinary text or one JSON object per line to the configured file.
     pub fn append_buffered(&mut self, events: &[Event]) -> io::Result<()> {
         self.event_buf.clear();
-        for event in events {
-            if self.loguru {
-                self.clock.loguru(&mut self.event_buf, event, false)?;
-            } else {
+        if self.loguru {
+            self.clock
+                .loguru_batch(&mut self.event_buf, events, false)?;
+        } else {
+            for event in events {
                 format::jsonl(&mut self.event_buf, event)?;
             }
         }
         self.body.write_all(&self.event_buf)
     }
 
-    pub fn flush_durable(&self) -> io::Result<()> {
+    pub fn flush_durable(&mut self) -> io::Result<()> {
+        if self.loguru {
+            self.event_buf.clear();
+            self.clock.flush_pending(&mut self.event_buf, false)?;
+            if !self.event_buf.is_empty() {
+                self.body.write_all(&self.event_buf)?;
+            }
+        }
         self.body.sync_all()
     }
 }

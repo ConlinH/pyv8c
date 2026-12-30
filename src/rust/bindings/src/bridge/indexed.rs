@@ -135,12 +135,34 @@ fn get(
         }
         s.output(val)?
     } else if let Some(&node) = state.graph.nodes.get(&handle) {
-        let val = if state.tree.is_html_tag(node, "form") {
+        let val = if state.tree[node].kind == 9 {
+            let realm = state.loading.owner(node)?;
+            let name = match key {
+                Property::Index(i) => i.to_string(),
+                Property::Name(units) => String::from_utf16(units).ok()?,
+            };
+            if let Some(child) = state.named_child(realm, &name) {
+                *out = Output {
+                    kind: Kind::Window,
+                    handle: child.into(),
+                    ..Default::default()
+                };
+                return Some(());
+            }
+            state.tree.window_named_item(node, &name)?
+        } else if state.tree.is_html_tag(node, "form") {
             match key {
                 Property::Index(i) => Value::Node(state.tree.form_control_at(node, i)?),
-                Property::Name(name) => state
-                    .tree
-                    .form_named_item(node, &String::from_utf16_lossy(name))?,
+                Property::Name(name) => {
+                    let name = String::from_utf16_lossy(name);
+                    if !read {
+                        return state
+                            .tree
+                            .form_has_named_property(node, &name)
+                            .then_some(());
+                    }
+                    state.tree.form_named_property(node, &name, true)?
+                }
             }
         } else if state.tree.is_html_tag(node, "select") {
             let Property::Index(i) = key else {
@@ -375,18 +397,13 @@ extern "C" fn bindings_keys(s: &mut Session, handle: u64, names: bool, out: &mut
             }
             if let Some(&node) = state.graph.nodes.get(&handle) {
                 if state.tree.is_html_tag(node, "form") {
-                    *out = if names {
-                        let keys = state.tree.form_control_names(node);
-                        crate::bridge::service::string_list(
-                            &mut state.output,
-                            keys.iter().map(|s| s.encode_utf16()),
-                        )?
-                    } else {
-                        Output {
-                            kind: Kind::Number,
-                            number: state.tree.form_controls_len(node) as f64,
-                            ..Default::default()
-                        }
+                    if names {
+                        return None;
+                    }
+                    *out = Output {
+                        kind: Kind::Number,
+                        number: state.tree.form_controls_len(node) as f64,
+                        ..Default::default()
                     };
                     return Some(());
                 }

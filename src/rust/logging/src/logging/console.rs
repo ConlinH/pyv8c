@@ -88,9 +88,7 @@ impl Console {
                         // the first message of an otherwise idle terminal.
                         for batch in std::iter::once(first).chain(queue.try_iter()) {
                             records += batch.len() as u64;
-                            for event in batch {
-                                clock.loguru(&mut buffer, &event, color)?;
-                            }
+                            clock.loguru_batch(&mut buffer, &batch, color)?;
                             if records >= 64 || buffer.len() >= 64 * 1024 {
                                 break;
                             }
@@ -105,6 +103,18 @@ impl Console {
                     if !mirror && status.send(Ok(())).is_err() {
                         return;
                     }
+                }
+                buffer.clear();
+                let result = (|| {
+                    clock.flush_pending(&mut buffer, color)?;
+                    if buffer.is_empty() {
+                        return Ok(());
+                    }
+                    stream.lock().write_all(&buffer)
+                })();
+                if let Err(error) = result {
+                    let _ = status.send(Err(error));
+                    return;
                 }
                 let _ = status.send(Ok(()));
             })?;

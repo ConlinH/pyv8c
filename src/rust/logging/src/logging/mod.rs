@@ -250,6 +250,7 @@ impl Queue {
 
 pub struct LogContext {
     queue: Arc<Queue>,
+    jsonl: bool,
     writer: Mutex<Option<JoinHandle<()>>>,
     close_result: OnceLock<Result<(), Error>>,
     automatic_failure: OnceLock<Error>,
@@ -305,6 +306,7 @@ impl LogContext {
         });
         Ok(Arc::new(Self {
             queue,
+            jsonl: path.is_some() && format == Format::Jsonl,
             writer: Mutex::new(Some(writer)),
             close_result: OnceLock::new(),
             automatic_failure: OnceLock::new(),
@@ -314,6 +316,9 @@ impl LogContext {
     }
     pub fn enabled(&self, level: Level) -> bool {
         level >= self.minimum_level
+    }
+    pub fn writes_jsonl(&self) -> bool {
+        self.jsonl
     }
     pub fn publish_explicit(
         &self,
@@ -521,7 +526,7 @@ fn writer_loop(
         drop(state);
         queue.space.notify_all();
         let result = file
-            .as_ref()
+            .as_mut()
             .map_or(Ok(()), |f| f.flush_durable())
             .map_err(|e| Error::io("sync", e));
         if file.is_some() && result.is_ok() {
