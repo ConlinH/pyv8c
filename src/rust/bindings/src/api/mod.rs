@@ -3,6 +3,7 @@ pub(crate) mod canvas;
 pub(crate) mod crypto;
 pub(crate) mod dom;
 pub(crate) mod encoding;
+pub(crate) mod event_source;
 pub(crate) mod events;
 pub(crate) mod fetch;
 pub(crate) mod form_data;
@@ -116,5 +117,6 @@ domains! {
     Shadow => dom::shadow(session, owner, key, action, receiver, realm, args),
     Xhr => fetch::xhr(session, key, action, receiver, realm, args),
     WebSocket => websocket(session, key, action, receiver, realm, args),
+    EventSource => event_source(session, key, action, receiver, realm, args),
     History => window::history(session, key, action, receiver, args),
 }

@@ -23,7 +23,8 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 | 监听器与派发、默认动作、宿主输入 | [api/events/](src/api/events/)、[api/html/](src/api/html/)、[api/input/](src/api/input/) |
 | Fetch、XHR、Headers、Request、Response | [api/fetch/](src/api/fetch/)；共用 body 和 headers 包装器在 mod.rs，资源交付在 network.rs |
 | WebSocket、CloseEvent | [成员和发送预算](src/api/websocket/mod.rs)、[事件交付](src/api/websocket/delivery.rs)、[握手和传输](../core/src/websocket/)、[帧与协议校验](../web/src/network/websocket/)、[CloseEvent 构造](src/api/events/event.rs) |
-| Worker、MessagePort、结构化克隆 | [api/messaging/](src/api/messaging/)：worker 创建，transfer 验证，publish 提交，broker 排队，delivery 交付 |
+| EventSource | [状态与事件交付](src/api/event_source.rs)、[流式重连传输](../core/src/event_source.rs)、[SSE 解析与 URL/MIME 校验](../web/src/network/event_source.rs) |
+| Worker、MessagePort、结构化克隆 | [api/messaging/](src/api/messaging/)：经典与模块 worker 创建（入口图加载在 [document/modules/](src/document/modules/)），transfer 验证，publish 提交，broker 排队，delivery 交付 |
 | CSSOM、Canvas、几何、时钟 | [style.rs](src/api/style.rs)、[canvas/](src/api/canvas/)、[geometry.rs](src/api/geometry.rs)、[timers.rs](src/api/timers.rs)、[performance.rs](src/api/performance.rs) |
 | HTML 解析、脚本、样式表与加载屏障 | [document/](src/document/)；跨 Realm 任务选择在 [runtime/tasks.rs](src/runtime/tasks.rs) |
 | 显式 Web API 覆盖 | [目录、登记与递归检查](src/overrides.rs)、[接收者、原生访问与身份回收](src/overrides/instances.rs)、[host-client 作用域票据](../host-client/src/overrides.rs) |

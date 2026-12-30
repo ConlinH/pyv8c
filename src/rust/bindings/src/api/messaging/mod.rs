@@ -68,10 +68,20 @@ pub(crate) struct ImportCursor {
     pub urls: std::collections::VecDeque<String>,
 }
 
+pub(crate) enum WorkerEntry {
+    Classic,
+    ModuleFetch,
+    ModuleInline { bytes: Vec<u8>, mime: String },
+    ModuleInvalid,
+}
+
 pub(crate) struct WorkerInfo {
     pub url: String,
     pub name: String,
     pub origin: String,
+    pub is_module: bool,
+    pub credentials: crate::document::modules::Credentials,
+    pub entry: WorkerEntry,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -129,6 +139,7 @@ impl Drop for Channel {
 pub(crate) struct State {
     wake: Wake,
     worker: Option<(u64, WorkerInfo)>,
+    hold_incoming: bool,
     closed: bool,
     handles: HashMap<u64, Binding>,
     channels: HashMap<u64, Channel>,
@@ -166,6 +177,7 @@ impl State {
         Some(Self {
             wake: Wake(wake, data as usize),
             worker,
+            hold_incoming: false,
             closed: false,
             handles: Default::default(),
             channels: Default::default(),
@@ -182,6 +194,34 @@ impl State {
     }
     pub fn worker(&self) -> Option<&WorkerInfo> {
         self.worker.as_ref().map(|(_, info)| info)
+    }
+    pub(crate) fn set_hold_incoming(&mut self, hold: bool) {
+        self.hold_incoming = hold;
+    }
+    pub(crate) fn set_worker_url(&mut self, url: String) {
+        if let Some((_, info)) = &mut self.worker {
+            info.url = url;
+        }
+    }
+    pub(crate) fn take_worker_entry(&mut self) -> WorkerEntry {
+        self.worker
+            .as_mut()
+            .map_or(WorkerEntry::Classic, |(_, info)| {
+                std::mem::replace(&mut info.entry, WorkerEntry::Classic)
+            })
+    }
+    pub(crate) fn fail_worker_startup(&mut self) {
+        self.hold_incoming = false;
+        if let Some((endpoint, _)) = self.worker {
+            broker().send(
+                endpoint ^ 1,
+                Packet {
+                    finish: Some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        self.closed = true;
     }
     pub fn close(&mut self) {
         self.closed = true;
@@ -273,9 +313,12 @@ impl State {
         endpoint
     }
     pub fn runnable(&self, realm: u32) -> bool {
-        self.queues.get(&realm).is_some_and(|q| q.ready())
+        !self.hold_incoming && self.queues.get(&realm).is_some_and(|q| q.ready())
     }
     pub fn next_delivery(&self, realm: u32) -> Option<u64> {
+        if self.hold_incoming {
+            return None;
+        }
         let queue = self.queues.get(&realm)?;
         while let Some((target, endpoint)) = queue.next() {
             if self

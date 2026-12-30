@@ -30,6 +30,7 @@ extern "C" fn bindings_open_timeline(session: &mut Session, elapsed_ns: u64) -> 
                 object_urls: Default::default(),
             },
         );
+        session.start_worker_module(realm);
         Some(realm)
     }))
     .ok()

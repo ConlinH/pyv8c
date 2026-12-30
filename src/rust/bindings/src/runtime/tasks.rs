@@ -39,6 +39,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
     if !load.outgoing.is_empty()
         || !session.messages.outgoing.is_empty()
         || !session.websockets.outbox.is_empty()
+        || !session.event_sources.outbox.is_empty()
     {
         return RESOURCES;
     }
@@ -56,6 +57,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                 || session.modules.runnable(realm)
                 || session.messages.runnable(realm)
                 || session.websockets.has_pending(realm)
+                || session.event_sources.has_pending(realm)
                 || session.history.has_pending_task(realm)
                 || session.rejections.has_pending(realm)
             {
@@ -115,6 +117,7 @@ extern "C" fn bindings_begin_task(
                         || session.modules.runnable(**r)
                         || session.messages.runnable(**r)
                         || session.websockets.has_pending(**r)
+                        || session.event_sources.has_pending(**r)
                         || session.history.has_pending_task(**r)
                         || session.rejections.has_pending(**r)
                         || !t.reads.is_empty()
@@ -130,7 +133,7 @@ extern "C" fn bindings_begin_task(
         };
         session.dom.loading.last = realm;
         let start = session.timelines.get(&realm)?.next_source;
-        const SOURCES: u8 = 10;
+        const SOURCES: u8 = 11;
         for offset in 0..SOURCES {
             let source = (start + offset) % SOURCES;
             let t = session.timelines.get_mut(&realm)?;
@@ -203,6 +206,13 @@ extern "C" fn bindings_begin_task(
                 }
                 9 => {
                     let Some(target) = session.websockets.next_delivery(realm) else {
+                        continue;
+                    };
+                    selected.delivery = true;
+                    selected.resolver = target;
+                }
+                10 => {
+                    let Some(target) = session.event_sources.next_delivery(realm) else {
                         continue;
                     };
                     selected.delivery = true;

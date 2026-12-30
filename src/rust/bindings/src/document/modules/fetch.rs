@@ -10,7 +10,7 @@ fn mime_matches(kind: ModuleType, content_type: &str) -> bool {
     }
 }
 
-fn fetched(kind: ModuleType, mime: &str, integrity: &str, bytes: &[u8]) -> ModuleStatus {
+pub(super) fn fetched(kind: ModuleType, mime: &str, integrity: &str, bytes: &[u8]) -> ModuleStatus {
     if !mime_matches(kind, mime) {
         ModuleStatus::FetchFailed("Failed to load module script: invalid MIME type.".into())
     } else if !pyv8c_web::network::integrity::matches(integrity, bytes) {
@@ -84,6 +84,7 @@ impl Session {
                     credentials: match credentials {
                         Credentials::SameOrigin => "same-origin",
                         Credentials::Include => "include",
+                        Credentials::Omit => "omit",
                     }
                     .into(),
                     mode: "cors".into(),
@@ -150,11 +151,15 @@ impl Session {
             } else {
                 None
             };
+            let mut updated_url = None;
             if let Some(url) = response_url
                 && !matches!(response_type, "opaque" | "opaqueredirect")
                 && let ModuleStatus::Fetching { integrity, .. } = &record.status
             {
                 record.response_url = url;
+                if state.worker_entry == Some(mod_id) {
+                    updated_url = Some(record.response_url.clone());
+                }
                 record.status = fetched(
                     record.kind,
                     content_type.unwrap_or_default(),
@@ -166,6 +171,9 @@ impl Session {
                 }
             } else {
                 record.status = ModuleStatus::FetchFailed("Invalid module response.".into());
+            }
+            if let Some(url) = updated_url {
+                self.messages.set_worker_url(url);
             }
         } else {
             record.status = ModuleStatus::FetchFailed("Failed to fetch module script.".into());

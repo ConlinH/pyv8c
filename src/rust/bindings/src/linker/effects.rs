@@ -97,6 +97,7 @@ impl Builder<'_> {
             | ("Document", "onreadystatechange", Get | Set)
             | ("AbortSignal", "onabort", Get | Set)
             | ("WebSocket", "onopen" | "onmessage" | "onerror" | "onclose", Get | Set)
+            | ("EventSource", "onopen" | "onmessage" | "onerror", Get | Set)
             | ("XMLHttpRequest", "onreadystatechange", Get | Set)
             | (
                 "XMLHttpRequestEventTarget",

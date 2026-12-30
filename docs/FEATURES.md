@@ -70,6 +70,7 @@ HTML 完整缓冲后解析，不支持流式分词、`document.write`。未实�
 | AbortController、AbortSignal | reason 身份、throwIfAborted、abort/any/timeout、事件及监听器解绑 |
 | XMLHttpRequest | 异步 open/send/abort、状态和响应头、overrideMimeType（含 charset 解码与跨 open 保留）、upload 上传进度事件（`XMLHttpRequestUpload`）、文本/JSON/ArrayBuffer/Blob、超时与事件 |
 | WebSocket、CloseEvent | `Window` / `DedicatedWorker` 上的真实 RFC 6455 `ws://` / `wss://` 客户端；支持 URL 解析与协议校验、`Origin` / `Cookie` / `Set-Cookie` 共享、`Sec-WebSocket-Protocol` 协商、`USVString` / `Blob` / `ArrayBuffer` / `ArrayBufferView` 发送、`binaryType`（`blob`/`arraybuffer`）动态切换、`bufferedAmount`、分片重组、自动 `Pong`、`close(code, reason)` 校验（`[Clamp]`）及 `CloseEvent` |
+| EventSource | `Window` / `DedicatedWorker` 上的 Server-Sent Events 客户端；支持 `#fragment` 保留、`withCredentials`、跨源 CORS（不触发预检 `OPTIONS`）、重定向（`301`/`308` 更新重连 URL，`es.url` 保留原始地址，`MessageEvent.origin` 使用响应来源）、UTF-8 BOM 剥离、`\r\n`/`\r`/`\n` 分块解析、注释、单前导空格剥离、自定义 `event:`、`id:`（含 NUL 忽略与无 `data:` 更新）、`retry:` 重连与 `Last-Event-ID`、`Cookie`/`Set-Cookie` 共享 |
 
 WebSocket 的行为和资源限制如下。
 
@@ -90,11 +91,11 @@ WebSocket 的行为和资源限制如下。
 
 ## Worker 与消息
 
-- **经典 DedicatedWorker**：支持 HTTP(S)、Blob 和 data URL 入口、Worker 内 Fetch 与动态 `import()`。同步 `importScripts()` 先校验所有 URL，再顺序拉取并校验状态和 JS MIME；遇到错误即停止，可随 `terminate()` 或 `close()` 取消。
+- **DedicatedWorker（经典与模块）**：支持经典与 `{ type: "module", credentials, name }` 模块 Worker；支持 HTTP(S)、Blob 和 data URL 入口（`data:` 拥有不透明 `"null"` 来源，模块 Blob/data 按严格 JS MIME 校验）、静态/动态 `import()`、JSON 模块 `with { type: "json" }`、顶层 `await`、`import.meta.url` / `resolve`、`credentials: "omit" | "same-origin" | "include"` 及同步阶段早期消息暂存。模块 Worker 中调用 `importScripts()` 抛 `TypeError`，跨源 HTTP(S) Worker 抛 `SecurityError`。经典 Worker 的同步 `importScripts()` 先校验所有 URL，再顺序拉取并校验状态和 JS MIME；遇到错误即停止，可随 `terminate()` 或 `close()` 取消。
 - **通信**：支持 Window 与 Worker 消息、MessageChannel、MessagePort、结构化克隆及端口转移。转移撤销旧绑定并保留未读消息。BroadcastChannel 按 Profile 和来源隔离，不透明来源按文档标识隔离；不向自身发送，关闭后发送抛 `InvalidStateError`。
-- **事件**：支持 `MessageEvent`、`initMessageEvent()`、`lastEventId`、`source` 校验及冻结的 `ports`。Worker 向 Window 发送的消息中 `event.source` 为 `null`。未被 `self.onerror` 阻止的未捕获错误转发给 `worker.onerror`，入口加载失败则派发普通 Event。
+- **事件**：支持 `MessageEvent`、`initMessageEvent()`、`lastEventId`、`source` 校验及冻结的 `ports`。Worker 向 Window 发送的消息中 `event.source` 为 `null`。未被 `self.onerror` 阻止的运行时未捕获异常（含模块运行时异常和顶层 `await` 拒绝）转发给 `worker.onerror`（`ErrorEvent`），入口或静态依赖加载失败及模块编译/语法错误则派发普通 `Event("error")`。
 
-未实现 module Worker、SharedWorker、ServiceWorker 以及跨 owner WindowProxy 消息 source。
+未实现 SharedWorker、ServiceWorker 以及跨 owner WindowProxy 消息 source。
 
 ## 样式与布局
 

@@ -190,6 +190,9 @@ mod tests {
             url: "https://fixture.invalid/worker.js".into(),
             name: "worker".into(),
             origin: "https://fixture.invalid".into(),
+            is_module: false,
+            credentials: crate::document::modules::Credentials::SameOrigin,
+            entry: crate::api::messaging::WorkerEntry::Classic,
         }));
         let info = broker.claim(endpoint).expect("worker startup metadata");
         assert_eq!(info.url, "https://fixture.invalid/worker.js");

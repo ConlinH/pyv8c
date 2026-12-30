@@ -23,6 +23,7 @@ pub(crate) enum Cleanup {
     Message,
     Xhr(u32),
     WebSocket(u32),
+    EventSource(u32),
 }
 
 struct Entry {

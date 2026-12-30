@@ -202,6 +202,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         Target::Environment => Some("runtime/environment"),
         Target::Style => Some("dom/tree/style"),
         Target::Data(_) if module == "websocket" => Some("network/websocket/mod"),
+        Target::Data(_) if module == "event_source" => Some("network/event_source"),
         Target::Data(_) if module == "observers" => Some("runtime/layout_observers/mod"),
         _ => None,
     };

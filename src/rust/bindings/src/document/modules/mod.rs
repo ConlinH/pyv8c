@@ -53,9 +53,10 @@ pub(crate) enum GraphOutcome {
 // identities would make identical sources miss V8's compilation cache.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Credentials {
+pub(crate) enum Credentials {
     SameOrigin = 0,
     Include = 1,
+    Omit = 2,
 }
 
 struct PendingRoot {
@@ -72,6 +73,8 @@ struct RealmModules {
     script_roots: Vec<PendingRoot>,
     ready_imports: VecDeque<(Ticket, GraphOutcome)>,
     dynamic_imports: Vec<PendingRoot>,
+    worker_entry: Option<u64>,
+    worker_entry_ready: Option<GraphOutcome>,
 }
 
 #[derive(Default)]
@@ -94,7 +97,13 @@ impl Modules {
         let Some(state) = self.realms.get(&realm) else {
             return false;
         };
-        !state.compile_queue.is_empty() || !state.ready_imports.is_empty()
+        !state.compile_queue.is_empty()
+            || !state.ready_imports.is_empty()
+            || state.worker_entry_ready.is_some()
+    }
+
+    pub(crate) fn take_worker_entry_ready(&mut self, realm: Realm) -> Option<GraphOutcome> {
+        self.realms.get_mut(&realm)?.worker_entry_ready.take()
     }
 
     pub(super) fn next_compile(
@@ -277,6 +286,93 @@ impl Session {
             state.ready_imports.push_back((root.ticket, outcome));
             false
         });
+        if let Some(root) = state.worker_entry {
+            let outcome = graph::status(&mut state.records, root);
+            if !matches!(outcome, GraphOutcome::Pending) {
+                state.worker_entry = None;
+                state.worker_entry_ready = Some(outcome);
+            }
+        }
+    }
+
+    pub(crate) fn start_worker_module(&mut self, realm: Realm) {
+        let Some(info) = self.messages.worker() else {
+            return;
+        };
+        if !info.is_module {
+            return;
+        }
+        if self
+            .modules
+            .realms
+            .get(&realm)
+            .is_some_and(|s| s.worker_entry.is_some() || s.worker_entry_ready.is_some())
+        {
+            return;
+        }
+        let (url_str, credentials) = (info.url.clone(), info.credentials);
+        let entry = self.messages.take_worker_entry();
+        self.messages.set_hold_incoming(true);
+        match entry {
+            crate::api::messaging::WorkerEntry::ModuleFetch => {
+                if let Ok(url) = Url::parse(&url_str) {
+                    let mod_id = self.ensure_module(
+                        realm,
+                        url,
+                        ModuleType::JavaScript,
+                        credentials,
+                        String::new(),
+                    );
+                    self.modules.realms.entry(realm).or_default().worker_entry = Some(mod_id);
+                    self.advance_module_graphs(realm);
+                } else {
+                    self.modules
+                        .realms
+                        .entry(realm)
+                        .or_default()
+                        .worker_entry_ready = Some(GraphOutcome::FetchFailed(
+                        "Invalid worker module URL.".into(),
+                    ));
+                }
+            }
+            crate::api::messaging::WorkerEntry::ModuleInline { bytes, mime } => {
+                let mod_id = self.allocate_id();
+                let status = fetch::fetched(ModuleType::JavaScript, &mime, "", &bytes);
+                let enqueue = matches!(status, ModuleStatus::Fetched { .. });
+                let state = self.modules.realms.entry(realm).or_default();
+                state.map.insert(
+                    ModuleKey {
+                        url: url_str.clone(),
+                        kind: ModuleType::JavaScript,
+                    },
+                    mod_id,
+                );
+                state.records.insert(
+                    mod_id,
+                    ModuleRecord {
+                        kind: ModuleType::JavaScript,
+                        credentials,
+                        response_url: url_str,
+                        status,
+                    },
+                );
+                if enqueue {
+                    state.compile_queue.push_back(mod_id);
+                }
+                state.worker_entry = Some(mod_id);
+                self.advance_module_graphs(realm);
+            }
+            crate::api::messaging::WorkerEntry::ModuleInvalid
+            | crate::api::messaging::WorkerEntry::Classic => {
+                self.modules
+                    .realms
+                    .entry(realm)
+                    .or_default()
+                    .worker_entry_ready = Some(GraphOutcome::FetchFailed(
+                    "Failed to load module worker script.".into(),
+                ));
+            }
+        }
     }
 
     fn module_fallback_base(&self, realm: Realm) -> Option<String> {

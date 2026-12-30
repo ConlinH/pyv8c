@@ -190,6 +190,14 @@ impl TransportConfig {
         Ok(client.build()?)
     }
 
+    /// Server-Sent Events keep idle streams open indefinitely, so omit the
+    /// normal response-body read timeout while preserving TLS/proxy settings.
+    pub(crate) fn sse_client(&self) -> Result<wreq::Client> {
+        Ok(self
+            .client_builder(tls_options(&self.0.effective.tls)?)
+            .build()?)
+    }
+
     pub(crate) fn supports_wss(&self) -> bool {
         self.0
             .effective

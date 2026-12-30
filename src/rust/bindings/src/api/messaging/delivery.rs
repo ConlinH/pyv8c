@@ -168,6 +168,8 @@ unsafe extern "C" fn bindings_take_message(
     crate::reply(out, || {
         if target != 0 && s.websockets.is_socket(target) {
             crate::api::websocket::take_delivery(s, target, realm)
+        } else if target != 0 && s.event_sources.is_source(target) {
+            crate::api::event_source::take_delivery(s, target, realm)
         } else {
             take_message(s, target, realm)
         }
@@ -181,6 +183,7 @@ unsafe extern "C" fn bindings_finish_message(s: *mut Session, event: u64) {
             s.messages.drain_finished(lease.target);
         } else {
             s.websockets.finish_delivery(event);
+            s.event_sources.finish_delivery(event);
         }
     }
 }

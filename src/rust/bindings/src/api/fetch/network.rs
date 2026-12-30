@@ -226,6 +226,7 @@ unsafe extern "C" fn bindings_resources(
             .outgoing
             .drain(..)
             .chain(s.websockets.outbox.drain(..))
+            .chain(s.event_sources.outbox.drain(..))
             .chain(load.outgoing.drain(..))
         {
             unsafe { command.emit(emit, data) };
@@ -250,10 +251,13 @@ unsafe extern "C" fn bindings_resource_complete(
     response: &mut abi::Response,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if !response.body.valid() || response.kind > abi::WS_CLOSED {
+        if !response.body.valid() || response.kind > abi::SSE_CLOSED {
             return false;
         }
         if s.websockets.on_resource_complete(id, response) {
+            return true;
+        }
+        if s.event_sources.on_resource_complete(id, response) {
             return true;
         }
         if s.messages.complete(id, response.kind != abi::SUCCESS) {

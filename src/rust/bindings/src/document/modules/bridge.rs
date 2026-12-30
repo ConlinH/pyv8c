@@ -326,6 +326,7 @@ unsafe extern "C" fn bindings_dynamic_import(
         let credentials = match credential_tag {
             x if x == Credentials::SameOrigin as u32 => Credentials::SameOrigin,
             x if x == Credentials::Include as u32 => Credentials::Include,
+            x if x == Credentials::Omit as u32 => Credentials::Omit,
             _ => return set_err(session, "Invalid module credentials.".into()),
         };
         let fallback = if ref_str.is_empty() {

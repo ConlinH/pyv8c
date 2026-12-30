@@ -677,6 +677,83 @@ int main(int argc, char** argv) {
           cmds[0].protos.size() != 2 || cmds[0].protos[0] != "p1" || cmds[0].protos[1] != "p2")
         throw std::runtime_error("unexpected WS_CONNECT command emitted");
     }
+    // EventSource constants, validation, SSE_CONNECT/cancel, and Module Worker WORKER_MODULE emission.
+    {
+      Check(a, R"JS((() => {
+        const errName = fn => { try { fn(); return 'ok'; } catch (e) { return e.name; } };
+        if (EventSource.CONNECTING !== 0 || EventSource.OPEN !== 1 || EventSource.CLOSED !== 2) return false;
+        if (EventSource.prototype.CONNECTING !== 0 || EventSource.prototype.OPEN !== 1 || EventSource.prototype.CLOSED !== 2) return false;
+        if (errName(() => new EventSource()) !== 'TypeError') return false;
+        if (errName(() => new EventSource('http://[bad')) !== 'SyntaxError') return false;
+        const es = new EventSource('http://127.0.0.1:9002/sse#frag', { withCredentials: true });
+        if (es.url !== 'http://127.0.0.1:9002/sse#frag' || es.withCredentials !== true || es.readyState !== 0) return false;
+        window.__es = es;
+        const esClosed = new EventSource('http://127.0.0.1:9002/cancelled');
+        esClosed.close();
+        if (esClosed.readyState !== 2) return false;
+        if (errName(() => new Worker('http://other.invalid:9003/m.js', { type: 'module' })) !== 'SecurityError') return false;
+        if (errName(() => new Worker('http://other.invalid:9003/c.js')) !== 'SecurityError') return false;
+        return true;
+      })())JS");
+      struct CmdInfo {
+        std::uint32_t kind = 0;
+        std::uint32_t flags = 0;
+        std::string url;
+        std::string credentials;
+      };
+      std::vector<CmdInfo> cmds;
+      bindings_resources(
+          bindings.session(), a.id(),
+          [](void* data, const EngineResourceCommand* cmd) {
+            if (!cmd) return;
+            CmdInfo item;
+            item.kind = cmd->kind;
+            item.flags = cmd->flags;
+            item.url.assign(reinterpret_cast<const char*>(cmd->url.data), cmd->url.len);
+            item.credentials.assign(reinterpret_cast<const char*>(cmd->credentials.data),
+                                    cmd->credentials.len);
+            static_cast<std::vector<CmdInfo>*>(data)->push_back(std::move(item));
+          },
+          &cmds);
+      bool saw_sse = false;
+      for (const auto& c : cmds) {
+        if (c.kind == 12 && c.url == "http://127.0.0.1:9002/sse#frag" && c.flags == 1) saw_sse = true;
+        if (c.kind == 12 && c.url == "http://127.0.0.1:9002/cancelled")
+          throw std::runtime_error("closed EventSource should not emit SSE_CONNECT");
+      }
+      if (!saw_sse) throw std::runtime_error("missing expected SSE_CONNECT command");
+      Check(a, "window.__es.close(), window.__es.readyState === 2");
+      Check(a, R"JS((() => {
+        window.__mw = new Worker('data:text/javascript,1', { type: 'module', credentials: 'omit', name: 'mw' });
+        return true;
+      })())JS");
+      cmds.clear();
+      bindings_resources(
+          bindings.session(), a.id(),
+          [](void* data, const EngineResourceCommand* cmd) {
+            if (!cmd) return;
+            CmdInfo item;
+            item.kind = cmd->kind;
+            item.flags = cmd->flags;
+            item.url.assign(reinterpret_cast<const char*>(cmd->url.data), cmd->url.len);
+            item.credentials.assign(reinterpret_cast<const char*>(cmd->credentials.data),
+                                    cmd->credentials.len);
+            static_cast<std::vector<CmdInfo>*>(data)->push_back(std::move(item));
+          },
+          &cmds);
+      bool saw_mw = false;
+      for (const auto& c : cmds) {
+        if (c.kind == 6 && (c.flags & 2) != 0 && (c.flags & 1) == 0 && c.credentials == "omit" &&
+            c.url == "data:text/javascript,1") {
+          saw_mw = true;
+        }
+      }
+      if (!saw_mw) throw std::runtime_error("missing expected WORKER_MODULE command");
+      Check(a, "window.__mw.terminate(), delete window.__mw, delete window.__es, true");
+      bindings_resources(
+          bindings.session(), a.id(),
+          [](void*, const EngineResourceCommand*) {}, nullptr);
+    }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

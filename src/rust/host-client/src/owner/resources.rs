@@ -7,7 +7,8 @@ use super::{Session, Settings, Shared};
 use crate::{engine::ResourceReply, resource_abi as abi};
 #[cfg(feature = "navigation")]
 use pyv8c_core::{
-    DocumentResource, FetchOptions, FetchResponse, Request, WsCommand, WsConnect, WsEvent,
+    DocumentResource, FetchOptions, FetchResponse, Request, SseConnect, SseEvent, WsCommand,
+    WsConnect, WsEvent,
 };
 #[cfg(feature = "navigation")]
 use std::{sync::Arc, time::Duration};
@@ -17,6 +18,7 @@ pub(super) enum Ticket {
     Loading(Cancel),
     Worker(Shared),
     WebSocket(pyv8c_core::WsHandle),
+    EventSource(pyv8c_core::SseHandle),
 }
 #[cfg(feature = "navigation")]
 impl Ticket {
@@ -25,6 +27,7 @@ impl Ticket {
             Self::Loading(cancel) => cancel.cancel(),
             Self::Worker(owner) => State::stop(&owner),
             Self::WebSocket(handle) => handle.cancel(),
+            Self::EventSource(handle) => handle.cancel(),
         }
     }
 }
@@ -230,6 +233,111 @@ pub(super) fn drain(session: &Session, shared: &Shared, settings: &Settings) -> 
             }
             continue;
         }
+        if cmd.kind == abi::SSE_CONNECT {
+            let ticket = cmd.ticket;
+            #[cfg(feature = "navigation")]
+            if let Some(net) = &settings.network {
+                let cancel = Cancel::new();
+                let generation = {
+                    let mut state = shared.lock().unwrap();
+                    if state.pending.is_none() || state.resources.contains_key(&ticket) {
+                        return false;
+                    }
+                    state
+                        .resources
+                        .insert(ticket, Ticket::Loading(cancel.clone()));
+                    state.generation
+                };
+                let weak = Arc::downgrade(shared);
+                let connect = SseConnect {
+                    url: cmd.url,
+                    origin: cmd.origin,
+                    with_credentials: cmd.flags & abi::SSE_WITH_CREDENTIALS_FLAG != 0,
+                };
+                let submitted = net.submit_event_source(connect, cancel, move |event| {
+                    let Some(shared) = weak.upgrade() else { return };
+                    let (response, keep_ticket) = match event {
+                        SseEvent::Open { origin } => (
+                            ResourceReply {
+                                kind: abi::SSE_OPEN,
+                                url: origin,
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        SseEvent::Message {
+                            event_type,
+                            data,
+                            last_event_id,
+                        } => (
+                            ResourceReply {
+                                kind: abi::SSE_MESSAGE,
+                                url: event_type,
+                                status_text: last_event_id,
+                                body: data,
+                                ..ResourceReply::status(true, false)
+                            },
+                            true,
+                        ),
+                        SseEvent::Reconnecting => (
+                            ResourceReply {
+                                kind: abi::SSE_ERROR,
+                                ..ResourceReply::status(false, false)
+                            },
+                            true,
+                        ),
+                        SseEvent::Closed => (
+                            ResourceReply {
+                                kind: abi::SSE_CLOSED,
+                                ..ResourceReply::status(false, false)
+                            },
+                            false,
+                        ),
+                    };
+                    let delivery = Delivery {
+                        id: ticket,
+                        generation,
+                        worker: None,
+                        keep_ticket,
+                        response,
+                    };
+                    let state = shared.lock().unwrap();
+                    if state.generation == generation
+                        && state.resources.contains_key(&ticket)
+                        && let Some(pending) = &state.pending
+                    {
+                        let _ = pending.send(Message::Resource(Box::new(delivery)));
+                    }
+                });
+                match submitted {
+                    Ok(sse_handle) => {
+                        let mut state = shared.lock().unwrap();
+                        if state.generation == generation && state.resources.contains_key(&ticket) {
+                            state
+                                .resources
+                                .insert(ticket, Ticket::EventSource(sse_handle));
+                        } else {
+                            drop(state);
+                            sse_handle.cancel();
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        shared.lock().unwrap().resources.remove(&ticket);
+                    }
+                }
+            }
+            if !session.resource_complete(
+                ticket,
+                ResourceReply {
+                    kind: abi::SSE_CLOSED,
+                    ..ResourceReply::status(false, false)
+                },
+            ) {
+                return false;
+            }
+            continue;
+        }
         tracing::debug!(ticket = cmd.ticket, kind = cmd.kind, "resource.submitted");
         let ticket = cmd.ticket;
         #[cfg(feature = "navigation")]
@@ -338,6 +446,7 @@ fn decode(cmd: crate::engine::Resource) -> Option<Work> {
                 referrer: cmd.referrer,
                 source: cmd.inline.then_some(cmd.body),
                 credentials: cmd.credentials,
+                is_module: cmd.flags & abi::WORKER_MODULE != 0,
             }));
         }
         abi::SCRIPT => {

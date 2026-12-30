@@ -35,6 +35,8 @@ SCENARIOS = {
     "form_data": Scenario(cache=True),
     "messaging": Scenario(),
     "websocket": Scenario(),
+    "module_worker": Scenario(),
+    "event_source": Scenario(),
     "rendering": Scenario(),
     "shadow_dom": Scenario(cache=True),
     "storage": Scenario("restart"),

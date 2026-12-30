@@ -14,6 +14,7 @@ pub(super) struct Entry {
     pub referrer: String,
     pub source: Option<Vec<u8>>,
     pub credentials: String,
+    pub is_module: bool,
     pub trace: Option<Arc<str>>,
 }
 
@@ -33,6 +34,7 @@ impl Entry {
             referrer,
             source,
             credentials,
+            is_module,
             trace,
         } = self;
         tracing::debug!(worker=id,ticket,generation,url=%pyv8c_core::diagnostic_url(&url),"worker.script.loading");
@@ -140,6 +142,10 @@ impl Entry {
                 let _ = sender.send(Delivery::worker(ticket, generation, id, false));
             }
         };
+        if is_module {
+            loaded(Some((url, Vec::new())));
+            return true;
+        }
         if let Some(source) = source {
             loaded(Some((url, source)));
             return true;

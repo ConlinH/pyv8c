@@ -104,6 +104,29 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             );
         }
         assert_eq!(
+            worker.slots[worker.interfaces[worker.classes["EventSource"] as usize].slot as usize]
+                .kind,
+            DATA
+        );
+        for (key, expected) in [
+            ("url", DATA),
+            ("withCredentials", DATA),
+            ("readyState", DATA),
+            ("close", DATA),
+            ("onopen", CALLBACK),
+            ("onmessage", CALLBACK),
+            ("onerror", CALLBACK),
+        ] {
+            assert_eq!(
+                worker.slots[worker_member("EventSource", key).slot as usize].kind,
+                expected,
+                "worker EventSource.{key}"
+            );
+        }
+        for key in ["CONNECTING", "OPEN", "CLOSED"] {
+            let _ = worker_member("EventSource", key);
+        }
+        assert_eq!(
             worker.slots[worker.interfaces[worker.classes["WebSocket"] as usize].slot as usize]
                 .kind,
             DATA
@@ -461,6 +484,13 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             ("WebSocket", "onmessage", CALLBACK),
             ("WebSocket", "onerror", CALLBACK),
             ("WebSocket", "onclose", CALLBACK),
+            ("EventSource", "url", DATA),
+            ("EventSource", "withCredentials", DATA),
+            ("EventSource", "readyState", DATA),
+            ("EventSource", "close", DATA),
+            ("EventSource", "onopen", CALLBACK),
+            ("EventSource", "onmessage", CALLBACK),
+            ("EventSource", "onerror", CALLBACK),
             ("CloseEvent", "wasClean", CALLBACK),
             ("CloseEvent", "code", CALLBACK),
             ("CloseEvent", "reason", CALLBACK),
@@ -496,6 +526,13 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
         assert_eq!(plan.slots[interface("WebSocket").slot as usize].kind, DATA);
         for key in ["CONNECTING", "OPEN", "CLOSING", "CLOSED"] {
             let _ = member("WebSocket", key);
+        }
+        assert_eq!(
+            plan.slots[interface("EventSource").slot as usize].kind,
+            DATA
+        );
+        for key in ["CONNECTING", "OPEN", "CLOSED"] {
+            let _ = member("EventSource", key);
         }
         assert_eq!(
             plan.slots[interface("HTMLElement").slot as usize].kind,

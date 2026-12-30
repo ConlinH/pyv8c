@@ -163,6 +163,33 @@ impl Session {
             }
             return Some(step);
         }
+        if let Some(outcome) = self.modules.take_worker_entry_ready(realm) {
+            match outcome {
+                GraphOutcome::Ready(mod_id) => {
+                    self.messages.set_hold_incoming(false);
+                    let url = self
+                        .messages
+                        .worker()
+                        .map(|w| w.url.clone())
+                        .unwrap_or_default();
+                    let step = Step {
+                        target: mod_id,
+                        url: url.as_ptr(),
+                        size: url.len(),
+                        ..Step::new(Action::EvaluateModule, realm)
+                    };
+                    run.source = Some((url, String::new()));
+                    return Some(step);
+                }
+                GraphOutcome::FetchFailed(_)
+                | GraphOutcome::ResolveError(_)
+                | GraphOutcome::CompileError(_) => {
+                    self.messages.fail_worker_startup();
+                    return Some(Step::default());
+                }
+                GraphOutcome::Pending => unreachable!(),
+            }
+        }
         let reporter = Reporter::for_session(self);
         let dom = &mut self.dom;
         let waiting = dom.loading.waiting(realm);

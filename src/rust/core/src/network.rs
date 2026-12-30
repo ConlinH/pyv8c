@@ -51,13 +51,14 @@ pub(crate) struct Profile {
     pub(crate) dispatch: tracing::Dispatch,
     pub(crate) closed: Cancel,
     pub(crate) jar: Arc<CookieJar>,
-    hooks: Option<Hooks>,
+    pub(crate) hooks: Option<Hooks>,
     io: Mutex<Option<Arc<Transport>>>,
 }
 
 pub(crate) struct Transport {
     client: Client,
     ws_client: Mutex<Option<Client>>,
+    sse_client: Mutex<Option<Client>>,
     runtime: Option<Runtime>,
 }
 
@@ -163,6 +164,7 @@ impl Session {
         let transport = Arc::new(Transport {
             client,
             ws_client: Mutex::default(),
+            sse_client: Mutex::default(),
             runtime: Some(runtime),
         });
         *io = Some(transport.clone());
@@ -178,6 +180,19 @@ impl Session {
             return Ok(client.clone());
         }
         let client = self.0.config.ws_client()?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    pub(crate) fn sse_client(&self, transport: &Transport) -> Result<Client> {
+        let mut slot = transport
+            .sse_client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = &*slot {
+            return Ok(client.clone());
+        }
+        let client = self.0.config.sse_client()?;
         *slot = Some(client.clone());
         Ok(client)
     }

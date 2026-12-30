@@ -56,7 +56,10 @@ pub const URL_SYNC: u32 = 8;
 pub const WS_CONNECT: u32 = 9;
 pub const WS_SEND: u32 = 10;
 pub const WS_CLOSE: u32 = 11;
+pub const SSE_CONNECT: u32 = 12;
 pub const INLINE: u32 = 1;
+pub const WORKER_MODULE: u32 = 2;
+pub const SSE_WITH_CREDENTIALS_FLAG: u32 = 1;
 pub const WS_BINARY_FLAG: u32 = 1;
 pub const WS_HAS_CODE_FLAG: u32 = 2;
 pub const NAV_PUSH: u32 = 0;
@@ -151,6 +154,10 @@ pub const WS_BINARY: u32 = 5;
 pub const WS_SENT: u32 = 6;
 pub const WS_ERROR: u32 = 7;
 pub const WS_CLOSED: u32 = 8;
+pub const SSE_OPEN: u32 = 9;
+pub const SSE_MESSAGE: u32 = 10;
+pub const SSE_ERROR: u32 = 11;
+pub const SSE_CLOSED: u32 = 12;
 
 #[repr(C)]
 #[derive(Default)]

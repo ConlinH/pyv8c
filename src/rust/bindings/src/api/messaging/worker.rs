@@ -21,12 +21,14 @@ pub(crate) fn dom_signature(
 }
 
 pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Option<Return> {
-    let (raw, name, kind, credentials) = match arguments {
+    use crate::document::modules::Credentials;
+    let (raw, name, kind, credentials, credentials_enum) = match arguments {
         [Arg::Text(url)] => (
             String::from_utf16_lossy(url),
             String::new(),
             "classic",
             "same-origin",
+            Credentials::SameOrigin,
         ),
         [
             Arg::Text(url),
@@ -34,10 +36,10 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
             Arg::Text(name),
             Arg::Enum(worker_type),
         ] => {
-            let credentials = match credentials {
-                0 => "omit",
-                1 => "same-origin",
-                2 => "include",
+            let (credentials, credentials_enum) = match credentials {
+                0 => ("omit", Credentials::Omit),
+                1 => ("same-origin", Credentials::SameOrigin),
+                2 => ("include", Credentials::Include),
                 _ => return Some(Return::TypeError("Invalid worker credentials mode")),
             };
             let kind = match worker_type {
@@ -50,13 +52,12 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
                 String::from_utf16_lossy(name),
                 kind,
                 credentials,
+                credentials_enum,
             )
         }
         _ => return Some(Return::TypeError("Invalid worker URL")),
     };
-    if kind != "classic" {
-        return Some(Return::TypeError("Module workers are not supported"));
-    }
+    let is_module = kind == "module";
     let base = s
         .timelines
         .get(&realm)
@@ -79,44 +80,86 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
         .to_owned();
     let referrer = s.dom.loading.referrer(realm).unwrap_or(&base).to_owned();
     if matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() != origin {
-        return Some(Return::TypeError("Worker script must be same-origin"));
+        return Some(Return::Exception(
+            "SecurityError",
+            "Failed to construct 'Worker': Script cannot be accessed from this origin.",
+        ));
     }
+    let worker_origin = if url.scheme() == "data" {
+        "null".to_owned()
+    } else {
+        origin
+    };
     let mut body = Vec::new();
-    let inline = match url.scheme() {
-        "blob" => {
-            let blob = s
+    let (inline, entry) = if is_module {
+        match url.scheme() {
+            "blob" => match s
                 .timelines
                 .get_mut(&realm)?
                 .object_urls
-                .acquire(url.as_str())?;
-            body.extend_from_slice(blob.bytes());
-            true
+                .acquire(url.as_str())
+            {
+                Some(blob) => (
+                    false,
+                    WorkerEntry::ModuleInline {
+                        bytes: blob.bytes().to_vec(),
+                        mime: blob.mime().to_owned(),
+                    },
+                ),
+                None => (false, WorkerEntry::ModuleInvalid),
+            },
+            "data" => match pyv8c_web::network::http::parse_data_url(url.as_str()) {
+                Some((mime, bytes)) => (false, WorkerEntry::ModuleInline { bytes, mime }),
+                None => (false, WorkerEntry::ModuleInvalid),
+            },
+            _ => (false, WorkerEntry::ModuleFetch),
         }
-        "data" => {
-            body = pyv8c_web::network::http::decode_data_url(url.as_str())?;
-            true
-        }
-        _ => false,
+    } else {
+        let inline = match url.scheme() {
+            "blob" => {
+                let blob = s
+                    .timelines
+                    .get_mut(&realm)?
+                    .object_urls
+                    .acquire(url.as_str())?;
+                body.extend_from_slice(blob.bytes());
+                true
+            }
+            "data" => {
+                body = pyv8c_web::network::http::decode_data_url(url.as_str())?;
+                true
+            }
+            _ => false,
+        };
+        (inline, WorkerEntry::Classic)
     };
     let object = publish(s, pyv8c_web::runtime::events::target_for("Worker"))?;
     runtime_log!(Reporter::for_session(s), 1, "worker.create.requested", {"realm":realm,"handle":object.handle,"url":pyv8c_web::network::http::diagnostic_url(url.as_str()),"inline":inline,"kind":kind});
     let endpoint = broker().pair(Some(WorkerInfo {
         url: url.to_string(),
         name: name.clone(),
-        origin: origin.clone(),
+        origin: worker_origin,
+        is_module,
+        credentials: credentials_enum,
+        entry,
     }));
     s.objects.track(object.handle, Cleanup::Message);
     s.messages.bind_worker(realm, object.handle, endpoint ^ 1);
     let ticket = s.allocate_id();
     s.messages.worker_ticket(ticket, object.handle);
+    let flags = (if inline {
+        crate::resource_abi::INLINE
+    } else {
+        0
+    }) | (if is_module {
+        crate::resource_abi::WORKER_MODULE
+    } else {
+        0
+    });
     s.messages.outgoing.push(crate::bridge::resources::Command {
         ticket,
         kind: crate::resource_abi::WORKER,
-        flags: if inline {
-            crate::resource_abi::INLINE
-        } else {
-            0
-        },
+        flags,
         url: url.into(),
         worker_id: endpoint,
         referrer,
@@ -128,6 +171,11 @@ pub(crate) fn create(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Opti
 }
 
 pub(crate) fn import_scripts(s: &mut Session, realm: u32, arguments: &[Arg<'_>]) -> Option<Return> {
+    if s.messages.worker().is_some_and(|w| w.is_module) {
+        return Some(Return::TypeError(
+            "Module scripts don't support importScripts().",
+        ));
+    }
     let [Arg::Group(n), rest @ ..] = arguments else {
         return Some(Return::TypeError("Invalid importScripts arguments"));
     };
