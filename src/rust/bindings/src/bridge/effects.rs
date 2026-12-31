@@ -11,7 +11,7 @@ pub(crate) struct Args {
     pub(crate) count: usize,
 }
 #[repr(u32)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) enum Kind {
     #[default]
     Undefined,
@@ -46,7 +46,7 @@ pub(crate) enum Kind {
     RegistryWhenDefined,
 }
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Output {
     pub(crate) kind: Kind,
     pub(crate) release: bool,

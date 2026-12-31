@@ -65,6 +65,7 @@ pub(crate) enum Target {
     Environment,
     Style,
     Dom(crate::api::dom::Handler),
+    Script,
     General,
 }
 #[derive(Copy, Clone)]

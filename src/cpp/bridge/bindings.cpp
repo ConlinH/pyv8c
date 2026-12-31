@@ -2,6 +2,7 @@
 #include "bridge/state.h"
 #include "bridge/effects.h"
 #include "bridge/data.h"
+#include "bridge/script_ops.h"
 #include "bridge/modules.h"
 #include "bridge/observers.h"
 #include <effects.h>
@@ -110,7 +111,7 @@ void State::ClearRealmHandles(v8::Local<v8::Context> ctx) noexcept {
   const auto id = RealmId(ctx);
   contexts.erase(id);
   realm_modules.erase(id);
-  for (auto key : {LoadKey(), TimerKey(), ResolverKey(), FrameKey(), RejectionKey()})
+  for (auto key : {LoadKey(), TimerKey(), ResolverKey(), FrameKey(), RejectionKey(), ValueKey()})
     ctx->SetEmbedderData(key, v8::Undefined(vm));
 }
 
@@ -122,7 +123,7 @@ State::State(v8::Isolate* isolate, std::span<const uint8_t> idl, std::uint64_t w
                           log, log_data,
                           &view, error, sizeof(error));
   if (!session) throw std::runtime_error(error);
-  if (view.version != 21 || view.size != sizeof(View) || view.global >= view.count) {
+  if (view.version != 22 || view.size != sizeof(View) || view.global >= view.count) {
     bindings_close(session);
     throw std::runtime_error("Invalid IDL plan ABI");
   }
@@ -263,6 +264,8 @@ void State::Invoke(Id index, const Info& info, const Override* entry) try {
     }
     case Route::Data:
       return ExecuteData(*this, index, info);
+    case Route::Script:
+      return ExecuteScript(*this, index, info);
     case Route::Effect:
       return ExecuteEffect(*this, index, info);
     case Route::Service:

@@ -754,6 +754,101 @@ int main(int argc, char** argv) {
           bindings.session(), a.id(),
           [](void*, const EngineResourceCommand*) {}, nullptr);
     }
+    // SubtleCrypto / CryptoKey: Record fields (Uint8Array publicExponent), structuredClone, roundtrips.
+    {
+      Check(a, R"JS((() => {
+        window.__cryptoOk = 'pending';
+        (async () => {
+          const s = crypto.subtle;
+          const enc = new TextEncoder();
+          const gcm = await s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['decrypt', 'encrypt']);
+          if (gcm.usages.join(',') !== 'encrypt,decrypt') throw new Error('usages');
+          if (gcm.algorithm === gcm.algorithm || Object.isFrozen(gcm.algorithm)) throw new Error('alg identity');
+          const cloned = structuredClone(gcm);
+          if (cloned.extractable !== false) throw new Error('clone ext');
+          const iv = new Uint8Array(12);
+          const ct = await s.encrypt({ name: 'AES-GCM', iv }, cloned, enc.encode('hi'));
+          const pt = await s.decrypt({ name: 'AES-GCM', iv }, gcm, ct);
+          if (new TextDecoder().decode(pt) !== 'hi') throw new Error('gcm rt');
+          const hmac = await s.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']);
+          const hsig = await s.sign('HMAC', hmac, enc.encode('m'));
+          if (!(await s.verify('HMAC', hmac, hsig, enc.encode('m')))) throw new Error('hmac');
+          const ec = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+          const esig = await s.sign({ name: 'ECDSA', hash: 'SHA-256' }, ec.privateKey, enc.encode('e'));
+          if (!(await s.verify({ name: 'ECDSA', hash: 'SHA-256' }, ec.publicKey, esig, enc.encode('e')))) throw new Error('ecdsa');
+          const rsa = await s.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
+          if (!(rsa.publicKey.algorithm.publicExponent instanceof Uint8Array)) throw new Error('rsa exp');
+          const rct = await s.encrypt({ name: 'RSA-OAEP', label: new Uint8Array([0xff, 0]) }, rsa.publicKey, enc.encode('r'));
+          const rpt = await s.decrypt({ name: 'RSA-OAEP', label: new Uint8Array([0xff, 0]) }, rsa.privateKey, rct);
+          if (new TextDecoder().decode(rpt) !== 'r') throw new Error('rsa rt');
+          window.__cryptoOk = 'ok';
+        })().catch(e => { window.__cryptoOk = String(e); });
+        return true;
+      })())JS");
+      {
+        v8::Isolate::Scope entered(engine.isolate());
+        v8::HandleScope handles(engine.isolate());
+        v8::Context::Scope ctx(a.context());
+        engine.isolate()->PerformMicrotaskCheckpoint();
+      }
+      Check(a, "window.__cryptoOk", "ok");
+      Check(a, "delete window.__cryptoOk");
+    }
+    // Web Streams: Readable/Writable/Transform/QueuingStrategy/Text+Compression/Blob/Response.
+    {
+      Check(a, R"JS((() => {
+        window.__streamsOk = 'pending';
+        (async () => {
+          const rs = new ReadableStream({
+            start(c) { c.enqueue('a'); c.enqueue('b'); c.close(); }
+          });
+          if (rs[Symbol.asyncIterator] !== rs.values) throw new Error('asyncIterator alias');
+          const items = [];
+          for await (const x of rs) items.push(x);
+          if (items.join(',') !== 'a,b') throw new Error('for-await');
+          const log = [];
+          const ws = new WritableStream({ write(v) { log.push(v); } });
+          const writer = ws.getWriter();
+          await writer.write('x');
+          await writer.close();
+          if (log.join(',') !== 'x') throw new Error('writable');
+          const ts = new TransformStream({ transform(c, ctrl) { ctrl.enqueue(c.toUpperCase()); } });
+          const out = [];
+          const r2 = new ReadableStream({ start(c) { c.enqueue('hi'); c.close(); } })
+            .pipeThrough(ts);
+          for await (const c of r2) out.push(c);
+          if (out.join(',') !== 'HI') throw new Error('transform');
+          const b1 = new ByteLengthQueuingStrategy({ highWaterMark: 16 });
+          const b2 = new ByteLengthQueuingStrategy({ highWaterMark: 4 });
+          if (b1.size !== b2.size || b1.size({ byteLength: 7 }) !== 7) throw new Error('blqs');
+          const c1 = new CountQueuingStrategy({ highWaterMark: 2 });
+          if (c1.size('anything') !== 1) throw new Error('cqs');
+          const encOut = await new Response(
+            new ReadableStream({ start(c) { c.enqueue('\uD83D'); c.enqueue('\uDE00'); c.close(); } })
+              .pipeThrough(new TextEncoderStream())
+              .pipeThrough(new CompressionStream('gzip'))
+              .pipeThrough(new DecompressionStream('gzip'))
+          ).text();
+          if (encOut !== '\u{1F600}') throw new Error('codec pipe');
+          const blobBytes = await new Response(new Blob(['hello']).stream()).text();
+          if (blobBytes !== 'hello') throw new Error('blob.stream');
+          const resp = new Response('{"ok":true}');
+          if (!(resp.body instanceof ReadableStream) || resp.body !== resp.body) throw new Error('resp.body');
+          const parsed = await resp.json();
+          if (parsed.ok !== true || !resp.bodyUsed) throw new Error('resp.json');
+          window.__streamsOk = 'ok';
+        })().catch(e => { window.__streamsOk = String(e && e.stack ? e.stack : e); });
+        return true;
+      })())JS");
+      {
+        v8::Isolate::Scope entered(engine.isolate());
+        v8::HandleScope handles(engine.isolate());
+        v8::Context::Scope ctx(a.context());
+        engine.isolate()->PerformMicrotaskCheckpoint();
+      }
+      Check(a, "window.__streamsOk", "ok");
+      Check(a, "delete window.__streamsOk");
+    }
     TestGc(a,bindings,engine.isolate());
     TestProbes(engine, agent, bytes);
     return 0;

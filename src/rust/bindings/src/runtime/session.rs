@@ -41,6 +41,8 @@ pub(crate) struct Session {
     pub(crate) websockets: crate::api::websocket::State,
     pub(crate) event_sources: crate::api::event_source::State,
     pub(crate) observers: crate::api::observers::State,
+    pub(crate) script: crate::bridge::script_ops::ScriptEngine,
+    pub(crate) streams: crate::api::streams::State,
     pub(crate) history: crate::api::window::history::State,
     pub(crate) rejections: crate::api::events::rejections::State,
     pub(crate) modules: crate::document::modules::Modules,
@@ -116,7 +118,7 @@ unsafe extern "C" fn bindings_open(
         let messages = crate::api::messaging::State::new(worker_id, url, wake, wake_data)
             .context("invalid execution endpoint")?;
         let view = View {
-            version: 21,
+            version: 22,
             size: size_of::<View>() as u32,
             global: p.global,
             count: p.interfaces.len().try_into()?,
@@ -147,6 +149,8 @@ unsafe extern "C" fn bindings_open(
             websockets: Default::default(),
             event_sources: Default::default(),
             observers: Default::default(),
+            script: Default::default(),
+            streams: Default::default(),
             history: Default::default(),
             rejections: Default::default(),
             modules: Default::default(),

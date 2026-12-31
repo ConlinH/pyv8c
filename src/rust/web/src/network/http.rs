@@ -286,6 +286,7 @@ pub struct Request {
     // A transport or clone obtains an independent snapshot before submission.
     pub headers_id: Option<u64>,
     pub body: Option<Blob>,
+    pub body_stream: Option<u64>,
     pub used: bool,
     pub signal: Option<u64>,
     pub mode: &'static str,
@@ -305,6 +306,7 @@ impl Request {
             headers: Headers::new(Guard::Request),
             headers_id: None,
             body: None,
+            body_stream: None,
             used: false,
             signal: None,
             mode: "cors",
@@ -325,7 +327,9 @@ impl Request {
         Ok(Self::new(url.into()))
     }
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.body.is_some() && matches!(self.method.as_str(), "GET" | "HEAD") {
+        if (self.body.is_some() || self.body_stream.is_some())
+            && matches!(self.method.as_str(), "GET" | "HEAD")
+        {
             return Err("GET or HEAD cannot have a request body");
         }
         if self.mode == "navigate" {
@@ -355,6 +359,7 @@ pub struct Response {
     pub headers: Headers,
     pub headers_id: Option<u64>,
     pub body: Option<Blob>,
+    pub body_stream: Option<u64>,
     pub used: bool,
     pub redirected: bool,
     pub kind: &'static str,
@@ -368,6 +373,7 @@ impl Response {
             headers,
             headers_id: None,
             body,
+            body_stream: None,
             used: false,
             redirected: false,
             kind: "default",

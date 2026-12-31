@@ -95,11 +95,14 @@ impl Object {
         }
         match self.interface() {
             "File" | "Blob" => copy::<primitives::binary::Blob>(self),
-            "DOMException" => copy::<primitives::exception::DomException>(self),
+            "DOMException" | "QuotaExceededError" => {
+                copy::<primitives::exception::DomException>(self)
+            }
             "DOMPoint" | "DOMPointReadOnly" => copy::<graphics::geometry::point::Point>(self),
             "DOMRect" | "DOMRectReadOnly" => copy::<graphics::geometry::rect::Rect>(self),
             "DOMMatrix" | "DOMMatrixReadOnly" => copy::<graphics::geometry::matrix::Matrix>(self),
             "DOMQuad" => copy::<graphics::geometry::quad::Quad>(self),
+            "CryptoKey" => copy::<primitives::crypto::CryptoKey>(self),
             _ => None,
         }
     }

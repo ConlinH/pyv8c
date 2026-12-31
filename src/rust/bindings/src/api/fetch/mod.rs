@@ -16,7 +16,7 @@ macro_rules! getters {
 pub(crate) mod headers;
 pub(crate) mod request;
 pub(crate) mod response;
-use crate::bridge::arguments::{Action, Arg, Input, Inputs, Return, Session, result::Read};
+use crate::bridge::arguments::{Action, Arg, Input, Inputs, Return, Session};
 use Input::*;
 use pyv8c_web::{
     network::http::{Guard, Headers, Request, Response, form_data::FormData},
@@ -30,6 +30,7 @@ pub(crate) const BODY: Input = AsAny(&Nullable(&Union(&[
     Native("Blob"),
     Native("FormData"),
     Native("URLSearchParams"),
+    Native("ReadableStream"),
     Text,
 ])));
 const HEADER_INIT: Input = Optional(
@@ -46,15 +47,22 @@ const RESPONSE_INIT: Input = Dictionary(
 );
 
 pub(crate) fn signature(owner: &str, key: &str, action: Action) -> Option<Inputs> {
-    use Action::*;
     match (owner, key, action) {
-        ("Request" | "Response", "headers" | "bodyUsed", Get) => Some(&[]),
-        (
-            "Request" | "Response",
-            "clone" | "arrayBuffer" | "bytes" | "text" | "json" | "blob" | "formData",
-            Method,
-        ) => Some(&[]),
+        ("Request" | "Response", "headers", Action::Get) => Some(&[]),
         _ => None,
+    }
+}
+
+pub(crate) fn stream_body_id(session: &Session, arg: &Arg<'_>) -> Option<u64> {
+    if let Arg::Handle(id) = arg
+        && session
+            .objects
+            .get(id)
+            .is_some_and(|o| o.supports("ReadableStream"))
+    {
+        Some(*id)
+    } else {
+        None
     }
 }
 
@@ -103,6 +111,10 @@ pub(crate) fn body(session: &mut Session, arg: &Arg<'_>) -> Result<Option<Blob>,
             } else if let Some(fd) = FormData::from_object(item) {
                 let (ct, bytes) = fd.serialize_multipart();
                 Some(Blob::from_bytes(bytes, &ct))
+            } else if item.supports("ReadableStream") {
+                return Err(Return::TypeError(
+                    "ReadableStream body is not supported in this context",
+                ));
             } else {
                 Some(
                     Blob::get(item)
@@ -195,54 +207,6 @@ fn list(session: &Session, id: u64) -> Option<&Headers> {
     session.objects.typed::<Headers>(id)
 }
 
-fn consume(session: &mut Session, key: &str, id: u64) -> Option<Return> {
-    let object = session.objects.get_mut(&id)?;
-    let (body, used, headers, headers_id) = if let Some(r) = Request::object_mut(object) {
-        (&mut r.body, &mut r.used, &r.headers, r.headers_id)
-    } else {
-        let r = Response::object_mut(object)?;
-        (&mut r.body, &mut r.used, &r.headers, r.headers_id)
-    };
-    if key == "bodyUsed" {
-        return Some(Return::Boolean(*used));
-    }
-    if *used {
-        return Some(Return::TypeError("Body has already been consumed"));
-    }
-    *used = body.is_some();
-    let body = body.take().unwrap_or_default();
-    Some(match key {
-        "text" => Return::Text(body.text()),
-        "json" => Return::Json(body.text()),
-        "arrayBuffer" => Return::Payload(Read::Buffer(body), 0),
-        "bytes" => Return::Payload(Read::Bytes(body), 0),
-        "blob" => {
-            let mime = if let Some(h) = headers_id {
-                list(session, h)?
-            } else {
-                headers
-            }
-            .get("content-type")
-            .unwrap_or_default();
-            let blob = body.into_body(mime);
-            Return::Object(session.insert(blob.into_object()))
-        }
-        "formData" => {
-            let ct = if let Some(h) = headers_id {
-                list(session, h)?
-            } else {
-                headers
-            }
-            .get("content-type");
-            match FormData::parse_body(body.bytes(), ct) {
-                Ok(fd) => Return::Object(session.insert(fd.object())),
-                Err(msg) => Return::TypeError(msg),
-            }
-        }
-        _ => return None,
-    })
-}
-
 pub(crate) fn execute(
     session: &mut Session,
     owner: &str,
@@ -254,14 +218,6 @@ pub(crate) fn execute(
 ) -> Option<Return> {
     if key == "headers" {
         return expose(session, receiver);
-    }
-    if !matches!(action, Action::Construct | Action::Static)
-        && matches!(
-            key,
-            "bodyUsed" | "text" | "json" | "bytes" | "arrayBuffer" | "blob" | "formData"
-        )
-    {
-        return consume(session, key, receiver);
     }
     match owner {
         "Window" | "WorkerGlobalScope" | "Request" => {

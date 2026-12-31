@@ -189,20 +189,45 @@ fn create(session: &mut Session, realm: u32, args: &[Arg<'_>]) -> Result<Request
         }
         request.headers = filtered;
     }
-    let supplied = body(session, body_arg)?;
-    let inherit = supplied.is_none();
-    if let Some(body) = supplied {
-        infer_type(session, &mut request.headers, &body, body_arg)?;
-        request.body = Some(body);
+    let supplied_stream = stream_body_id(session, body_arg);
+    let (supplied, inherit) = if let Some(sid) = supplied_stream {
+        if matches!(_duplex, Arg::Missing) {
+            return Err(Return::TypeError(
+                "The `duplex` member must be specified for a request with a streaming body",
+            ));
+        }
+        if crate::api::streams::is_unusable_readable(session, sid) {
+            return Err(Return::TypeError("ReadableStream is locked or disturbed"));
+        }
+        request.body = None;
+        request.body_stream = Some(sid);
         request.used = false;
-    }
+        (None, false)
+    } else {
+        let supplied = body(session, body_arg)?;
+        let inherit = supplied.is_none();
+        if let Some(body) = supplied.as_ref() {
+            infer_type(session, &mut request.headers, body, body_arg)?;
+            request.body = Some(body.clone());
+            request.body_stream = None;
+            request.used = false;
+        }
+        (supplied, inherit)
+    };
+    let _ = supplied;
     request.validate().map_err(Return::TypeError)?;
     if request.used {
         return Err(Return::TypeError("Request body already consumed"));
     }
+    if inherit
+        && let Some(sid) = request.body_stream
+        && crate::api::streams::is_unusable_readable(session, sid)
+    {
+        return Err(Return::TypeError("ReadableStream is locked or disturbed"));
+    }
     // Disturb only after all fallible validation; clone() uses snapshot directly.
     if inherit
-        && request.body.is_some()
+        && (request.body.is_some() || request.body_stream.is_some())
         && let Arg::Handle(source) = input
     {
         let source = session
@@ -211,6 +236,7 @@ fn create(session: &mut Session, realm: u32, args: &[Arg<'_>]) -> Result<Request
             .and_then(Request::object_mut)
             .ok_or_else(bad)?;
         source.body = None;
+        source.body_stream = None;
         source.used = true;
     }
     Ok(request)

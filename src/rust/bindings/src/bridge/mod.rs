@@ -5,6 +5,7 @@ pub(crate) mod effects;
 pub(crate) mod indexed;
 pub(crate) mod resources;
 pub(crate) mod result;
+pub(crate) mod script_ops;
 pub(crate) mod service;
 pub(crate) mod values;
 use crate::diagnostics;

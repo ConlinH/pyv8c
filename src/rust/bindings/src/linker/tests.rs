@@ -126,6 +126,134 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
         for key in ["CONNECTING", "OPEN", "CLOSED"] {
             let _ = worker_member("EventSource", key);
         }
+        for key in [
+            "digest",
+            "generateKey",
+            "importKey",
+            "exportKey",
+            "sign",
+            "verify",
+            "encrypt",
+            "decrypt",
+            "deriveBits",
+            "deriveKey",
+            "wrapKey",
+            "unwrapKey",
+        ] {
+            assert_eq!(
+                worker.slots[worker_member("SubtleCrypto", key).slot as usize].kind,
+                DATA,
+                "worker SubtleCrypto.{key}"
+            );
+        }
+        for key in ["type", "extractable", "algorithm", "usages"] {
+            assert_eq!(
+                worker.slots[worker_member("CryptoKey", key).slot as usize].kind,
+                DATA,
+                "worker CryptoKey.{key}"
+            );
+        }
+        for (iface, key) in [
+            ("ReadableStream", "locked"),
+            ("ReadableStream", "cancel"),
+            ("ReadableStream", "getReader"),
+            ("ReadableStream", "pipeThrough"),
+            ("ReadableStream", "pipeTo"),
+            ("ReadableStream", "tee"),
+            ("ReadableStream", "values"),
+            ("ReadableStreamDefaultReader", "closed"),
+            ("ReadableStreamDefaultReader", "read"),
+            ("ReadableStreamDefaultReader", "cancel"),
+            ("ReadableStreamDefaultReader", "releaseLock"),
+            ("ReadableStreamDefaultController", "desiredSize"),
+            ("ReadableStreamDefaultController", "close"),
+            ("ReadableStreamDefaultController", "enqueue"),
+            ("ReadableStreamDefaultController", "error"),
+            ("ReadableStreamBYOBReader", "closed"),
+            ("ReadableStreamBYOBReader", "read"),
+            ("ReadableStreamBYOBReader", "cancel"),
+            ("ReadableStreamBYOBReader", "releaseLock"),
+            ("ReadableByteStreamController", "byobRequest"),
+            ("ReadableByteStreamController", "desiredSize"),
+            ("ReadableByteStreamController", "close"),
+            ("ReadableByteStreamController", "enqueue"),
+            ("ReadableByteStreamController", "error"),
+            ("ReadableStreamBYOBRequest", "view"),
+            ("ReadableStreamBYOBRequest", "respond"),
+            ("ReadableStreamBYOBRequest", "respondWithNewView"),
+            ("WritableStream", "locked"),
+            ("WritableStream", "abort"),
+            ("WritableStream", "close"),
+            ("WritableStream", "getWriter"),
+            ("WritableStreamDefaultWriter", "closed"),
+            ("WritableStreamDefaultWriter", "desiredSize"),
+            ("WritableStreamDefaultWriter", "ready"),
+            ("WritableStreamDefaultWriter", "abort"),
+            ("WritableStreamDefaultWriter", "close"),
+            ("WritableStreamDefaultWriter", "releaseLock"),
+            ("WritableStreamDefaultWriter", "write"),
+            ("WritableStreamDefaultController", "signal"),
+            ("WritableStreamDefaultController", "error"),
+            ("TransformStream", "readable"),
+            ("TransformStream", "writable"),
+            ("TransformStreamDefaultController", "desiredSize"),
+            ("TransformStreamDefaultController", "enqueue"),
+            ("TransformStreamDefaultController", "error"),
+            ("TransformStreamDefaultController", "terminate"),
+            ("ByteLengthQueuingStrategy", "highWaterMark"),
+            ("ByteLengthQueuingStrategy", "size"),
+            ("CountQueuingStrategy", "highWaterMark"),
+            ("CountQueuingStrategy", "size"),
+            ("TextEncoderStream", "encoding"),
+            ("TextEncoderStream", "readable"),
+            ("TextEncoderStream", "writable"),
+            ("TextDecoderStream", "encoding"),
+            ("TextDecoderStream", "fatal"),
+            ("TextDecoderStream", "ignoreBOM"),
+            ("TextDecoderStream", "readable"),
+            ("TextDecoderStream", "writable"),
+            ("CompressionStream", "readable"),
+            ("CompressionStream", "writable"),
+            ("DecompressionStream", "readable"),
+            ("DecompressionStream", "writable"),
+            ("Blob", "stream"),
+            ("Response", "body"),
+            ("Request", "body"),
+        ] {
+            assert_eq!(
+                worker.slots[worker_member(iface, key).slot as usize].kind,
+                SCRIPT,
+                "worker {iface}.{key}"
+            );
+        }
+        for ctor_iface in [
+            "ReadableStream",
+            "ReadableStreamDefaultReader",
+            "ReadableStreamBYOBReader",
+            "WritableStream",
+            "WritableStreamDefaultWriter",
+            "TransformStream",
+            "ByteLengthQueuingStrategy",
+            "CountQueuingStrategy",
+            "TextEncoderStream",
+            "TextDecoderStream",
+            "CompressionStream",
+            "DecompressionStream",
+        ] {
+            assert_eq!(
+                worker.slots[worker.interfaces[worker.classes[ctor_iface] as usize].slot as usize]
+                    .kind,
+                SCRIPT,
+                "worker {ctor_iface}.constructor"
+            );
+        }
+        let worker_alias = worker_member("ReadableStream", "Symbol(Symbol.asyncIterator)");
+        assert_eq!(worker_alias.kind, Install::Alias as u32);
+        assert_eq!(
+            worker_name(worker_alias.value),
+            "values",
+            "worker ReadableStream asyncIterator alias"
+        );
         assert_eq!(
             worker.slots[worker.interfaces[worker.classes["WebSocket"] as usize].slot as usize]
                 .kind,
@@ -223,6 +351,7 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
                 .all(|(slot, call)| match call.target {
                     crate::Target::Native(_) => matches!(slot.kind, NATIVE | DICTIONARY),
                     crate::Target::Data(_) => slot.kind == DATA,
+                    crate::Target::Script => slot.kind == SCRIPT,
                     crate::Target::Effect(_) => slot.kind == CALLBACK,
                     crate::Target::Dom(_) | crate::Target::Environment | crate::Target::Style =>
                         slot.kind == SERVICE,
@@ -491,6 +620,87 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
             ("EventSource", "onopen", CALLBACK),
             ("EventSource", "onmessage", CALLBACK),
             ("EventSource", "onerror", CALLBACK),
+            ("SubtleCrypto", "digest", DATA),
+            ("SubtleCrypto", "generateKey", DATA),
+            ("SubtleCrypto", "importKey", DATA),
+            ("SubtleCrypto", "exportKey", DATA),
+            ("SubtleCrypto", "sign", DATA),
+            ("SubtleCrypto", "verify", DATA),
+            ("SubtleCrypto", "encrypt", DATA),
+            ("SubtleCrypto", "decrypt", DATA),
+            ("SubtleCrypto", "deriveBits", DATA),
+            ("SubtleCrypto", "deriveKey", DATA),
+            ("SubtleCrypto", "wrapKey", DATA),
+            ("SubtleCrypto", "unwrapKey", DATA),
+            ("CryptoKey", "type", DATA),
+            ("CryptoKey", "extractable", DATA),
+            ("CryptoKey", "algorithm", DATA),
+            ("CryptoKey", "usages", DATA),
+            ("ReadableStream", "locked", SCRIPT),
+            ("ReadableStream", "cancel", SCRIPT),
+            ("ReadableStream", "getReader", SCRIPT),
+            ("ReadableStream", "pipeThrough", SCRIPT),
+            ("ReadableStream", "pipeTo", SCRIPT),
+            ("ReadableStream", "tee", SCRIPT),
+            ("ReadableStream", "values", SCRIPT),
+            ("ReadableStreamDefaultReader", "closed", SCRIPT),
+            ("ReadableStreamDefaultReader", "read", SCRIPT),
+            ("ReadableStreamDefaultReader", "cancel", SCRIPT),
+            ("ReadableStreamDefaultReader", "releaseLock", SCRIPT),
+            ("ReadableStreamDefaultController", "desiredSize", SCRIPT),
+            ("ReadableStreamDefaultController", "close", SCRIPT),
+            ("ReadableStreamDefaultController", "enqueue", SCRIPT),
+            ("ReadableStreamDefaultController", "error", SCRIPT),
+            ("ReadableStreamBYOBReader", "closed", SCRIPT),
+            ("ReadableStreamBYOBReader", "read", SCRIPT),
+            ("ReadableStreamBYOBReader", "cancel", SCRIPT),
+            ("ReadableStreamBYOBReader", "releaseLock", SCRIPT),
+            ("ReadableByteStreamController", "byobRequest", SCRIPT),
+            ("ReadableByteStreamController", "desiredSize", SCRIPT),
+            ("ReadableByteStreamController", "close", SCRIPT),
+            ("ReadableByteStreamController", "enqueue", SCRIPT),
+            ("ReadableByteStreamController", "error", SCRIPT),
+            ("ReadableStreamBYOBRequest", "view", SCRIPT),
+            ("ReadableStreamBYOBRequest", "respond", SCRIPT),
+            ("ReadableStreamBYOBRequest", "respondWithNewView", SCRIPT),
+            ("WritableStream", "locked", SCRIPT),
+            ("WritableStream", "abort", SCRIPT),
+            ("WritableStream", "close", SCRIPT),
+            ("WritableStream", "getWriter", SCRIPT),
+            ("WritableStreamDefaultWriter", "closed", SCRIPT),
+            ("WritableStreamDefaultWriter", "desiredSize", SCRIPT),
+            ("WritableStreamDefaultWriter", "ready", SCRIPT),
+            ("WritableStreamDefaultWriter", "abort", SCRIPT),
+            ("WritableStreamDefaultWriter", "close", SCRIPT),
+            ("WritableStreamDefaultWriter", "releaseLock", SCRIPT),
+            ("WritableStreamDefaultWriter", "write", SCRIPT),
+            ("WritableStreamDefaultController", "signal", SCRIPT),
+            ("WritableStreamDefaultController", "error", SCRIPT),
+            ("TransformStream", "readable", SCRIPT),
+            ("TransformStream", "writable", SCRIPT),
+            ("TransformStreamDefaultController", "desiredSize", SCRIPT),
+            ("TransformStreamDefaultController", "enqueue", SCRIPT),
+            ("TransformStreamDefaultController", "error", SCRIPT),
+            ("TransformStreamDefaultController", "terminate", SCRIPT),
+            ("ByteLengthQueuingStrategy", "highWaterMark", SCRIPT),
+            ("ByteLengthQueuingStrategy", "size", SCRIPT),
+            ("CountQueuingStrategy", "highWaterMark", SCRIPT),
+            ("CountQueuingStrategy", "size", SCRIPT),
+            ("TextEncoderStream", "encoding", SCRIPT),
+            ("TextEncoderStream", "readable", SCRIPT),
+            ("TextEncoderStream", "writable", SCRIPT),
+            ("TextDecoderStream", "encoding", SCRIPT),
+            ("TextDecoderStream", "fatal", SCRIPT),
+            ("TextDecoderStream", "ignoreBOM", SCRIPT),
+            ("TextDecoderStream", "readable", SCRIPT),
+            ("TextDecoderStream", "writable", SCRIPT),
+            ("CompressionStream", "readable", SCRIPT),
+            ("CompressionStream", "writable", SCRIPT),
+            ("DecompressionStream", "readable", SCRIPT),
+            ("DecompressionStream", "writable", SCRIPT),
+            ("Blob", "stream", SCRIPT),
+            ("Response", "body", SCRIPT),
+            ("Request", "body", SCRIPT),
             ("CloseEvent", "wasClean", CALLBACK),
             ("CloseEvent", "code", CALLBACK),
             ("CloseEvent", "reason", CALLBACK),
@@ -521,6 +731,33 @@ fn realm_plans_link_native_slots_without_owning_the_archive() -> Result<()> {
                 plan.slots[interface(iface_name).slot as usize].kind,
                 CALLBACK,
                 "{iface_name}.constructor"
+            );
+        }
+        let rs_alias = member("ReadableStream", "Symbol(Symbol.asyncIterator)");
+        assert_eq!(rs_alias.kind, Install::Alias as u32);
+        assert_eq!(
+            name(rs_alias.value),
+            "values",
+            "ReadableStream asyncIterator alias"
+        );
+        for ctor_iface in [
+            "ReadableStream",
+            "ReadableStreamDefaultReader",
+            "ReadableStreamBYOBReader",
+            "WritableStream",
+            "WritableStreamDefaultWriter",
+            "TransformStream",
+            "ByteLengthQueuingStrategy",
+            "CountQueuingStrategy",
+            "TextEncoderStream",
+            "TextDecoderStream",
+            "CompressionStream",
+            "DecompressionStream",
+        ] {
+            assert_eq!(
+                plan.slots[interface(ctor_iface).slot as usize].kind,
+                SCRIPT,
+                "{ctor_iface}.constructor"
             );
         }
         assert_eq!(plan.slots[interface("WebSocket").slot as usize].kind, DATA);

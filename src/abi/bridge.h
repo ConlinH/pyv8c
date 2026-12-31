@@ -19,7 +19,7 @@ enum class Kind : Id {
   ObjectIntrinsic,
   Undefined
 };
-enum class Route : Id { Stub, Illegal, Global, Native, Dictionary, Effect, Service, Data };
+enum class Route : Id { Stub, Illegal, Global, Native, Dictionary, Effect, Service, Data, Script };
 enum class Shape : Id { Constructor, Callback, Namespace, Prototype };
 struct PropertyPolicy {
   enum Flag : std::uint8_t {

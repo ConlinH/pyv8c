@@ -176,6 +176,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         Target::Environment => "window::environment",
         Target::Style => "style",
         Target::Dom(handler) => handler.module(),
+        Target::Script => "streams",
         Target::Effect(effect) => match effect {
             Effect::Abort => "events::abort",
             Effect::Click => "html::activation",
@@ -191,7 +192,7 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
     let mut path = module.replace(' ', "").replace("::", "/");
     if matches!(
         path.as_str(),
-        "window" | "dom" | "fetch" | "dom/custom_elements" | "observers" | "websocket"
+        "window" | "dom" | "fetch" | "dom/custom_elements" | "observers" | "websocket" | "streams"
     ) {
         path.push_str("/mod");
     }
@@ -203,7 +204,9 @@ pub(super) fn implementation(target: crate::Target) -> Option<Value> {
         Target::Style => Some("dom/tree/style"),
         Target::Data(_) if module == "websocket" => Some("network/websocket/mod"),
         Target::Data(_) if module == "event_source" => Some("network/event_source"),
+        Target::Data(_) if module == "crypto" => Some("primitives/crypto/mod"),
         Target::Data(_) if module == "observers" => Some("runtime/layout_observers/mod"),
+        Target::Script => Some("primitives/streams"),
         _ => None,
     };
     if let Some(web) = web {

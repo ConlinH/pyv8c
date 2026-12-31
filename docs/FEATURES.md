@@ -85,13 +85,17 @@ WebSocket 的行为和资源限制如下。
 
 导航、子资源、Worker 加载、Fetch、XHR、CORS 预检、WebSocket 握手和宿主 `page.request()` 共用 Profile 网络会话与 Cookie。不同 Profile 的 Cookie、连接池和 TLS 会话缓存隔离。`document.cookie` 支持按文档 URL 读写当前 Cookie，排除 `HttpOnly` 并拒绝脚本写入、覆盖或删除 `HttpOnly` 与控制字符，`Secure` 在 HTTPS 及回环来源（`localhost`/`*.localhost`/回环 IP）可用；离线/退役文档静默忽略，非顶层空来源抛 `SecurityError`，并记录带 `source` 的 `pyv8c.cookie` 日志。宿主请求不套用页面脚本的 CORS 规则。
 
-响应完整缓冲后交付，不支持正文 Streams、同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度（上传进度在提交与完成/中止/错误时报告完整载荷）；responseXML 等未实现。WebSocket 不协商 `permessage-deflate` 压缩（`extensions` 恒为 `""`），不支持 HTTP/2 扩展 CONNECT（RFC 8441）。配置与网络隔离详见[网络文档](NETWORK.md)。
+响应完整缓冲后交付，不支持同步 XHR、XML 文档响应、完整缓存和全部 RequestInit 策略。非空 integrity 请求被拒绝。XHR 不提供逐块下载/上传进度（上传进度在提交与完成/中止/错误时报告完整载荷）；responseXML 等未实现。WebSocket 不协商 `permessage-deflate` 压缩（`extensions` 恒为 `""`），不支持 HTTP/2 扩展 CONNECT（RFC 8441）。配置与网络隔离详见[网络文档](NETWORK.md)。
 
-## 数据对象
+## 数据对象与 Streams
 
-支持 URL、URLSearchParams、Blob、File、TextEncoder、TextDecoder、atob/btoa，以及带 ArrayBuffer 转移的 structuredClone。URL 与 searchParams 双向更新；Blob/File 在创建时快照字节，读取方法返回 Promise。同一文档可创建、读取和撤销 Blob URL；撤销不影响已取得的读取快照。
+支持 URL、URLSearchParams、Blob、File、TextEncoder、TextDecoder、atob/btoa、带 ArrayBuffer 转移的 structuredClone，以及完整 Web Streams（`Window` 与 `DedicatedWorker`）：
 
-未支持 Blob.stream/textStream、Blob URL 跨文档共享、跨源隔离共享缓冲区或 Stream 转移。MessagePort 转移见下一节。
+- **基础流与队列策略**：`ReadableStream`（默认与 `type: "bytes"`、`locked`、`getReader`、`cancel`、`tee`、`values` / `Symbol.asyncIterator`、`pipeTo`、`pipeThrough`）、`ReadableStreamDefaultReader`、`ReadableStreamDefaultController`、`ReadableStreamBYOBReader`、`ReadableByteStreamController`、`ReadableStreamBYOBRequest`（`respond` / `respondWithNewView` 与缓冲区转移分离）、`WritableStream`、`WritableStreamDefaultWriter`、`WritableStreamDefaultController`（真实 `AbortSignal`）、`TransformStream`、`TransformStreamDefaultController`、`ByteLengthQueuingStrategy`、`CountQueuingStrategy`（每 Realm 缓存 `size` 函数）。
+- **编解码与压缩流**：`TextEncoderStream`（拆分 UTF-16 代理对合并）、`TextDecoderStream`（拆分 UTF-8 字节、`fatal`、`ignoreBOM`）、`CompressionStream`、`DecompressionStream`（`gzip`、`deflate`、`deflate-raw`）。
+- **与 Blob / Fetch 集成**：`Blob.stream()`、`Response.body`、`Request.body`（含 `new Response(stream)`、`new Request(url, { method, body: stream, duplex: "half" })`、`clone()`、`bodyUsed` 与一次性 `text`/`json`/`arrayBuffer`/`bytes`/`blob`/`formData`）。
+
+未支持 Blob URL 跨文档共享、跨源隔离共享缓冲区或 Stream 转移。`fetch()` 响应正文目前仍由传输层完整收齐后封装为流。MessagePort 转移见下一节。
 
 ## Worker 与消息
 
@@ -116,7 +120,7 @@ WebSocket 的行为和资源限制如下。
 | localStorage/sessionStorage | 同一 Profile 同源共享 localStorage；sessionStorage 按顶层页面隔离。支持字符串键值、具名和数字属性、查询、删除、清空及[可选持久化](USAGE.md#会话持久化) | 每来源 10 MiB，默认仅内存；sessionStorage 不落盘。无第三方分区和 storage 事件；键序可能与 Chrome 不同 |
 | DeprecatedStorageQuota | 同一 Navigator 的 `webkitTemporaryStorage` 和 `webkitPersistentStorage` 共用对象，无全局构造器。`queryUsageAndQuota()` 按当前来源返回用量和配额；`requestQuota()` 返回请求量与上限的较小值，不改变配额。 | 使用 Storage 的 10 MiB 模型，不查询真实磁盘；错误回调只提供错误名。 |
 | StorageManager | `navigator.storage`（`[SameObject]`，`Window`/`WorkerNavigator`）：`estimate()`（实时来源用量与 10 MiB 配额）、`persisted()` / `persist()`（返回 `false`）；不透明来源与已退役文档拒绝为 `TypeError` | `getDirectory()` 仍为占位 |
-| Crypto / SubtleCrypto | `window.crypto` / `self.crypto`、`crypto.subtle`（`[SameObject]`）：`randomUUID()`、`getRandomValues()`（整数视图校验与 64 KiB 上限）、`subtle.digest()`（异步 `SHA-1`/`SHA-256`/`SHA-384`/`SHA-512`，非法算法拒为 `NotSupportedError`） | 仅支持 `digest()`；其余 `SubtleCrypto` 操作及 `NavigatorUAData` 仍为占位 |
+| Crypto / SubtleCrypto | `window.crypto` / `self.crypto`、`crypto.subtle`（`[SameObject]`）：`randomUUID()`、`getRandomValues()`（整数视图校验与 64 KiB 上限）、完整 12 个 `SubtleCrypto` 操作（`digest`、`generateKey`、`importKey`、`exportKey`、`encrypt`、`decrypt`、`sign`、`verify`、`deriveBits`、`deriveKey`、`wrapKey`、`unwrapKey`）、`CryptoKey` 四属性（`algorithm`/`extractable`/`type`/`usages`，每次返回非冻结新对象及 RSA `Uint8Array` `publicExponent`、规范 `usages` 顺序）及 `structuredClone`/`postMessage` 克隆；覆盖 `SHA-1/256/384/512`、`AES-CTR/CBC/GCM/KW`（128/256）、`HMAC`、`PBKDF2`、`HKDF`、`ECDSA`/`ECDH`（P-256/384/521）、`Ed25519`、`X25519`、`RSASSA-PKCS1-v1_5`、`RSA-PSS`、`RSA-OAEP`（含二进制 `Uint8Array` label）与 `raw`/`spki`/`pkcs8`/`jwk` | `NavigatorUAData` 等仍为占位 |
 | 几何值对象 | `DOMPoint`/`DOMPointReadOnly`（含 `matrixTransform`）、`DOMRect`/`DOMRectReadOnly`、`DOMMatrix`/`DOMMatrixReadOnly`（2D/4x4、CSS transform 解析、序列化、Float32/64 转换、不可逆 NaN 矩阵与结构化克隆）及 `DOMQuad`（`[SameObject]` `p1`–`p4`、`getBounds()`、`toJSON()` 与结构化克隆） | `DOMMatrix` 仅解析绝对 CSS 长度（px/cm/mm/Q/in/pt/pc），拒绝百分比与相对单位 |
 | Canvas 2D | 纯色/渐变填充与描边（`CanvasGradient` 线性/径向/锥形）、路径与 `isPointInPath`、二维变换栈、`lineWidth`/`lineCap`/`lineJoin`/`miterLimit`/`setLineDash`/`getLineDash`/`globalCompositeOperation`/`shadow*`/`imageSmoothing*`、`getContextAttributes()`、`isContextLost()`、`ImageData`（创建/读取/写回）、透明度、状态栈、重置和 PNG 导出 | 单边最多 32767 像素、面积最多 4096²；无文字、图片、pattern、`Path2D`、阴影/混合全量栅格化、WebGL 或其他编码 |
 | SVG | `SVGPoint`/`SVGRect`/`SVGMatrix`、`SVGSVGElement.viewBox`（`SVGAnimatedRect` 与实时 `baseVal`/只读 `animVal`）、`getCTM()`/`getScreenCTM()`/`nearestViewportElement`/`farthestViewportElement`、二维变换、基础形状与分组的 `getBBox` 快照 | 未覆盖 path、文本、百分比、`preserveAspectRatio` 非默认模式或动画值 |

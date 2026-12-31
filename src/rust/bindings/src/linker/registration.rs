@@ -33,6 +33,7 @@ enum Registration {
     Effect(Effect),
     Data(Domain, Inputs),
     Service(Target, &'static [Param]),
+    Script(u32),
 }
 
 impl Builder<'_> {
@@ -64,6 +65,7 @@ impl Builder<'_> {
         let dom = crate::api::dom::link(&owner.name, name, action)?;
         let style = pyv8c_web::css::signature(&owner.name, name, action);
         let effect = self.effect_parameters(&mut slot, &owner.name, name, action)?;
+        let script = crate::api::streams::signature(&owner.name, name, action);
         let found = unique(
             &owner.name,
             name,
@@ -71,6 +73,7 @@ impl Builder<'_> {
             [
                 ("native", capability.map(Registration::Native)),
                 ("effect", effect.map(Registration::Effect)),
+                ("script", script.map(Registration::Script)),
                 (
                     "data",
                     data.map(|(handler, params)| Registration::Data(handler, params)),
@@ -96,6 +99,10 @@ impl Builder<'_> {
             Some(Registration::Data(handler, params)) => {
                 self.data_parameters(&mut slot, owner, declaration, action, params)?;
                 (DATA, Target::Data(handler))
+            }
+            Some(Registration::Script(required)) => {
+                slot.required = required;
+                (SCRIPT, Target::Script)
             }
             Some(Registration::Service(handler, params)) => {
                 self.service_parameters(&mut slot, owner, declaration, action, params)?;

@@ -21,11 +21,24 @@ pub fn signature(key: &str, action: Action) -> Option<&'static [Param]> {
 pub struct DomException {
     message: String,
     name: String,
+    quota_subclass: bool,
 }
 
 impl DomException {
     pub fn new(message: String, name: String) -> Self {
-        Self { message, name }
+        Self {
+            message,
+            name,
+            quota_subclass: false,
+        }
+    }
+
+    pub fn quota_exceeded(message: String) -> Self {
+        Self {
+            message,
+            name: "QuotaExceededError".into(),
+            quota_subclass: true,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -45,7 +58,11 @@ impl DomException {
     }
 
     pub fn into_object(self) -> Object {
-        Object::new("DOMException", None, self)
+        if self.quota_subclass {
+            Object::new("QuotaExceededError", Some("DOMException"), self)
+        } else {
+            Object::new("DOMException", None, self)
+        }
     }
 
     pub fn get(object: &mut Object, key: &str) -> Option<ResultValue> {

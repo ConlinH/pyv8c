@@ -25,7 +25,7 @@ struct DataItem {
 struct DataField {
   const char* name;
   std::size_t size;
-  Id kind;   // 0 = Number, 1 = Boolean, 2 = Object
+  Id kind;   // 0 = Number, 1 = Boolean, 2 = Object, 3 = Utf8Text, 4 = Uint8Array, 5 = Json
   Id brand;
   std::uint64_t handle;
   double number;

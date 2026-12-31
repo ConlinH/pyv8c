@@ -73,27 +73,37 @@ fn create(
         return Err(bad());
     };
     let mut headers = headers.unwrap_or_else(|| Headers::new(Guard::Response));
-    let body = if key == "json" {
+    let (body, body_stream) = if key == "json" {
         if headers.get("content-type").is_none() {
             headers
                 .append("content-type", "application/json")
                 .map_err(Return::TypeError)?;
         }
-        Some(Blob::from_bytes(
-            string(input)?.into_bytes(),
-            "application/json",
-        ))
+        (
+            Some(Blob::from_bytes(
+                string(input)?.into_bytes(),
+                "application/json",
+            )),
+            None,
+        )
+    } else if let Some(sid) = stream_body_id(session, input) {
+        if crate::api::streams::is_unusable_readable(session, sid) {
+            return Err(Return::TypeError("ReadableStream is locked or disturbed"));
+        }
+        (None, Some(sid))
     } else {
         let body = body(session, input)?;
         if let Some(b) = body.as_ref() {
             infer_type(session, &mut headers, b, input)?;
         }
-        body
+        (body, None)
     };
-    if body.is_some() && matches!(status, 204 | 205 | 304) {
+    if (body.is_some() || body_stream.is_some()) && matches!(status, 204 | 205 | 304) {
         return Err(Return::TypeError("Response status does not permit a body"));
     }
-    Ok(Response::new(status, reason, headers, body).object())
+    let mut response = Response::new(status, reason, headers, body);
+    response.body_stream = body_stream;
+    Ok(response.object())
 }
 
 pub(crate) fn execute(

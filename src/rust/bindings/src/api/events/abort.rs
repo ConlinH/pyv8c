@@ -13,6 +13,7 @@ pub(crate) struct Signals {
     records: HashMap<u64, Signal>,
     associated: HashMap<u64, u64>,
     watched: HashMap<u64, BTreeSet<u64>>,
+    tickets: HashMap<u64, BTreeSet<(u32, u64)>>,
     deadlines: HashMap<u32, BTreeSet<(Instant, u64)>>,
     // Borrowed only until the adapter copies the commands (before reentry).
     commands: Vec<Command>,
@@ -75,6 +76,7 @@ impl Signals {
     }
     pub(crate) fn release(&mut self, id: u64) {
         self.associated.remove(&id);
+        self.tickets.remove(&id);
         if let Some(ids) = self.watched.remove(&id) {
             for id2 in ids {
                 if let Some(record) = self.records.get_mut(&id2) {
@@ -115,6 +117,40 @@ fn create(session: &mut Session) -> u64 {
         .records
         .insert(id, Signal::default());
     id
+}
+
+pub(crate) fn create_signal(session: &mut Session) -> u64 {
+    create(session)
+}
+
+pub(crate) fn watch_ticket(session: &mut Session, signal: u64, realm: u32, ticket: u64) {
+    if session.effects.signals.records.contains_key(&signal) {
+        session
+            .effects
+            .signals
+            .tickets
+            .entry(signal)
+            .or_default()
+            .insert((realm, ticket));
+    }
+}
+
+pub(crate) fn unwatch_ticket(session: &mut Session, signal: u64, realm: u32, ticket: u64) {
+    if let Some(set) = session.effects.signals.tickets.get_mut(&signal) {
+        set.remove(&(realm, ticket));
+        if set.is_empty() {
+            session.effects.signals.tickets.remove(&signal);
+        }
+    }
+}
+
+pub(crate) fn abort_with_external_reason(session: &mut Session, signal: u64) -> Option<Output> {
+    if aborted(session, signal) {
+        return None;
+    }
+    session.effects.signals.commands.clear();
+    abort(session, signal, Reason::External, true)?;
+    Some(session.effects.signals.output(0))
 }
 
 // A Request gets its own dependent signal even for constructor/clone paths
@@ -213,6 +249,10 @@ pub(crate) fn take_due(s: &mut Session, realm: u32) -> Option<u64> {
 }
 pub(crate) fn retire(s: &mut Session, realm: u32) {
     s.effects.signals.deadlines.remove(&realm);
+    s.effects.signals.tickets.retain(|_, set| {
+        set.retain(|&(r, _)| r != realm);
+        !set.is_empty()
+    });
 }
 #[unsafe(no_mangle)]
 extern "C" fn bindings_deadline(s: &mut Session, id: u64, out: *mut Output) -> bool {
@@ -227,13 +267,15 @@ enum Reason {
     Argument,
     Default,
     Timeout,
+    External,
 }
 fn abort(s: &mut Session, id: u64, reason: Reason, dispatch: bool) -> Option<()> {
     if aborted(s, id) {
         return Some(());
     }
     let command = match reason {
-        Reason::Argument => Command::new(Op::StoreArgument, id, 0),
+        Reason::Argument => Some(Command::new(Op::StoreArgument, id, 0)),
+        Reason::External => None,
         Reason::Default | Reason::Timeout => {
             let (name, message) = match reason {
                 Reason::Timeout => ("TimeoutError", "signal timed out"),
@@ -241,14 +283,16 @@ fn abort(s: &mut Session, id: u64, reason: Reason, dispatch: bool) -> Option<()>
             };
             let brand = *s.plan.classes.get("DOMException")?;
             let object = s.insert(DomException::new(message.into(), name.into()).into_object());
-            Command {
+            Some(Command {
                 destination: brand,
                 ..Command::new(Op::StoreObject, id, object)
-            }
+            })
         }
     };
     let signals = &mut s.effects.signals;
-    signals.commands.push(command);
+    if let Some(cmd) = command {
+        signals.commands.push(cmd);
+    }
     let source = signals.records.get_mut(&id)?;
     source.aborted = true;
     if !dispatch {
@@ -307,6 +351,14 @@ fn abort(s: &mut Session, id: u64, reason: Reason, dispatch: bool) -> Option<()>
                 destination: realm,
                 ..Command::new(Op::Reject, current, ticket)
             });
+        }
+        if let Some(tickets) = s.effects.signals.tickets.remove(&current) {
+            for (realm, ticket) in tickets {
+                s.effects.signals.commands.push(Command {
+                    destination: realm,
+                    ..Command::new(Op::Reject, current, ticket)
+                });
+            }
         }
         s.effects.signals.commands.push(Command {
             name: c"abort".as_ptr(),

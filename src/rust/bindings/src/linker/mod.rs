@@ -32,6 +32,7 @@ const DICTIONARY: u32 = 4;
 pub(super) const CALLBACK: u32 = 5;
 pub(crate) const SERVICE: u32 = 6;
 pub(crate) const DATA: u32 = 7;
+pub(crate) const SCRIPT: u32 = 8;
 
 pub(super) fn route(slot: &Slot, interface: &str, key: &str) -> Result<&'static str> {
     Ok(match slot.kind {
@@ -43,6 +44,7 @@ pub(super) fn route(slot: &Slot, interface: &str, key: &str) -> Result<&'static 
         DICTIONARY => "rust_dictionary",
         CALLBACK => "rust_effect",
         DATA => "rust_data",
+        SCRIPT => "rust_script",
         SERVICE if crate::api::window::environment::supports(interface, key) => "environment",
         SERVICE => "rust_service",
         other => bail!("unknown route {other}"),

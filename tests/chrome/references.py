@@ -37,6 +37,8 @@ SCENARIOS = {
     "websocket": Scenario(),
     "module_worker": Scenario(),
     "event_source": Scenario(),
+    "crypto": Scenario(),
+    "streams": Scenario(),
     "rendering": Scenario(),
     "shadow_dom": Scenario(cache=True),
     "storage": Scenario("restart"),

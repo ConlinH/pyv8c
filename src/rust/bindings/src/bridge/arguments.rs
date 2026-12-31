@@ -11,6 +11,7 @@ use std::{ffi::c_void, slice};
 
 #[derive(Clone, Copy)]
 pub(crate) enum TypedArrayKind {
+    Uint8,
     Uint8Clamped,
     Float32,
     Float64,
@@ -19,6 +20,7 @@ pub(crate) enum TypedArrayKind {
 impl TypedArrayKind {
     pub(crate) fn idl_name(self) -> &'static str {
         match self {
+            Self::Uint8 => "Uint8Array",
             Self::Uint8Clamped => "Uint8ClampedArray",
             Self::Float32 => "Float32Array",
             Self::Float64 => "Float64Array",
@@ -26,6 +28,7 @@ impl TypedArrayKind {
     }
     pub(crate) fn input_tag(self) -> u32 {
         match self {
+            Self::Uint8 => 1,
             Self::Uint8Clamped => 2,
             Self::Float32 => 3,
             Self::Float64 => 4,

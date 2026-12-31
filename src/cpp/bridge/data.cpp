@@ -133,6 +133,35 @@ static void InvokeData(State& state, Id index, const Info& info) {
             value = state.Wrap(ctx, field.brand, field.handle);
             if (value.IsEmpty()) return;
             break;
+          case 3: {
+            const auto* ptr = reinterpret_cast<const char*>(static_cast<std::uintptr_t>(field.handle));
+            const auto len = static_cast<std::size_t>(field.brand);
+            if (len && !ptr) return;
+            Local<String> text;
+            if (!String::NewFromUtf8(vm, len ? ptr : "", NewStringType::kNormal,
+                                     static_cast<int>(len)).ToLocal(&text)) return;
+            value = text;
+            break;
+          }
+          case 4: {
+            const auto* ptr = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(field.handle));
+            const auto len = static_cast<std::size_t>(field.brand);
+            if (len && !ptr) return;
+            auto buffer = ArrayBuffer::New(vm, len);
+            if (len) std::memcpy(buffer->Data(), ptr, len);
+            value = Uint8Array::New(buffer, 0, len);
+            break;
+          }
+          case 5: {
+            const auto* ptr = reinterpret_cast<const char*>(static_cast<std::uintptr_t>(field.handle));
+            const auto len = static_cast<std::size_t>(field.brand);
+            if (len && !ptr) return;
+            Local<String> text;
+            if (!String::NewFromUtf8(vm, len ? ptr : "", NewStringType::kNormal,
+                                     static_cast<int>(len)).ToLocal(&text)) return;
+            if (!JSON::Parse(ctx, text).ToLocal(&value)) return;
+            break;
+          }
           default: throw std::logic_error("Invalid data record field kind");
         }
         if (!obj->CreateDataProperty(ctx, key, value).FromMaybe(false)) return;

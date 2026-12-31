@@ -7,7 +7,25 @@ publish = false
 [dependencies]
 base64 = "0.22.1"
 percent-encoding = "2"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+sha1 = { version = "0.10", features = ["oid"] }
+aes = "0.8"
+ghash = "0.5"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hkdf = "0.12"
+rsa = { version = "0.9", features = ["sha2"] }
+p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "jwk"] }
+p384 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "jwk"] }
+p521 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "jwk"] }
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+subtle = "2"
+der = "0.7"
+pkcs8 = { version = "0.10", features = ["alloc"] }
+spki = { version = "0.7", features = ["alloc"] }
+sec1 = { version = "0.7", features = ["alloc", "der", "pkcs8"] }
 crc32fast = "1"
 flate2 = "1"
 indexmap = "2"

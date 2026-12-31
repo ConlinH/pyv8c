@@ -8,8 +8,8 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 | --- | --- | --- |
 | 公开 SDK（16） | [host_abi.h](../../src/abi/host_abi.h)、[resource_abi.h](../../src/abi/resource_abi.h) | Browser、Profile、Page、操作票据、请求视图和回调 |
 | Host 与 Engine（`0x4e52001b`） | [host.h](../../src/abi/host.h)、[engine_resources.h](../../src/abi/engine_resources.h) | 会话、执行、导航、调度与资源交接 |
-| 绑定计划（21） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约（含 `Parameter::Promise`、`LoadStep::Effect`、`Positional` `Number` 转换） |
-| 引擎内数据与动作 | [data.h](../../src/abi/data.h)、[effects.h](../../src/abi/effects.h) | 转换输入、包装结果、执行回调、帧动作、宏任务效果与 Promise 拒绝钩子 |
+| 绑定计划（22） | [bridge.h](../../src/abi/bridge.h) | 接口、成员、参数、安装和调用契约（含 `Route::Script`、`Parameter::Promise`、`LoadStep::Effect`、`Positional` `Number` 转换） |
+| 引擎内数据与动作 | [data.h](../../src/abi/data.h)、[effects.h](../../src/abi/effects.h)、[script_ops.h](../../src/abi/script_ops.h) | 转换输入、包装结果、执行回调、帧动作、宏任务效果、Promise 拒绝钩子与通用 pull-step 脚本操作桥 |
 | 引擎内 Trace | [trace.h](../../src/abi/trace.h) | 过滤掩码和同步借用的调用快照 |
 
 字段、枚举和偏移以头文件及对应的 Rust 声明为准。两侧用编译断言和测试核对大小、对齐与关键字段位置。
@@ -37,9 +37,10 @@ Python 扩展与公开 SDK 分别调用 Rust `host-client`。Host 通过 Engine 
 
 - **绑定计划**：Window 与 DedicatedWorker 选择不同的全局接口表。`Interface` 的构造槽与实例调用槽 `call_slot` 分离。Service、Data 和 Effect 通过起点和数量引用同一份只读参数表；最低实参数、缓存位置、返回契约分别存放。参数表描述重载、数值限制、字典转换和视图读写。
 - **身份与回调**：同时声明 SameObject 和 Promise 时，接收者私有槽保存 Promise。一次性回调的参数和任务票据由 Rust 决定。V8 在目标 Context 保存函数，调用前取出，未执行的随 Context 释放。
-- **数据转换**：`DataArg::Missing` 的载荷 1 表示显式 `undefined`，与省略实参区分。`DataReply` 指定返回形状和存储。`Objects` 的 `related` 非零时逐项保活关联对象；`Bytes` 按 `brand` 选择视图。可观察数组的写入由 Rust 校验，返回拒绝、异常或提交后的长度。`Action::Set` 的枚举属性参数自动标记 `PERMISSIVE`，非法值下发 `DataArg::Missing` 由 Rust 静默忽略；`Overloads` 歧义消解支持 `ArrayBuffer`（与 `ArrayBufferView` / `Native` 并列）。
+- **数据转换**：`DataArg::Missing` 的载荷 1 表示显式 `undefined`，与省略实参区分。`DataReply` 指定返回形状和存储。`Objects` 的 `related` 非零时逐项保活关联对象；`Bytes` 按 `brand` 选择视图。`DataField::kind`（结构大小仍为 40 字节）支持通用字段类型 `0=Number`、`1=Boolean`、`2=Object`、`3=Utf8Text`、`4=Uint8Array`、`5=Json`（Rust 侧由 `Storage::Fields { fields, _buffers }` 保活字段字节缓冲区至 V8 拷贝完成）。`Return::OwnedTypeError(String)` 复用 `DataReply::TypeError` 与 `Storage::Bytes` 抛出动态 `TypeError` 消息（不改动 C++ ABI）。可观察数组的写入由 Rust 校验，返回拒绝、异常或提交后的长度。`Action::Set` 的枚举属性参数自动标记 `PERMISSIVE`，非法值下发 `DataArg::Missing` 由 Rust 静默忽略；`Overloads` 歧义消解支持 `ArrayBuffer`（与 `ArrayBufferView` / `Native` 并列）。
 - **事件与帧**：Rust 决定任务、事件路径、监听顺序和检查点。`Effect::handler` 的 0、1、2 分别表示普通监听器、常规处理器、五参数错误处理器。未捕获异常按 `defaultPrevented` 决定是否转发给父执行体。`FrameStep` 的观察记录由独立的 `DataReply` 持有至本步结束；成功包装后移交身份，提前退出只释放未消费的新对象。帧结束时回报完成状态。`DataReply::EffectTask` 与 `EffectCommand::StoreSerialized`（`bindings_effect_task` / `bindings_serialized_payload`）支持宏任务效果派发与结构化克隆载荷写回；`DataReply::RejectionTask` 与 5 个通用 Promise 拒绝钩子（`bindings_promise_rejected` / `bindings_promise_handled` / `bindings_microtasks_completed` / `bindings_begin_rejection_event` / `bindings_finish_rejection`）在每 Context `RejectionKey()` Map 中固定活 Promise 句柄并在派发或 Realm 退役时释放。
 - **自定义元素**：`ServiceReply.reactions` 通知执行反应队列。Rust 通过 `ReactionStep` 下发属性名、读取条件、实参和同步事件动作，嵌套回调用独立批次。C++ 不维护成员路由。
+- **通用脚本操作桥（`Route::Script`）**：[script_ops.h](../../src/abi/script_ops.h) 定义 64 字节 `ScriptStep` 与 `ScriptFeedback`（`id0` 偏移 16，`data` 偏移 48），以及 `bindings_script_{alloc,enter,reaction,callback,step,end,drop,effect}` 入口。Rust 拥有全部 `ValueId`、队列、引用计数与延续闭包；C++ 只在所属 Context 的 `ValueKey()`（`RealmKey() + 8`）`v8::Map` 中暂存活 V8 值并执行 `ScriptOpKind` 通用原语（属性读取、函数调用、类型转换、异步迭代器原型、`ArrayBuffer::Detach` 视图转移、Promise 与 `JSON::Parse`），不路由任何 Web API 成员名。Realm 退役时随 `ClearRealmHandles` 清空 `ValueKey()`。
 
 ## 内存和线程
 

@@ -15,6 +15,7 @@ pub(crate) enum Return {
     Object(u64),
     SameObject(u64),
     TypeError(&'static str),
+    OwnedTypeError(String),
     RangeError(&'static str),
     Exception(&'static str, &'static str),
     DomException(DomException),
@@ -55,6 +56,9 @@ pub(crate) enum RecordField {
     Number(&'static str, f64),
     Boolean(&'static str, bool),
     Object(&'static str, u64),
+    Text(&'static str, String),
+    Uint8Array(&'static str, Vec<u8>),
+    Json(&'static str, String),
 }
 
 #[repr(C)]
@@ -167,7 +171,10 @@ enum Storage {
         _strings: Vec<String>,
         views: Vec<DataItem>,
     },
-    Fields(Vec<DataField>),
+    Fields {
+        fields: Vec<DataField>,
+        _buffers: Vec<Box<[u8]>>,
+    },
 }
 impl DataReply {
     pub(crate) fn observer_entries(items: Vec<crate::bridge::arguments::DataObject>) -> Self {
@@ -216,7 +223,7 @@ impl DataReply {
             Storage::Strings { views, .. } => (views.as_ptr().cast(), views.len()),
             Storage::Objects(items) => (items.as_ptr().cast(), items.len()),
             Storage::Items { views, .. } => (views.as_ptr().cast(), views.len()),
-            Storage::Fields(fields) => (fields.as_ptr().cast(), fields.len()),
+            Storage::Fields { fields, .. } => (fields.as_ptr().cast(), fields.len()),
         };
         Self {
             kind,
@@ -301,6 +308,7 @@ impl Return {
             }
             Self::Record(fields) => {
                 let mut lowered = Vec::with_capacity(fields.len());
+                let mut buffers: Vec<Box<[u8]>> = Vec::new();
                 for field in fields {
                     lowered.push(match field {
                         RecordField::Number(name, number) => DataField {
@@ -331,9 +339,69 @@ impl Return {
                                 ..Default::default()
                             }
                         }
+                        RecordField::Text(name, text) => {
+                            let buf: Box<[u8]> = text.into_bytes().into_boxed_slice();
+                            let len = u32::try_from(buf.len()).ok()?;
+                            let ptr = if buf.is_empty() {
+                                0
+                            } else {
+                                buf.as_ptr() as usize as u64
+                            };
+                            buffers.push(buf);
+                            DataField {
+                                name: name.as_ptr(),
+                                size: name.len(),
+                                kind: 3,
+                                brand: len,
+                                handle: ptr,
+                                ..Default::default()
+                            }
+                        }
+                        RecordField::Uint8Array(name, bytes) => {
+                            let buf: Box<[u8]> = bytes.into_boxed_slice();
+                            let len = u32::try_from(buf.len()).ok()?;
+                            let ptr = if buf.is_empty() {
+                                0
+                            } else {
+                                buf.as_ptr() as usize as u64
+                            };
+                            buffers.push(buf);
+                            DataField {
+                                name: name.as_ptr(),
+                                size: name.len(),
+                                kind: 4,
+                                brand: len,
+                                handle: ptr,
+                                ..Default::default()
+                            }
+                        }
+                        RecordField::Json(name, json) => {
+                            let buf: Box<[u8]> = json.into_bytes().into_boxed_slice();
+                            let len = u32::try_from(buf.len()).ok()?;
+                            let ptr = if buf.is_empty() {
+                                0
+                            } else {
+                                buf.as_ptr() as usize as u64
+                            };
+                            buffers.push(buf);
+                            DataField {
+                                name: name.as_ptr(),
+                                size: name.len(),
+                                kind: 5,
+                                brand: len,
+                                handle: ptr,
+                                ..Default::default()
+                            }
+                        }
                     });
                 }
-                return Some(DataReply::payload(Kind::Record, Storage::Fields(lowered)));
+                return Some(DataReply::payload(
+                    Kind::Record,
+                    Storage::Fields {
+                        fields: lowered,
+                        _buffers: buffers,
+                    },
+                ));
             }
             Self::Null => Kind::Null,
             Self::Boolean(b) => {
@@ -505,6 +573,12 @@ impl Return {
                 } else {
                     Kind::TypeError
                 }
+            }
+            Self::OwnedTypeError(reason) => {
+                return Some(DataReply::payload(
+                    Kind::TypeError,
+                    Storage::Bytes(reason.into_bytes()),
+                ));
             }
             Self::Iterator(cursor) => {
                 out = DataReply::payload(

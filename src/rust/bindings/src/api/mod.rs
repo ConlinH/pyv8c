@@ -15,6 +15,7 @@ pub(crate) mod navigator;
 pub(crate) mod observers;
 pub(crate) mod performance;
 pub(crate) mod storage;
+pub(crate) mod streams;
 pub(crate) mod style;
 pub(crate) mod svg;
 pub(crate) mod timers;

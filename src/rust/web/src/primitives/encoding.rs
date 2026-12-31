@@ -81,18 +81,22 @@ pub struct TextDecoder {
 }
 
 impl TextDecoder {
-    pub fn create(label: &[u16], fatal: bool, ignore_bom: bool) -> Option<Object> {
+    pub fn new(label: &[u16], fatal: bool, ignore_bom: bool) -> Option<Self> {
         let label = String::from_utf16_lossy(label);
         let encoding = Encoding::for_label_no_replacement(label.as_bytes())?;
+        Some(Self {
+            encoding,
+            fatal,
+            ignore_bom,
+            pending: None,
+        })
+    }
+
+    pub fn create(label: &[u16], fatal: bool, ignore_bom: bool) -> Option<Object> {
         Some(Object::new(
             "TextDecoder",
             None,
-            Self {
-                encoding,
-                fatal,
-                ignore_bom,
-                pending: None,
-            },
+            Self::new(label, fatal, ignore_bom)?,
         ))
     }
 

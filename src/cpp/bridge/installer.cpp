@@ -229,6 +229,7 @@ struct Installation {
     Context::Scope scope(ctx);
     // State and templates survive navigation. These identifiers belong to the Context.
     // Set the highest slot first to grow the embedder array only once.
+    ctx->SetEmbedderData(state.ValueKey(), Undefined(vm));
     ctx->SetEmbedderData(state.RejectionKey(), Undefined(vm));
     ctx->SetEmbedderData(state.FrameKey(), Undefined(vm));
     if (!state.microtask_queue && queue) {
