@@ -347,13 +347,14 @@ pub(super) fn compute(
     // Collect rule lists per tree scope (document or ShadowRoot).
     let mut scope_rules = HashMap::<NodeId, Vec<super::sheet::Rule>>::new();
     let collect_scope = |scope: NodeId, out: &mut HashMap<NodeId, Vec<super::sheet::Rule>>| {
-        let mut rules: Vec<_> = tree
-            .style_nodes(scope)
-            .filter(|&id| tree.media_matches(id, viewport))
-            .flat_map(|id| tree.style_rules(id))
-            .collect();
+        let mut rules = Vec::new();
+        for id in tree.style_nodes(scope) {
+            if tree.media_matches(id, viewport) {
+                tree.collect_style_rules(id, viewport, &mut rules);
+            }
+        }
         for sheet in tree.adopted_sheets(scope) {
-            rules.extend(sheet.rules_snapshot());
+            sheet.collect_matching_style_rules(viewport, tree.media, &mut rules);
         }
         out.insert(scope, rules);
     };
@@ -364,9 +365,10 @@ pub(super) fn compute(
         }
     }
 
-    let mut scope_guards = HashMap::<NodeId, Vec<std::cell::Ref<'_, super::cssom::Rule>>>::new();
+    let mut scope_guards =
+        HashMap::<NodeId, Vec<std::cell::Ref<'_, super::sheet::RuleNode>>>::new();
     for (&scope, rules) in &scope_rules {
-        scope_guards.insert(scope, rules.iter().map(|rule| rule.read()).collect());
+        scope_guards.insert(scope, rules.iter().map(|rule| rule.0.borrow()).collect());
     }
 
     let mut matcher = Matcher::default();
@@ -414,9 +416,15 @@ pub(super) fn compute(
         // 1. Rules from the node's own tree scope (rank 1: inner shadow or document).
         if let Some(rules) = scope_guards.get(&own_scope) {
             for r in rules {
-                if let Some(score) =
-                    r.selector
-                        .specificity_scoped(tree, id, &mut matcher, own_host, false, false)
+                if let super::sheet::RuleKind::Style(r) = &r.kind
+                    && let Some(score) = r.selector.specificity_scoped(
+                        tree,
+                        id,
+                        &mut matcher,
+                        own_host,
+                        false,
+                        false,
+                    )
                 {
                     let rank = if own_host.is_some() { 1 } else { 2 };
                     apply_block(&mut winners, rank, score, &r.declaration);
@@ -428,9 +436,10 @@ pub(super) fn compute(
             && let Some(rules) = scope_guards.get(&sr)
         {
             for r in rules {
-                if let Some(score) =
-                    r.selector
-                        .specificity_scoped(tree, id, &mut matcher, Some(id), true, false)
+                if let super::sheet::RuleKind::Style(r) = &r.kind
+                    && let Some(score) =
+                        r.selector
+                            .specificity_scoped(tree, id, &mut matcher, Some(id), true, false)
                 {
                     apply_block(&mut winners, 1, score, &r.declaration);
                 }
@@ -443,14 +452,16 @@ pub(super) fn compute(
                 && let Some(rules) = scope_guards.get(&sr)
             {
                 for r in rules {
-                    if let Some(score) = r.selector.specificity_scoped(
-                        tree,
-                        id,
-                        &mut matcher,
-                        Some(host),
-                        false,
-                        true,
-                    ) {
+                    if let super::sheet::RuleKind::Style(r) = &r.kind
+                        && let Some(score) = r.selector.specificity_scoped(
+                            tree,
+                            id,
+                            &mut matcher,
+                            Some(host),
+                            false,
+                            true,
+                        )
+                    {
                         apply_block(&mut winners, 1, score, &r.declaration);
                     }
                 }

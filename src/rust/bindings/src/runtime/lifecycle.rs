@@ -43,6 +43,15 @@ impl Session {
             Cleanup::WebSocket(_) => self.websockets.release(id),
             Cleanup::EventSource(_) => self.event_sources.release(id),
             Cleanup::Streams => self.streams.release(id, &mut self.script),
+            Cleanup::Range => self.dom.tree.range_remove(id),
+            Cleanup::Selection => {
+                if let Some(scope) = self.dom.graph.selection_scopes.remove(&id) {
+                    self.dom.graph.selections.remove(&scope);
+                }
+            }
+            Cleanup::Traversal => self
+                .traversal
+                .release(id, &mut self.dom.tree, &mut self.script),
         }
     }
     fn retire_realm(&mut self, realm: u32) {
@@ -64,6 +73,9 @@ impl Session {
         self.websockets.retire_realm(realm);
         self.event_sources.retire_realm(realm);
         self.streams.retire(realm, &mut self.script);
+        self.traversal
+            .retire(realm, &mut self.dom.tree, &mut self.script);
+        self.dom.styles.retire_realm(realm);
         self.script.retire(realm);
         self.modules.retire(realm, &mut self.dom.loading.outgoing);
         let load = &mut self.dom.loading;

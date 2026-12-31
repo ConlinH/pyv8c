@@ -90,11 +90,15 @@ impl FetchOptions {
         })
     }
 
-    pub(crate) fn stylesheet(document: &str) -> Result<Self> {
-        let mut options = Self::new(document, "no-cors", "same-origin", "follow")?;
-        // CSS is opaque to script but the style engine must consume its bytes.
-        options.filter_opaque = false;
-        Ok(options)
+    pub(crate) fn stylesheet(document: &str, cors: Option<&str>) -> Result<Self> {
+        if let Some(credentials) = cors {
+            Self::new(document, "cors", credentials, "follow")
+        } else {
+            let mut options = Self::new(document, "no-cors", "same-origin", "follow")?;
+            // CSS is opaque to script but the style engine must consume its bytes.
+            options.filter_opaque = false;
+            Ok(options)
+        }
     }
 
     fn origin(&self) -> String {
@@ -310,7 +314,9 @@ impl FetchResponse {
             response,
             redirected,
             status_text,
-            kind: if options.is_some_and(FetchOptions::cors) {
+            kind: if options.is_some_and(FetchOptions::opaque) {
+                "opaque"
+            } else if options.is_some_and(FetchOptions::cors) {
                 "cors"
             } else {
                 "basic"

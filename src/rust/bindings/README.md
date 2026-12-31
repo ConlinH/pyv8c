@@ -18,7 +18,7 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 | --- | --- |
 | IDL 安装、签名选择、形参转换、跨源可见性 | [linker/registration.rs](src/linker/registration.rs) → [parameters.rs](src/linker/parameters.rs)、[data.rs](src/linker/data.rs)、[effects.rs](src/linker/effects.rs)、[access.rs](src/linker/access.rs) |
 | Window、Navigator、Location、iframe 属性 | [api/window/](src/api/window/)、[Navigator 子对象与插件集合](src/api/navigator.rs)、[插件数据索引](../web/src/runtime/plugins.rs)；文档树关系和导航在 [document/frames.rs](src/document/frames.rs) |
-| DOM、集合、ShadowRoot、自定义元素、MutationObserver | [api/dom/](src/api/dom/)；通用节点操作在 [web/tree.rs](../web/src/dom/tree/mod.rs)；索引和具名属性协议在 [bridge/indexed.rs](src/bridge/indexed.rs) |
+| DOM、集合、ShadowRoot、自定义元素、MutationObserver、解析与序列化、Range/Selection、遍历 | [api/dom/](src/api/dom/)（含 `parsing.rs`、`range.rs`、`traversal.rs`）；通用节点操作在 [web/tree.rs](../web/src/dom/tree/mod.rs)，XML/HTML 文档解析与序列化在 [xml.rs](../web/src/dom/tree/xml.rs)、[html.rs](../web/src/dom/tree/html.rs)，实时 Range/Selection/NodeIterator 在 [range.rs](../web/src/dom/tree/range.rs)；索引和具名属性协议在 [bridge/indexed.rs](src/bridge/indexed.rs) |
 | 动画帧与布局观察 | [IDL、Entry 与身份](src/api/observers/)、[帧推进](src/runtime/frames.rs)、[订阅与几何规则](../web/src/runtime/layout_observers/) |
 | 监听器与派发、默认动作、宿主输入 | [api/events/](src/api/events/)、[api/html/](src/api/html/)、[api/input/](src/api/input/) |
 | Fetch、XHR、Headers、Request、Response | [api/fetch/](src/api/fetch/)；共用 body 和 headers 包装器在 mod.rs，资源交付在 network.rs |
@@ -26,7 +26,7 @@ cargo run --locked --offline --release --target-dir build/runtime-ninja/rust -p 
 | WebSocket、CloseEvent | [成员和发送预算](src/api/websocket/mod.rs)、[事件交付](src/api/websocket/delivery.rs)、[握手和传输](../core/src/websocket/)、[帧与协议校验](../web/src/network/websocket/)、[CloseEvent 构造](src/api/events/event.rs) |
 | EventSource | [状态与事件交付](src/api/event_source.rs)、[流式重连传输](../core/src/event_source.rs)、[SSE 解析与 URL/MIME 校验](../web/src/network/event_source.rs) |
 | Worker、MessagePort、结构化克隆 | [api/messaging/](src/api/messaging/)：经典与模块 worker 创建（入口图加载在 [document/modules/](src/document/modules/)），transfer 验证，publish 提交，broker 排队，delivery 交付 |
-| CSSOM、Canvas、几何、时钟 | [style.rs](src/api/style.rs)、[canvas/](src/api/canvas/)、[geometry.rs](src/api/geometry.rs)、[timers.rs](src/api/timers.rs)、[performance.rs](src/api/performance.rs) |
+| CSSOM、媒体查询、Canvas、几何、时钟 | [style.rs](src/api/style.rs)（含 `MediaQueryList` 变化跟踪与 `DOMRectList` 缓存）；`@media`、`MediaList` 与级联在 [web/style/](../web/src/dom/tree/style/)；[canvas/](src/api/canvas/)、[geometry.rs](src/api/geometry.rs)、[timers.rs](src/api/timers.rs)、[performance.rs](src/api/performance.rs) |
 | Crypto、SubtleCrypto、CryptoKey | [api/crypto.rs](src/api/crypto.rs)；算法实现与 JWK/序列化在 [primitives/crypto/](../web/src/primitives/crypto/) |
 | HTML 解析、脚本、样式表与加载屏障 | [document/](src/document/)；跨 Realm 任务选择在 [runtime/tasks.rs](src/runtime/tasks.rs) |
 | 显式 Web API 覆盖 | [目录、登记与递归检查](src/overrides.rs)、[接收者、原生访问与身份回收](src/overrides/instances.rs)、[host-client 作用域票据](../host-client/src/overrides.rs) |

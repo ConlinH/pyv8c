@@ -4,10 +4,19 @@
 use super::*;
 use pyv8c_web::dom::tree::Tree;
 
+type LoadedSheet = (String, String, bool);
+
+struct PendingStyle {
+    ticket: Ticket,
+    blocking: bool,
+    url: Option<String>,
+    same_origin: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Stylesheets {
-    pending: HashMap<NodeId, (Ticket, bool)>,
-    ready: VecDeque<(NodeId, Option<Source>)>,
+    pending: HashMap<NodeId, PendingStyle>,
+    ready: VecDeque<(NodeId, Option<LoadedSheet>)>,
 }
 impl Stylesheets {
     pub fn empty(&self) -> bool {
@@ -17,28 +26,33 @@ impl Stylesheets {
         !self.ready.is_empty()
     }
     pub fn blocking(&self) -> bool {
-        self.pending.values().any(|&(_, blocks)| blocks)
+        self.pending.values().any(|entry| entry.blocking)
     }
-    pub fn complete(&mut self, node: NodeId, source: Option<Source>) {
+    pub fn complete(&mut self, node: NodeId, source: Option<(String, String, bool)>) {
         self.ready.push_back((node, source));
     }
     fn remove(&mut self, node: NodeId) -> Option<Ticket> {
-        let (ticket, _) = self.pending.remove(&node)?;
+        let entry = self.pending.remove(&node)?;
         self.ready.retain(|(n, _)| *n != node);
-        Some(ticket)
+        Some(entry.ticket)
     }
     pub fn next(&mut self, tree: &mut Tree, doc: NodeId, realm: Realm, run: &mut Run) -> bool {
         let Some((node, source)) = self.ready.pop_front() else {
             return false;
         };
-        if self.pending.remove(&node).is_some()
+        if let Some(entry) = self.pending.remove(&node)
             && tree.connected(node)
             && tree.document(node) == doc
         {
-            let event = if let Some((url, text)) = source {
-                tree.install_stylesheet(node, url, text);
+            let event = if let Some((url, text, origin_clean)) = source {
+                tree.install_stylesheet(node, url, text, origin_clean);
                 c"load"
             } else {
+                // Chrome still attaches an empty stylesheet on failed stylesheet loads
+                // (origin-clean for same-origin errors, opaque for cross-origin errors).
+                if let Some(url) = entry.url {
+                    tree.install_stylesheet(node, url, String::new(), entry.same_origin);
+                }
                 c"error"
             };
             run.push(Operation::Dispatch(realm, node, event));
@@ -98,6 +112,7 @@ impl Session {
         let url = resolve(href, Some(&tree.base_uri(node)))
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let crossorigin = link.attr("crossorigin").map(str::to_owned);
         let blocking = parser
             && (link.attr("media").is_none()
                 || self
@@ -106,17 +121,37 @@ impl Session {
                     .is_some_and(|v| self.dom.tree.media_matches(node, v)));
         let load = &mut self.dom.loading;
         let doc = load.documents.get_mut(&realm).unwrap();
-        doc.stylesheets.pending.insert(node, (id, blocking));
+        let same_origin = url
+            .as_ref()
+            .is_some_and(|u| u.origin().ascii_serialization() == doc.origin);
+        doc.stylesheets.pending.insert(
+            node,
+            PendingStyle {
+                ticket: id,
+                blocking,
+                url: url.as_ref().map(|u| u.as_str().to_owned()),
+                same_origin,
+            },
+        );
         let Some(url) = url else {
             doc.stylesheets.complete(node, None);
             return;
         };
-        let command = crate::bridge::resources::Command::document(
+        let mut command = crate::bridge::resources::Command::document(
             id,
             crate::resource_abi::STYLE,
             url.into(),
             doc.referrer.clone(),
         );
+        if let Some(crossorigin) = crossorigin {
+            command.mode = "cors".into();
+            command.credentials = if crossorigin.eq_ignore_ascii_case("use-credentials") {
+                "include"
+            } else {
+                "same-origin"
+            }
+            .into();
+        }
         load.requests.insert(id, (realm, Destination::Style(node)));
         load.outgoing.push(command);
     }

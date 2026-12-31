@@ -32,9 +32,8 @@ pub(super) fn signature(owner: &str, key: &str, action: Action) -> Option<&'stat
         ) => &[Param::String],
         ("HTMLScriptElement", "src") => &[Param::ScriptUrl],
         ("HTMLScriptElement", "text") => &[Param::ScriptText],
-        ("HTMLScriptElement", "textContent" | "crossOrigin" | "referrerPolicy") => {
-            &[Param::NullableString]
-        }
+        ("HTMLScriptElement", "textContent" | "crossOrigin" | "referrerPolicy")
+        | ("HTMLLinkElement", "crossOrigin") => &[Param::NullableString],
         ("HTMLScriptElement", "innerText") => &[Param::ScriptNullToEmpty],
         (
             "HTMLScriptElement",

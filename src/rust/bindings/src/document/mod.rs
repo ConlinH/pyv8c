@@ -505,7 +505,7 @@ impl Loading {
     pub(crate) fn complete(
         &mut self,
         ticket: Ticket,
-        response: Option<(u32, &str)>,
+        response: Option<(u32, &str, &str)>,
         body: &[u8],
     ) -> bool {
         let Some((realm, destination)) = self.requests.remove(&ticket) else {
@@ -517,24 +517,25 @@ impl Loading {
         match destination {
             Destination::Script(_) | Destination::Style(_) => {
                 let source = response
-                    .filter(|(status, _)| (200..300).contains(status))
+                    .filter(|(status, _, _)| (200..300).contains(status))
                     .filter(|_| match &destination {
                         Destination::Script(metadata) => integrity::matches(metadata, body),
                         _ => true,
                     })
-                    .map(|(_, url)| {
+                    .map(|(_, url, kind)| {
                         (
                             url.to_owned(),
                             String::from_utf8_lossy(
                                 body.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(body),
                             )
                             .into_owned(),
+                            kind != "opaque",
                         )
                     });
                 if let Destination::Style(node) = destination {
                     doc.stylesheets.complete(node, source);
                 } else {
-                    doc.scripts.complete(ticket, source);
+                    doc.scripts.complete(ticket, source.map(|(u, s, _)| (u, s)));
                 }
             }
             Destination::Frame(node, history_mode) => {

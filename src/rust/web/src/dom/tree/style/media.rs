@@ -33,6 +33,10 @@ impl Tree {
         }
     }
 
+    pub fn media_list_matches(&self, list: &MediaList, viewport: Viewport) -> bool {
+        list.matches(viewport, self.media)
+    }
+
     pub fn media_matches(&self, node: NodeId, viewport: Viewport) -> bool {
         self[node]
             .attr("media")
@@ -42,7 +46,7 @@ impl Tree {
 
 pub struct MediaList {
     pub(super) text: String,
-    queries: Vec<Condition>,
+    queries: Vec<(String, Condition)>,
 }
 impl MediaList {
     pub(super) fn parse(source: &str) -> Self {
@@ -59,7 +63,7 @@ impl MediaList {
                     text.push_str(", ");
                 }
                 text.push_str(&query);
-                queries.push(test);
+                queries.push((query, test));
                 if input.expect_comma().is_err() {
                     break;
                 }
@@ -68,12 +72,76 @@ impl MediaList {
         Self { text, queries }
     }
 
+    pub fn text_str(&self) -> &str {
+        &self.text
+    }
+
+    fn parse_single(medium: &str) -> Option<(String, Condition)> {
+        let mut input = Parser::new(medium);
+        input.set_nested_block_limit(16);
+        if input.is_exhausted() {
+            return None;
+        }
+        input.parse_entirely(query).ok()
+    }
+
+    pub(super) fn rebuild_text(&mut self) {
+        self.text = self
+            .queries
+            .iter()
+            .map(|(q, _)| q.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+
+    pub(super) fn media_text(&self) -> String {
+        self.text.clone()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.queries.len()
+    }
+
+    pub(super) fn item(&self, index: usize) -> Option<&str> {
+        self.queries.get(index).map(|(q, _)| q.as_str())
+    }
+
+    pub(super) fn set_text(&mut self, source: &str) {
+        *self = Self::parse(source);
+    }
+
+    pub(super) fn append_medium(&mut self, medium: &str) -> bool {
+        let Some((q, cond)) = Self::parse_single(medium) else {
+            return false;
+        };
+        if self.queries.iter().any(|(existing, _)| existing == &q) {
+            return false;
+        }
+        self.queries.push((q, cond));
+        self.rebuild_text();
+        true
+    }
+
+    pub(super) fn delete_medium(&mut self, medium: &str) -> bool {
+        let Some((q, _)) = Self::parse_single(medium) else {
+            return false;
+        };
+        let before = self.queries.len();
+        self.queries.retain(|(existing, _)| existing != &q);
+        if self.queries.len() != before {
+            self.rebuild_text();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn matches(&self, viewport: Viewport, device: Device) -> bool {
         self.queries.is_empty()
             || self
                 .queries
                 .iter()
-                .any(|q| q.evaluate(viewport, device) == Some(true))
+                .any(|(_, q)| q.evaluate(viewport, device) == Some(true))
     }
 }
 
@@ -440,5 +508,67 @@ mod tests {
         assert!(list.matches(frame(400.), device));
         assert!(!list.matches(frame(420.), device));
         assert!(!MediaList::parse("not (unsupported)").matches(frame(420.), device));
+    }
+
+    #[test]
+    fn media_list_mutation_and_at_media_cascade() {
+        let mut ml = MediaList::parse("screen, print");
+        assert_eq!(ml.len(), 2);
+        assert_eq!(ml.item(0), Some("screen"));
+        assert!(!ml.append_medium("print"));
+        assert!(ml.append_medium("(min-width: 100px)"));
+        assert_eq!(ml.media_text(), "screen, print, (min-width: 100px)");
+        assert!(ml.delete_medium("screen"));
+        assert!(!ml.delete_medium("nonexistent"));
+        assert_eq!(ml.media_text(), "print, (min-width: 100px)");
+        ml.set_text("");
+        assert_eq!(ml.len(), 0);
+        assert_eq!(ml.media_text(), "");
+
+        use crate::dom::tree::{
+            DomRules,
+            style::{cssom, sheet::Rule},
+        };
+        let parsed = cssom::sheet(
+            "@media screen and (min-width: 100px) { @media (max-width: 400px) { #m { color: red; } } } @media screen { }",
+        );
+        assert_eq!(parsed.len(), 2);
+        let rules = DomRules::for_chromium("154.0.8030.0");
+        let r0 = Rule::from_parsed(parsed.into_iter().next().unwrap(), None);
+        assert_eq!(r0.rule_type(), 4);
+        assert_eq!(
+            r0.text(rules),
+            "@media screen and (min-width: 100px) {\n  @media (max-width: 400px) {\n  #m { color: red; }\n}\n}"
+        );
+        let inner = r0.child_item(0).unwrap();
+        assert_eq!(inner.parent_rule().unwrap().id(), r0.id());
+        let leaf = inner.child_item(0).unwrap();
+        assert_eq!(leaf.parent_rule().unwrap().id(), inner.id());
+
+        let device = Device::default();
+        let mut out_match = Vec::new();
+        r0.collect_matching(
+            Viewport {
+                width: 200.,
+                height: 200.,
+            },
+            device,
+            &mut out_match,
+        );
+        assert_eq!(out_match.len(), 1);
+        let mut out_wide = Vec::new();
+        r0.collect_matching(
+            Viewport {
+                width: 600.,
+                height: 200.,
+            },
+            device,
+            &mut out_wide,
+        );
+        assert!(out_wide.is_empty());
+
+        let parsed2 = cssom::sheet("@media screen { }");
+        let r1 = Rule::from_parsed(parsed2.into_iter().next().unwrap(), None);
+        assert_eq!(r1.text(rules), "@media screen {\n}");
     }
 }

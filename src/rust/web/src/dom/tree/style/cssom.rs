@@ -1,7 +1,7 @@
 //! Both style attributes and stylesheet declaration blocks use CSS Syntax's
 //! recovery rules. The ordered longhand list also backs CSSOM item()/length.
 use super::super::selector::StyleSelector;
-use super::Properties;
+use super::{Properties, media::MediaList};
 use crate::dom::tree::DomRules;
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseError, Parser, ParserState,
@@ -15,16 +15,48 @@ pub(super) use properties::{INITIAL, is_length, names, property};
 pub(super) use shorthand::expand;
 use shorthand::join;
 
-pub(super) struct Rule {
+pub(super) struct StyleRule {
     pub selector: StyleSelector,
     pub(super) source: String,
     pub declaration: Declaration,
 }
+pub(super) struct MediaRule {
+    pub media: MediaList,
+    pub rules: Vec<Rule>,
+}
+pub(super) enum Rule {
+    Style(StyleRule),
+    Media(MediaRule),
+}
 struct Rules;
-impl AtRuleParser<'_> for Rules {
-    type Prelude = ();
+impl<'i> AtRuleParser<'i> for Rules {
+    type Prelude = String;
     type AtRule = Rule;
     type Error = ();
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::Prelude, ParseError<()>> {
+        if !name.eq_ignore_ascii_case("media") {
+            return Err(ParseError::custom(()));
+        }
+        let start = input.position();
+        while input.next_including_whitespace_and_comments().is_ok() {}
+        Ok(input.slice_from(start).trim().to_owned())
+    }
+    fn parse_block(
+        &mut self,
+        prelude: Self::Prelude,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::AtRule, ParseError<()>> {
+        let nested = StyleSheetParser::new(input, &mut Rules).flatten().collect();
+        Ok(Rule::Media(MediaRule {
+            media: MediaList::parse(&prelude),
+            rules: nested,
+        }))
+    }
 }
 impl QualifiedRuleParser<'_> for Rules {
     type Prelude = (StyleSelector, String);
@@ -45,11 +77,11 @@ impl QualifiedRuleParser<'_> for Rules {
         _: &ParserState,
         input: &mut Parser<'_>,
     ) -> Result<Rule, ParseError<()>> {
-        Ok(Rule {
+        Ok(Rule::Style(StyleRule {
             selector,
             source,
             declaration: Declaration::read(input),
-        })
+        }))
     }
 }
 pub(super) fn sheet(source: &str) -> Vec<Rule> {
@@ -57,7 +89,7 @@ pub(super) fn sheet(source: &str) -> Vec<Rule> {
         .flatten()
         .collect()
 }
-impl Rule {
+impl StyleRule {
     pub(super) fn serialize(&self, rules: DomRules) -> String {
         let body = self.declaration.serialize(rules);
         if body.is_empty() {

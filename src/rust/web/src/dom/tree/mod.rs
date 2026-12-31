@@ -10,12 +10,14 @@ mod html;
 mod mutation;
 mod parser;
 mod pattern;
+pub mod range;
 mod records;
 mod resources;
 mod selector;
 mod shadow;
 pub mod style;
 pub mod svg;
+mod xml;
 
 use crate::{
     Action,
@@ -68,6 +70,11 @@ pub fn signature(interface: &str, key: &str, action: Action) -> Option<&'static 
         ("DOMTokenList", "toggle", Method) => &[String, OptionalBool],
         ("DOMTokenList", "replace", Method) => &[String, String],
         ("CharacterData", "data", Set) => &[NullToEmpty],
+        ("CharacterData", "substringData" | "deleteData", Method) => &[Index, Index],
+        ("CharacterData", "appendData", Method) => &[String],
+        ("CharacterData", "insertData", Method) => &[Index, String],
+        ("CharacterData", "replaceData", Method) => &[Index, Index, String],
+        ("Text", "splitText", Method) => &[Index],
         (
             "Document",
             "title" | "readyState" | "URL" | "documentURI" | "body" | "head" | "documentElement"
@@ -86,6 +93,7 @@ pub fn signature(interface: &str, key: &str, action: Action) -> Option<&'static 
         )
         | ("DocumentType", "name", Get)
         | ("CharacterData", "data" | "length", Get)
+        | ("Text", "wholeText", Get)
         | (
             "Document" | "Element" | "DocumentFragment",
             "firstElementChild" | "lastElementChild" | "childElementCount" | "children",
@@ -247,6 +255,9 @@ pub struct Tree {
     canvases: HashMap<NodeId, canvas::Surface>,
     canvas_bytes: usize,
     media: style::Device,
+    ranges: HashMap<u64, range::LiveRange>,
+    selections: HashMap<NodeId, range::SelectionState>,
+    node_iterators: HashMap<u64, range::LiveIterator>,
     pending: Vec<NodeId>,
     moved: Vec<NodeId>,
     slot_snapshots: HashMap<NodeId, Vec<NodeId>>,
@@ -642,9 +653,23 @@ impl Tree {
                 return self.attr_ns_invoke(id, key, args);
             }
             "characterSet" | "charset" | "inputEncoding" if n.kind == 9 => Text("UTF-8".into()),
-            "contentType" if n.kind == 9 => Text("text/html".into()),
+            "contentType" if n.kind == 9 => Text(
+                self.documents
+                    .get(&id)
+                    .map(|d| {
+                        if d.content_type.is_empty() {
+                            "text/html"
+                        } else {
+                            d.content_type.as_str()
+                        }
+                    })
+                    .unwrap_or("text/html")
+                    .into(),
+            ),
             "compatMode" if n.kind == 9 => Text(
-                if n.children.iter().any(|&c| self[c].kind == 10) {
+                if self.documents.get(&id).is_some_and(|d| d.is_xml)
+                    || n.children.iter().any(|&c| self[c].kind == 10)
+                {
                     "CSS1Compat"
                 } else {
                     "BackCompat"
@@ -790,6 +815,55 @@ impl Tree {
             "textContent" if n.kind == 2 => Text(n.text.clone()),
             "textContent" => Text(self.text_content(id)),
             "data" | "nodeValue" if matches!(n.kind, 2 | 3 | 8) => Text(n.text.clone()),
+            "substringData" if matches!(n.kind, 3 | 7 | 8) => {
+                let (Some(Argument::Index(offset)), Some(Argument::Index(count))) =
+                    (args.first(), args.get(1))
+                else {
+                    return None;
+                };
+                self.substring_data(id, *offset, *count)
+                    .map_or_else(Throw, Text)
+            }
+            "appendData" if matches!(n.kind, 3 | 7 | 8) => {
+                let data = text(0)?;
+                let len = self.node_length(id);
+                let _ = self.replace_data(id, len, 0, data);
+                Undefined
+            }
+            "insertData" if matches!(n.kind, 3 | 7 | 8) => {
+                let Some(Argument::Index(offset)) = args.first() else {
+                    return None;
+                };
+                let data = text(1)?;
+                self.replace_data(id, *offset, 0, data)
+                    .map_or_else(Throw, |()| Undefined)
+            }
+            "deleteData" if matches!(n.kind, 3 | 7 | 8) => {
+                let (Some(Argument::Index(offset)), Some(Argument::Index(count))) =
+                    (args.first(), args.get(1))
+                else {
+                    return None;
+                };
+                self.replace_data(id, *offset, *count, "")
+                    .map_or_else(Throw, |()| Undefined)
+            }
+            "replaceData" if matches!(n.kind, 3 | 7 | 8) => {
+                let (Some(Argument::Index(offset)), Some(Argument::Index(count))) =
+                    (args.first(), args.get(1))
+                else {
+                    return None;
+                };
+                let data = text(2)?;
+                self.replace_data(id, *offset, *count, data)
+                    .map_or_else(Throw, |()| Undefined)
+            }
+            "splitText" if n.kind == 3 => {
+                let Some(Argument::Index(offset)) = args.first() else {
+                    return None;
+                };
+                self.split_text(id, *offset).map_or_else(Throw, Node)
+            }
+            "wholeText" if n.kind == 3 => Text(self.whole_text(id)),
             "nodeValue" => Null,
             "length" if matches!(n.kind, 3 | 8) => Number(n.text.encode_utf16().count() as f64),
             "nodeType" => Number(n.kind.into()),
@@ -852,6 +926,16 @@ impl Tree {
 
     pub fn set_ce_collecting(&mut self, enabled: bool) {
         self.ce_collecting = enabled;
+    }
+    pub fn parse_from_string(&mut self, url: String, source: &str, mime: &str) -> NodeId {
+        if mime == "text/html" {
+            html::parse_html_document(self, url, source)
+        } else {
+            xml::parse_xml_document(self, url, source, mime)
+        }
+    }
+    pub fn serialize_to_xml(&self, node: NodeId) -> String {
+        xml::serialize_xml(self, node)
     }
     pub fn query_selector_first(
         &self,

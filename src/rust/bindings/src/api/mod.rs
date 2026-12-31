@@ -116,6 +116,8 @@ domains! {
     Navigator => navigator(session, key, receiver),
     FormData => form_data(session, key, action, receiver, args),
     Shadow => dom::shadow(session, owner, key, action, receiver, realm, args),
+    Parsing => dom::parsing(session, owner, key, action, receiver, realm, args),
+    Range => dom::range(session, owner, key, action, receiver, realm, args),
     Xhr => fetch::xhr(session, key, action, receiver, realm, args),
     WebSocket => websocket(session, key, action, receiver, realm, args),
     EventSource => event_source(session, key, action, receiver, realm, args),

@@ -271,7 +271,8 @@ unsafe extern "C" fn bindings_resource_complete(
             let Some(url) = (unsafe { response.url.text() }) else {
                 return false;
             };
-            Some((response.status, url))
+            let kind = (unsafe { response.response_type.text() }).unwrap_or("basic");
+            Some((response.status, url, kind))
         } else {
             None
         };

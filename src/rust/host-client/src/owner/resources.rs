@@ -456,8 +456,9 @@ fn decode(cmd: crate::engine::Resource) -> Option<Work> {
             ));
         }
         abi::STYLE => {
+            let cors = (cmd.mode == "cors").then_some(cmd.credentials);
             return Some(Work::Resource(
-                DocumentResource::Style(cmd.url),
+                DocumentResource::Style { url: cmd.url, cors },
                 cmd.referrer,
             ));
         }

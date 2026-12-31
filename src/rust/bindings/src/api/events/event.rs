@@ -678,6 +678,23 @@ pub(super) fn invoke(
             );
             pyv8c_web::runtime::events::set_time_stamp(&mut obj, time_stamp);
             obj
+        } else if owner == "MediaQueryListEvent" {
+            let [media_span] = values else {
+                return None;
+            };
+            let off = (*media_span >> 32) as usize;
+            let len = (*media_span & 0xffff_ffff) as usize;
+            let media = text.get(off..off.checked_add(len)?)?.to_vec();
+            let event_type = text.get(..off)?;
+            pyv8c_web::runtime::events::media_query_list_event(
+                event_type,
+                flag(0),
+                flag(1),
+                flag(2),
+                time_stamp,
+                media,
+                flag(3),
+            )
         } else if owner == "PromiseRejectionEvent" {
             pyv8c_web::runtime::events::promise_rejection_event(
                 text,
@@ -958,6 +975,8 @@ pub(super) fn invoke(
             }
         }
         "wasClean" => Output::boolean(state.close.as_ref()?.was_clean),
+        "media" => Output::slice(Kind::Text, &state.media_query.as_ref()?.media),
+        "matches" => Output::boolean(state.media_query.as_ref()?.matches),
         "pointerId" => Output::new(
             Kind::Number,
             f64::from(state.pointer.as_ref()?.pointer_id).to_bits(),

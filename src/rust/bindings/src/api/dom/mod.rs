@@ -4,7 +4,10 @@ pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod mutation_observer;
 pub(crate) mod node;
+pub(crate) mod parsing;
+pub(crate) mod range;
 pub(crate) mod shadow;
+pub(crate) mod traversal;
 use crate::bridge::service::*;
 // Blink emits the unforgeable location accessor on concrete documents too.
 pub(crate) fn document_location(owner: &str, key: &str) -> bool {

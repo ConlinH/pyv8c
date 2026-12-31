@@ -41,17 +41,22 @@ pub fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Par
         | ("CSSStyleSheet", "cssRules" | "rules" | "ownerRule", Get)
         | ("CSSRule", "cssText" | "type" | "parentRule" | "parentStyleSheet", Get)
         | ("CSSStyleRule", "selectorText", Get)
+        | ("CSSGroupingRule", "cssRules", Get)
+        | ("CSSConditionRule", "conditionText", Get)
+        | ("CSSMediaRule" | "StyleSheet", "media", Get)
+        | ("MediaList", "length" | "mediaText", Get)
+        | ("MediaList", "toString", Method)
         | (
             "CSSStyleDeclaration" | "DOMRectList" | "CSSRuleList" | "StyleSheetList",
             "length",
             Get,
         ) => &[],
         (
-            "CSSStyleDeclaration" | "DOMRectList" | "CSSRuleList" | "StyleSheetList",
+            "CSSStyleDeclaration" | "DOMRectList" | "CSSRuleList" | "StyleSheetList" | "MediaList",
             "item",
             Method,
         )
-        | ("CSSStyleSheet", "deleteRule", Method) => &[Index],
+        | ("CSSStyleSheet" | "CSSGroupingRule", "deleteRule", Method) => &[Index],
         ("CSSStyleSheet", "removeRule", Method) => &[OptionalIndex],
         ("CSSStyleSheet", "addRule", Method) => &[
             OptionalString("undefined"),
@@ -65,28 +70,39 @@ pub fn signature(owner: &str, key: &str, action: Action) -> Option<&'static [Par
             "CSSStyleDeclaration",
             "getPropertyValue" | "getPropertyPriority" | "removeProperty",
             Method,
-        ) => &[String],
+        )
+        | ("MediaList", "appendMedium" | "deleteMedium", Method) => &[String],
+        ("CSSMediaRule" | "StyleSheet", "media", Set) | ("MediaList", "mediaText", Set) => {
+            &[NullToEmpty]
+        }
         ("CSSStyleDeclaration", "cssFloat", Set) => &[NullToEmpty],
         ("CSSStyleDeclaration", "setProperty", Method) => {
             &[String, NullToEmpty, OptionalNullToEmpty]
         }
-        ("CSSStyleSheet", "insertRule", Method) => &[String, OptionalIndex],
+        ("CSSStyleSheet" | "CSSGroupingRule", "insertRule", Method) => &[String, OptionalIndex],
         ("StyleSheet" | "HTMLStyleElement" | "HTMLLinkElement", "disabled", Set) => &[Boolean],
         _ => return None,
     })
 }
 
 #[derive(Clone)]
+pub enum MediaTarget {
+    Sheet(NodeId, Sheet),
+    Rule(NodeId, Sheet, Rule),
+}
+
+#[derive(Clone)]
 pub enum View {
     Media(NodeId, std::rc::Rc<MediaList>),
+    MediaList(MediaTarget),
     Inline(NodeId),
     Computed(NodeId, bool),
     Sheets(NodeId),
     Sheet(NodeId, Sheet),
-    Rules(NodeId, Sheet),
+    Rules(NodeId, Sheet, Option<Rule>),
     Rule(NodeId, Sheet, Rule),
     Declaration(NodeId, Sheet, Rule),
-    Rects(Option<Geometry>),
+    Rects(Vec<Geometry>),
 }
 pub enum Reply {
     Value(V),
@@ -184,7 +200,9 @@ impl Tree {
             "getBoundingClientRect" => {
                 Reply::Rect(self.geometry(node, viewport).unwrap_or_default())
             }
-            "getClientRects" => Reply::View(View::Rects(self.geometry(node, viewport))),
+            "getClientRects" => Reply::View(View::Rects(
+                self.geometry(node, viewport).into_iter().collect(),
+            )),
             _ => Reply::Value(
                 self.geometry(node, viewport)
                     .unwrap_or_default()
@@ -203,10 +221,12 @@ impl View {
     pub fn brand(&self) -> &'static str {
         match self {
             Self::Media(..) => "MediaQueryList",
+            Self::MediaList(_) => "MediaList",
             Self::Inline(_) | Self::Computed(..) | Self::Declaration(..) => "CSSStyleDeclaration",
             Self::Sheets(_) => "StyleSheetList",
             Self::Sheet(..) => "CSSStyleSheet",
             Self::Rules(..) => "CSSRuleList",
+            Self::Rule(_, _, r) if r.is_media() => "CSSMediaRule",
             Self::Rule(..) => "CSSStyleRule",
             Self::Rects(_) => "DOMRectList",
         }
@@ -215,10 +235,12 @@ impl View {
         Some(match self {
             Self::Inline(n)
             | Self::Media(n, _)
+            | Self::MediaList(MediaTarget::Sheet(n, _))
+            | Self::MediaList(MediaTarget::Rule(n, ..))
             | Self::Computed(n, _)
             | Self::Sheets(n)
             | Self::Sheet(n, _)
-            | Self::Rules(n, _)
+            | Self::Rules(n, ..)
             | Self::Rule(n, ..)
             | Self::Declaration(n, ..) => *n,
             Self::Rects(_) => return None,
@@ -228,8 +250,12 @@ impl View {
     pub fn identity(&self) -> Option<(NodeId, &'static str, usize)> {
         let id = match self {
             Self::Inline(_) | Self::Sheets(_) => 0,
-            Self::Sheet(_, s) | Self::Rules(_, s) => s.id(),
+            Self::Sheet(_, s) => s.id(),
+            Self::Rules(_, s, None) => s.id(),
+            Self::Rules(_, _, Some(r)) => r.id(),
             Self::Rule(_, _, r) | Self::Declaration(_, _, r) => r.id(),
+            Self::MediaList(MediaTarget::Sheet(_, s)) => s.id(),
+            Self::MediaList(MediaTarget::Rule(_, _, r)) => r.id(),
             _ => return None,
         };
         Some((self.node()?, self.brand(), id))
@@ -248,8 +274,31 @@ impl View {
                     .inline_style()
                     .unwrap_or(&cssom::Declaration::default()),
             )),
-            Self::Declaration(_, _, rule) => Some(read(&rule.read().declaration)),
+            Self::Declaration(_, _, rule) => rule.read_style(|s| read(&s.declaration)),
             _ => None,
+        }
+    }
+    fn sheet_media_list(
+        tree: &Tree,
+        n: NodeId,
+        s: &Sheet,
+    ) -> std::rc::Rc<std::cell::RefCell<MediaList>> {
+        if !s.is_constructed() && tree.owns_sheet(n, s) {
+            let attr = tree[n].attr("media").unwrap_or("");
+            let list = s.media_list();
+            list.borrow_mut().set_text(attr);
+            list
+        } else {
+            s.media_list()
+        }
+    }
+    fn invalidate_sheet_owner(tree: &mut Tree, n: NodeId, s: &Sheet) {
+        if s.is_constructed() {
+            if let Some(doc) = s.owner_doc() {
+                tree.clear_layout(doc);
+            }
+        } else {
+            tree.invalidate_style(n);
         }
     }
     pub fn supports(&self, key: &str) -> bool {
@@ -267,9 +316,16 @@ impl View {
     }
     pub fn length(&self, tree: &mut Tree, viewport: Option<Viewport>) -> Option<usize> {
         Some(match self {
-            Self::Rects(rect) => usize::from(rect.is_some()),
+            Self::Rects(rects) => rects.len(),
             Self::Sheets(doc) => tree.style_nodes(*doc).count(),
-            Self::Rules(_, sheet) => sheet.len(),
+            Self::Rules(_, sheet, None) => sheet.len(),
+            Self::Rules(_, _, Some(rule)) => rule.child_len(),
+            Self::MediaList(MediaTarget::Sheet(n, s)) => {
+                Self::sheet_media_list(tree, *n, s).borrow().len()
+            }
+            Self::MediaList(MediaTarget::Rule(_, _, r)) => {
+                r.media_list().map_or(0, |m| m.borrow().len())
+            }
             Self::Computed(n, _) => tree
                 .flush(*n, viewport, true)
                 .and_then(|s| s.styles.get(n))
@@ -279,13 +335,23 @@ impl View {
     }
     pub fn item(&self, tree: &mut Tree, i: usize, viewport: Option<Viewport>) -> Option<Reply> {
         Some(match self {
-            Self::Rects(rect) if i == 0 => Reply::Rect((*rect)?),
-            Self::Rects(_) => return None,
+            Self::Rects(rects) => Reply::Rect(*rects.get(i)?),
             Self::Sheets(doc) => {
                 let node = tree.style_nodes(*doc).nth(i)?;
                 Reply::View(Self::Sheet(node, tree.sheet(node)?))
             }
-            Self::Rules(n, s) => Reply::View(Self::Rule(*n, s.clone(), s.item(i)?)),
+            Self::Rules(n, s, None) => Reply::View(Self::Rule(*n, s.clone(), s.item(i)?)),
+            Self::Rules(n, s, Some(r)) => Reply::View(Self::Rule(*n, s.clone(), r.child_item(i)?)),
+            Self::MediaList(MediaTarget::Sheet(n, s)) => {
+                let list = Self::sheet_media_list(tree, *n, s);
+                let text = list.borrow().item(i)?.to_owned();
+                V::Text(text).into()
+            }
+            Self::MediaList(MediaTarget::Rule(_, _, r)) => {
+                let list = r.media_list()?;
+                let text = list.borrow().item(i)?.to_owned();
+                V::Text(text).into()
+            }
             Self::Computed(n, _) => V::Text(
                 tree.flush(*n, viewport, true)?
                     .styles
@@ -399,6 +465,55 @@ impl View {
                 "matches" => V::Bool(viewport.is_some_and(|v| list.matches(v, tree.media))),
                 _ => return None,
             },
+            Self::MediaList(target) => {
+                let (n, s, list) = match target {
+                    MediaTarget::Sheet(n, s) => (*n, s, Self::sheet_media_list(tree, *n, s)),
+                    MediaTarget::Rule(n, s, r) => (*n, s, r.media_list()?),
+                };
+                let sync_owner = |tree: &mut Tree, updated: &str| {
+                    if matches!(target, MediaTarget::Sheet(..))
+                        && !s.is_constructed()
+                        && tree.owns_sheet(n, s)
+                    {
+                        tree.set_attr(n, "media", (!updated.is_empty()).then_some(updated));
+                    }
+                    Self::invalidate_sheet_owner(tree, n, s);
+                };
+                match key {
+                    "mediaText" if set => {
+                        let new_text = text(0)?;
+                        list.borrow_mut().set_text(new_text);
+                        let updated = list.borrow().media_text();
+                        sync_owner(tree, &updated);
+                        V::Undefined
+                    }
+                    "mediaText" | "toString" => V::Text(list.borrow().media_text()),
+                    "appendMedium" => {
+                        let medium = text(0)?;
+                        let changed = list.borrow_mut().append_medium(medium);
+                        if changed {
+                            let updated = list.borrow().media_text();
+                            sync_owner(tree, &updated);
+                        }
+                        V::Undefined
+                    }
+                    "deleteMedium" => {
+                        let medium = text(0)?;
+                        let removed = list.borrow_mut().delete_medium(medium);
+                        if removed {
+                            let updated = list.borrow().media_text();
+                            sync_owner(tree, &updated);
+                            V::Undefined
+                        } else {
+                            V::Throw(DomException::new(
+                                "Failed to execute 'deleteMedium' on 'MediaList': Failed to delete medium.".into(),
+                                "NotFoundError".into(),
+                            ))
+                        }
+                    }
+                    _ => return None,
+                }
+            }
             Self::Inline(_) | Self::Computed(..) | Self::Declaration(..) => match key {
                 "cssText" if set => {
                     if matches!(self, Self::Computed(..)) {
@@ -474,7 +589,22 @@ impl View {
                     "Cannot access rules of a cross-origin style sheet.".into(),
                     "SecurityError".into(),
                 )),
-                "cssRules" | "rules" => return Some(Reply::View(Self::Rules(*n, s.clone()))),
+                "cssRules" | "rules" => return Some(Reply::View(Self::Rules(*n, s.clone(), None))),
+                "media" if set => {
+                    return Self::MediaList(MediaTarget::Sheet(*n, s.clone())).invoke(
+                        tree,
+                        "mediaText",
+                        action,
+                        args,
+                        None,
+                    );
+                }
+                "media" => {
+                    return Some(Reply::View(Self::MediaList(MediaTarget::Sheet(
+                        *n,
+                        s.clone(),
+                    ))));
+                }
                 "insertRule" | "deleteRule" => {
                     let result = s.edit(index(args.last()?)?, text(0));
                     if s.is_constructed() {
@@ -522,37 +652,58 @@ impl View {
                 }
                 _ => return None,
             },
-            Self::Rule(n, s, r) => match key {
-                "cssText" => V::Text(r.text(tree.rules)),
-                "type" => V::Number(1.0),
-                "parentRule" => V::Null,
-                "parentStyleSheet" if s.contains(r) => {
-                    return Some(Reply::View(Self::Sheet(*n, s.clone())));
-                }
-                "parentStyleSheet" => V::Null,
-                "selectorText" if set => {
-                    if r.set_selector(text(0)?) {
-                        if s.is_constructed() {
-                            if let Some(doc) = s.owner_doc() {
-                                tree.clear_layout(doc);
-                            }
-                        } else {
-                            tree.invalidate_style(*n);
+            Self::Rule(n, s, r) => {
+                match key {
+                    "cssText" => V::Text(r.text(tree.rules)),
+                    "type" => V::Number(f64::from(r.rule_type())),
+                    "parentRule" => match r.parent_rule() {
+                        Some(parent) => {
+                            return Some(Reply::View(Self::Rule(*n, s.clone(), parent)));
                         }
+                        None => V::Null,
+                    },
+                    "parentStyleSheet" if s.contains(r) => {
+                        return Some(Reply::View(Self::Sheet(*n, s.clone())));
                     }
-                    V::Undefined
+                    "parentStyleSheet" => V::Null,
+                    "selectorText" if set => {
+                        if r.set_selector(text(0)?) {
+                            Self::invalidate_sheet_owner(tree, *n, s);
+                        }
+                        V::Undefined
+                    }
+                    "selectorText" => V::Text(r.selector()),
+                    "style" => {
+                        let decl = Self::Declaration(*n, s.clone(), r.clone());
+                        return if set {
+                            decl.invoke(tree, "cssText", action, args, None)
+                        } else {
+                            Some(Reply::View(decl))
+                        };
+                    }
+                    "conditionText" if r.is_media() => V::Text(r.media_text()),
+                    "media" if r.is_media() && set => {
+                        return Self::MediaList(MediaTarget::Rule(*n, s.clone(), r.clone()))
+                            .invoke(tree, "mediaText", action, args, None);
+                    }
+                    "media" if r.is_media() => {
+                        return Some(Reply::View(Self::MediaList(MediaTarget::Rule(
+                            *n,
+                            s.clone(),
+                            r.clone(),
+                        ))));
+                    }
+                    "cssRules" if r.is_media() => {
+                        return Some(Reply::View(Self::Rules(*n, s.clone(), Some(r.clone()))));
+                    }
+                    "insertRule" | "deleteRule" if r.is_media() => {
+                        let result = r.edit_children(index(args.last()?)?, text(0));
+                        Self::invalidate_sheet_owner(tree, *n, s);
+                        result
+                    }
+                    _ => return None,
                 }
-                "selectorText" => V::Text(r.selector()),
-                "style" => {
-                    let decl = Self::Declaration(*n, s.clone(), r.clone());
-                    return if set {
-                        decl.invoke(tree, "cssText", action, args, None)
-                    } else {
-                        Some(Reply::View(decl))
-                    };
-                }
-                _ => return None,
-            },
+            }
             _ => return None,
         };
         Some(value.into())

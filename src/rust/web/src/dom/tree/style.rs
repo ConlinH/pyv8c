@@ -9,6 +9,7 @@ pub(super) mod values;
 mod view;
 pub use cssom::{escape, supports_condition, supports_pair};
 pub(super) use media::Device;
+pub use media::MediaList;
 pub use sheet::Sheet;
 pub use view::{Reply, View, signature};
 

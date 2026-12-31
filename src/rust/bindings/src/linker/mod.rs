@@ -338,6 +338,7 @@ impl Builder<'_> {
                 | "StyleSheetList"
                 | "CSSRuleList"
                 | "CSSStyleDeclaration"
+                | "MediaList"
                 | "DOMTokenList"
                 | "NamedNodeMap"
                 | "FileList"

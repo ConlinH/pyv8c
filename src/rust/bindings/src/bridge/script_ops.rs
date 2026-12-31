@@ -407,6 +407,18 @@ impl ScriptCtx {
         ));
     }
 
+    pub(crate) fn throw_dom_exception(&mut self, brand: u32, handle: u64) {
+        self.terminal = Some((
+            ScriptStep {
+                op: ScriptOpKind::ThrowDomException,
+                brand,
+                id0: handle,
+                ..Default::default()
+            },
+            Payload::None,
+        ));
+    }
+
     pub(crate) fn new_undefined(&mut self, id: u64) {
         self.push(ScriptStep {
             op: ScriptOpKind::NewPrimitive,
@@ -984,17 +996,38 @@ unsafe extern "C" fn bindings_script_enter(
     for &id in slice {
         ctx.drop_later(id);
     }
-    let handled = crate::api::streams::enter(
-        session,
-        &mut ctx,
-        &owner,
-        &member,
-        call.action,
-        receiver,
-        receiver_val,
-        is_construct,
-        slice,
-    );
+    let handled = if crate::api::dom::traversal::signature(&owner, &member, call.action).is_some() {
+        if !matches!(owner.as_str(), "Window")
+            && !is_construct
+            && !crate::bridge::dispatch::bindings_receiver(session, slot, receiver, false)
+        {
+            ctx.throw_type_error("Illegal invocation");
+            true
+        } else {
+            crate::api::dom::traversal::enter(
+                session,
+                &mut ctx,
+                &owner,
+                &member,
+                call.action,
+                receiver,
+                receiver_val,
+                slice,
+            )
+        }
+    } else {
+        crate::api::streams::enter(
+            session,
+            &mut ctx,
+            &owner,
+            &member,
+            call.action,
+            receiver,
+            receiver_val,
+            is_construct,
+            slice,
+        )
+    };
     if !handled {
         return false;
     }

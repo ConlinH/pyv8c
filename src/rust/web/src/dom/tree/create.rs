@@ -183,6 +183,7 @@ impl Tree {
     pub fn brand(&self, id: NodeId) -> &'static str {
         let node = &self[id];
         match node.kind {
+            9 if self.documents.get(&id).is_some_and(|d| d.is_xml) => "XMLDocument",
             9 => "HTMLDocument",
             2 => "Attr",
             3 => "Text",

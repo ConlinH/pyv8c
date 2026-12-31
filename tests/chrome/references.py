@@ -39,6 +39,7 @@ SCENARIOS = {
     "event_source": Scenario(),
     "crypto": Scenario(),
     "streams": Scenario(),
+    "dom_traversal_media": Scenario(),
     "rendering": Scenario(),
     "shadow_dom": Scenario(cache=True),
     "storage": Scenario("restart"),

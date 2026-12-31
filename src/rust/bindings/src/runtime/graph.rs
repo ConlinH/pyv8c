@@ -55,6 +55,8 @@ pub(crate) struct Graph {
     pub svg_rect_owners: HashMap<u64, (u64, bool)>,
     pub validity_states: HashMap<u64, NodeId>,
     validity_by_node: HashMap<NodeId, u64>,
+    pub selections: HashMap<NodeId, u64>,
+    pub selection_scopes: HashMap<u64, NodeId>,
     pub links: Vec<Link>,
 }
 

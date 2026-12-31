@@ -60,6 +60,7 @@ extern "C" fn bindings_task_wait(session: &mut Session, root: u32) -> u64 {
                 || session.event_sources.has_pending(realm)
                 || session.history.has_pending_task(realm)
                 || session.rejections.has_pending(realm)
+                || session.has_dirty_media_queries(realm)
             {
                 return 0;
             }
@@ -120,6 +121,7 @@ extern "C" fn bindings_begin_task(
                         || session.event_sources.has_pending(**r)
                         || session.history.has_pending_task(**r)
                         || session.rejections.has_pending(**r)
+                        || session.has_dirty_media_queries(**r)
                         || !t.reads.is_empty()
                         || t.resources.runnable()
                         || t.timers.deadline().is_some_and(|at| at <= now)
@@ -133,7 +135,7 @@ extern "C" fn bindings_begin_task(
         };
         session.dom.loading.last = realm;
         let start = session.timelines.get(&realm)?.next_source;
-        const SOURCES: u8 = 11;
+        const SOURCES: u8 = 12;
         for offset in 0..SOURCES {
             let source = (start + offset) % SOURCES;
             let t = session.timelines.get_mut(&realm)?;
@@ -217,6 +219,12 @@ extern "C" fn bindings_begin_task(
                     };
                     selected.delivery = true;
                     selected.resolver = target;
+                }
+                11 => {
+                    let Some(task_id) = session.poll_media_queries(realm) else {
+                        continue;
+                    };
+                    *output = DataReply::effect_task(task_id);
                 }
                 _ => {
                     let Some(id) = crate::api::events::take_due(session, realm) else {

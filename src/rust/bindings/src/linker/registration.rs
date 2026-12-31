@@ -65,7 +65,8 @@ impl Builder<'_> {
         let dom = crate::api::dom::link(&owner.name, name, action)?;
         let style = pyv8c_web::css::signature(&owner.name, name, action);
         let effect = self.effect_parameters(&mut slot, &owner.name, name, action)?;
-        let script = crate::api::streams::signature(&owner.name, name, action);
+        let script = crate::api::streams::signature(&owner.name, name, action)
+            .or_else(|| crate::api::dom::traversal::signature(&owner.name, name, action));
         let found = unique(
             &owner.name,
             name,

@@ -423,6 +423,9 @@ extern "C" fn bindings_related(s: &mut Session, owner: u64, out: *mut Output) ->
         if let Some(cmds) = s.effects.pending_commands.remove(&owner) {
             return Some(s.effects.store_commands(cmds));
         }
+        if let Some(out) = s.media_query_related(owner) {
+            return Some(out);
+        }
         abort::related(s, owner)
     })
 }

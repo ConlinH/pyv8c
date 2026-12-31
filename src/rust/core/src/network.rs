@@ -366,10 +366,9 @@ impl Session {
         client: &Client,
         url: String,
         document: &Url,
+        cors: Option<&str>,
     ) -> Result<FetchResponse> {
-        // Stylesheets load in no-cors mode. Their bytes remain available to
-        // the style engine; origin-clean CSSOM checks happen at the sheet.
-        let options = FetchOptions::stylesheet(document.as_str())?;
+        let options = FetchOptions::stylesheet(document.as_str(), cors)?;
         let request = Request {
             url,
             method: "GET".into(),
@@ -377,6 +376,10 @@ impl Session {
             ..Default::default()
         };
         let result = self.fetch(client, request, None, Some(options)).await?;
+        ensure!(
+            (200..300).contains(&result.response.status),
+            "stylesheet HTTP error"
+        );
         if let Some((_, mime)) = result
             .response
             .headers

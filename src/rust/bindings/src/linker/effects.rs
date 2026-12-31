@@ -95,6 +95,7 @@ impl Builder<'_> {
             | ("WorkerGlobalScope", "onunhandledrejection" | "onrejectionhandled", Get | Set)
             | ("Performance", "onresourcetimingbufferfull", Get | Set)
             | ("Document", "onreadystatechange", Get | Set)
+            | ("MediaQueryList", "onchange", Get | Set)
             | ("AbortSignal", "onabort", Get | Set)
             | ("WebSocket", "onopen" | "onmessage" | "onerror" | "onclose", Get | Set)
             | ("EventSource", "onopen" | "onmessage" | "onerror", Get | Set)
@@ -672,6 +673,22 @@ impl Builder<'_> {
                 (Effect::Event, TextOptions, 1)
             }
             ("CloseEvent", "wasClean" | "code" | "reason" | "isTrusted", Get) => {
+                (Effect::Event, Empty, 0)
+            }
+            ("MediaQueryListEvent", "constructor", Construct) => {
+                fields = self.fields(
+                    "MediaQueryListEventInit",
+                    &[
+                        EVENT[0],
+                        EVENT[1],
+                        EVENT[2],
+                        ("matches", FALSE),
+                        ("media", Optional(&Text, Some(r#""""#))),
+                    ],
+                )?;
+                (Effect::Event, TextOptions, 1)
+            }
+            ("MediaQueryListEvent", "media" | "matches" | "isTrusted", Get) => {
                 (Effect::Event, Empty, 0)
             }
             ("HTMLFormElement", "requestSubmit", Method) => {

@@ -40,7 +40,8 @@ pub(super) fn handler(
         }
     };
     Some(Output {
-        refresh: s.effects.signals.changed(target, receiver),
+        refresh: s.effects.signals.changed(target, receiver)
+            || s.dom.styles.media_query_refresh(receiver, target),
         ..Output::new(Kind::SetHandler, id)
     })
 }
@@ -86,7 +87,8 @@ pub(super) fn invoke(
                 } else {
                     Output::default()
                 };
-                out.refresh = session.effects.signals.changed(target, receiver);
+                out.refresh = session.effects.signals.changed(target, receiver)
+                    || session.dom.styles.media_query_refresh(receiver, target);
                 if args.argument != 0 {
                     session.objects.track_effects(receiver);
                     session.effects.signals.watch(receiver, args.argument)?;
@@ -103,7 +105,8 @@ pub(super) fn invoke(
             } else {
                 Output::new(Kind::Release, callback)
             };
-            out.refresh = session.effects.signals.changed(target, receiver);
+            out.refresh = session.effects.signals.changed(target, receiver)
+                || session.dom.styles.media_query_refresh(receiver, target);
             if l.signal != 0 && !pyv8c_web::runtime::events::observes(target, l.signal) {
                 session.effects.signals.unwatch(receiver, l.signal);
                 out.related = l.signal;

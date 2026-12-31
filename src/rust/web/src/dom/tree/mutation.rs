@@ -397,6 +397,8 @@ impl Tree {
         if count == 0 && nodes.is_empty() {
             return;
         }
+        let removed: Vec<_> = self[parent].children[start..start + count].to_vec();
+        self.ranges_and_iterators_pre_remove(parent, start, &removed);
         let children = &mut self[parent].children;
         let previous = start.checked_sub(1).map(|i| children[i]);
         let next = children.get(start + count).copied();
@@ -417,6 +419,9 @@ impl Tree {
             let child = &mut self[id];
             child.parent = Some(parent);
             child.position = position;
+        }
+        if !nodes.is_empty() {
+            self.ranges_on_insert(parent, start, nodes.len());
         }
         self.changed(parent, &removed, nodes, previous, next);
     }
@@ -492,10 +497,13 @@ impl Tree {
         self.invalidate_sheet(id);
         match self[id].kind {
             3 | 8 => {
+                let old_utf16_len = self[id].text.encode_utf16().count() as u32;
+                let new_utf16_len = text.encode_utf16().count() as u32;
                 let old_value = std::mem::replace(&mut self[id].text, text.to_owned());
                 if self.collecting {
                     self.record(id, MutationKind::CharacterData { old_value });
                 }
+                self.ranges_on_replace_data(id, 0, old_utf16_len, new_utf16_len);
             }
             1 | 11 => {
                 let child = (!text.is_empty())

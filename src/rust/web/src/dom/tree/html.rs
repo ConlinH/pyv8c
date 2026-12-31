@@ -4,7 +4,7 @@ use super::{HTML, LiveNode, NodeId, Tree, create::SVG};
 
 const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 
-fn is_void(name: &str) -> bool {
+pub(super) fn is_void(name: &str) -> bool {
     matches!(
         name,
         "area"
@@ -143,7 +143,7 @@ pub(super) fn serialize_outer_html(tree: &Tree, id: NodeId) -> String {
     out
 }
 
-fn decode_char_ref(entity: &str) -> Option<char> {
+pub(super) fn decode_char_ref(entity: &str) -> Option<char> {
     if let Some(hex) = entity
         .strip_prefix("#x")
         .or_else(|| entity.strip_prefix("#X"))
@@ -473,6 +473,199 @@ fn maybe_close_implicit(tree: &Tree, stack: &mut Vec<NodeId>, incoming: &str) {
         }
         _ => {}
     }
+}
+
+pub(super) fn parse_html_document(tree: &mut Tree, url: String, html: &str) -> NodeId {
+    let doc = tree.new_document(super::arena::Document {
+        url,
+        content_type: "text/html".into(),
+        is_xml: false,
+        ready: 2,
+        ..Default::default()
+    });
+    let mut pos = 0usize;
+    let bytes = html.as_bytes();
+    // Skip leading ASCII whitespace and comments before optional DOCTYPE.
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if html[pos..].starts_with("<!--") {
+            let body_start = pos + 4;
+            let (comment, next_pos) = if html[body_start..].starts_with('>') {
+                ("", body_start + 1)
+            } else if html[body_start..].starts_with("->") {
+                ("", body_start + 2)
+            } else if let Some(end) = html[body_start..].find("-->") {
+                (&html[body_start..body_start + end], body_start + end + 3)
+            } else {
+                (&html[body_start..], bytes.len())
+            };
+            let id = tree.allocate(LiveNode::new(doc, 8, "#comment", comment));
+            let p = tree[doc].children.len();
+            tree[id].parent = Some(doc);
+            tree[id].position = p;
+            tree[doc].children.push(id);
+            pos = next_pos;
+            continue;
+        }
+        if html[pos..].len() >= 9 && html[pos..pos + 9].eq_ignore_ascii_case("<!doctype") {
+            let after = pos + 9;
+            let end = find_tag_end(html, after).unwrap_or(bytes.len());
+            let name = html[after..end]
+                .split_ascii_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let dt = tree.allocate(LiveNode::new(doc, 10, &name, ""));
+            let p = tree[doc].children.len();
+            tree[dt].parent = Some(doc);
+            tree[dt].position = p;
+            tree[doc].children.push(dt);
+            pos = if end < bytes.len() {
+                end + 1
+            } else {
+                bytes.len()
+            };
+            continue;
+        }
+        break;
+    }
+
+    let html_el = tree.allocate(LiveNode::new(doc, 1, "html", ""));
+    tree[html_el].parent = Some(doc);
+    tree[html_el].position = tree[doc].children.len();
+    tree[doc].children.push(html_el);
+
+    let head_el = tree.allocate(LiveNode::new(doc, 1, "head", ""));
+    tree[head_el].parent = Some(html_el);
+    tree[head_el].position = 0;
+    tree[html_el].children.push(head_el);
+
+    let body_el = tree.allocate(LiveNode::new(doc, 1, "body", ""));
+    tree[body_el].parent = Some(html_el);
+    tree[body_el].position = 1;
+    tree[html_el].children.push(body_el);
+
+    let nodes = parse_html_fragment(tree, doc, Some(body_el), &html[pos..]);
+    let mut in_body = false;
+    for node in nodes {
+        let is_html_tag = tree[node].kind == 1 && tree[node].namespace == HTML;
+        if is_html_tag && tree[node].name == "html" {
+            let attrs = std::mem::take(&mut tree[node].attrs);
+            for (k, v) in attrs {
+                if !tree[html_el].attrs.iter().any(|(ek, _)| ek == &k) {
+                    tree[html_el].attrs.push((k, v));
+                }
+            }
+            let children = std::mem::take(&mut tree[node].children);
+            for child in children {
+                let c_html = tree[child].kind == 1 && tree[child].namespace == HTML;
+                if c_html && tree[child].name == "head" {
+                    let h_attrs = std::mem::take(&mut tree[child].attrs);
+                    for (k, v) in h_attrs {
+                        if !tree[head_el].attrs.iter().any(|(ek, _)| ek == &k) {
+                            tree[head_el].attrs.push((k, v));
+                        }
+                    }
+                    let h_children = std::mem::take(&mut tree[child].children);
+                    for hc in h_children {
+                        let p = tree[head_el].children.len();
+                        tree[hc].parent = Some(head_el);
+                        tree[hc].position = p;
+                        tree[head_el].children.push(hc);
+                    }
+                } else if c_html && tree[child].name == "body" {
+                    in_body = true;
+                    let b_attrs = std::mem::take(&mut tree[child].attrs);
+                    for (k, v) in b_attrs {
+                        if !tree[body_el].attrs.iter().any(|(ek, _)| ek == &k) {
+                            tree[body_el].attrs.push((k, v));
+                        }
+                    }
+                    let b_children = std::mem::take(&mut tree[child].children);
+                    for bc in b_children {
+                        let p = tree[body_el].children.len();
+                        tree[bc].parent = Some(body_el);
+                        tree[bc].position = p;
+                        tree[body_el].children.push(bc);
+                    }
+                } else if !in_body
+                    && c_html
+                    && matches!(
+                        tree[child].name.as_str(),
+                        "title" | "meta" | "link" | "style" | "base"
+                    )
+                {
+                    let p = tree[head_el].children.len();
+                    tree[child].parent = Some(head_el);
+                    tree[child].position = p;
+                    tree[head_el].children.push(child);
+                } else {
+                    in_body = true;
+                    let p = tree[body_el].children.len();
+                    tree[child].parent = Some(body_el);
+                    tree[child].position = p;
+                    tree[body_el].children.push(child);
+                }
+            }
+            continue;
+        }
+        if is_html_tag && tree[node].name == "head" {
+            let h_attrs = std::mem::take(&mut tree[node].attrs);
+            for (k, v) in h_attrs {
+                if !tree[head_el].attrs.iter().any(|(ek, _)| ek == &k) {
+                    tree[head_el].attrs.push((k, v));
+                }
+            }
+            let h_children = std::mem::take(&mut tree[node].children);
+            for hc in h_children {
+                let p = tree[head_el].children.len();
+                tree[hc].parent = Some(head_el);
+                tree[hc].position = p;
+                tree[head_el].children.push(hc);
+            }
+            continue;
+        }
+        if is_html_tag && tree[node].name == "body" {
+            in_body = true;
+            let b_attrs = std::mem::take(&mut tree[node].attrs);
+            for (k, v) in b_attrs {
+                if !tree[body_el].attrs.iter().any(|(ek, _)| ek == &k) {
+                    tree[body_el].attrs.push((k, v));
+                }
+            }
+            let b_children = std::mem::take(&mut tree[node].children);
+            for bc in b_children {
+                let p = tree[body_el].children.len();
+                tree[bc].parent = Some(body_el);
+                tree[bc].position = p;
+                tree[body_el].children.push(bc);
+            }
+            continue;
+        }
+        if !in_body
+            && is_html_tag
+            && matches!(
+                tree[node].name.as_str(),
+                "title" | "meta" | "link" | "style" | "base"
+            )
+        {
+            let p = tree[head_el].children.len();
+            tree[node].parent = Some(head_el);
+            tree[node].position = p;
+            tree[head_el].children.push(node);
+        } else if tree[node].kind == 3 && !in_body && tree[node].text.trim().is_empty() {
+            // Ignore leading whitespace-only text before content elements.
+        } else {
+            in_body = true;
+            let p = tree[body_el].children.len();
+            tree[node].parent = Some(body_el);
+            tree[node].position = p;
+            tree[body_el].children.push(node);
+        }
+    }
+    doc
 }
 
 pub(super) fn parse_html_fragment(

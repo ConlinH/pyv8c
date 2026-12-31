@@ -25,6 +25,9 @@ pub(crate) enum Cleanup {
     WebSocket(u32),
     EventSource(u32),
     Streams,
+    Range,
+    Selection,
+    Traversal,
 }
 
 struct Entry {

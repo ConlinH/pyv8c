@@ -81,6 +81,12 @@ fn union(ty: &Type, names: &[&str]) -> bool {
 }
 
 fn matches_type(param: Param, ty: &Type) -> bool {
+    if ty.kind == "typedef" && ty.annotations.is_empty() {
+        return ty
+            .inner
+            .as_deref()
+            .is_some_and(|inner| matches_type(param, inner));
+    }
     use Param::*;
     let html_union = |ty: &Type, null_to_empty: bool| {
         if ty.kind != "union" || ty.members.len() != 2 || !ty.annotations.is_empty() {
@@ -126,7 +132,7 @@ fn matches_type(param: Param, ty: &Type) -> bool {
     let nested = ty.inner.as_deref();
     match param {
         NullToEmpty | OptionalNullToEmpty | HtmlNullToEmpty | ScriptNullToEmpty => unreachable!(),
-        Index | OptionalIndex => named(ty, "unsigned long"),
+        Index | OptionalIndex => named(ty, "unsigned long") || named(ty, "optional unsigned long"),
         OptionalIndexOrName => named(ty, "any"),
         Long | OptionalLong => named(ty, "long"),
         CanvasOptions => named(ty, "CanvasContextCreationAttributesModule"),
@@ -258,6 +264,14 @@ impl Builder<'_> {
                                     .iter()
                                     .any(|a| a == "PutForwards=value")
                                 && params == [Param::String]
+                        }
+                        "media" => {
+                            named(&item.result, "MediaList")
+                                && item
+                                    .extended_attributes
+                                    .iter()
+                                    .any(|a| a == "PutForwards=mediaText")
+                                && params == [Param::NullToEmpty]
                         }
                         "location" => {
                             let ty = &item.result;

@@ -171,11 +171,17 @@ pub struct HashChangeInfo {
     pub new_url: Vec<u16>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CloseInfo {
     pub was_clean: bool,
     pub code: u16,
     pub reason: Vec<u16>,
+}
+
+#[derive(Clone)]
+pub struct MediaQueryListInfo {
+    pub media: Vec<u16>,
+    pub matches: bool,
 }
 
 pub struct Event {
@@ -190,6 +196,7 @@ pub struct Event {
     pub pop_state: Option<PopStateInfo>,
     pub hash_change: Option<HashChangeInfo>,
     pub close: Option<CloseInfo>,
+    pub media_query: Option<MediaQueryListInfo>,
     pub related_target: u64,
     pub synthetic_click: bool,
     pub time_stamp: f64,
@@ -276,6 +283,30 @@ pub fn close_event(
 
 pub fn close_info(object: &Object) -> Option<&CloseInfo> {
     state(object)?.close.as_ref()
+}
+
+pub fn media_query_list_event(
+    kind: &[u16],
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    time_stamp: f64,
+    media: Vec<u16>,
+    matches: bool,
+) -> Object {
+    let mut obj = event_type(
+        "MediaQueryListEvent",
+        Some("Event"),
+        kind,
+        bubbles,
+        cancelable,
+        composed,
+    );
+    if let Some(state) = obj.borrow::<Event>("Event") {
+        state.time_stamp = time_stamp;
+        state.media_query = Some(MediaQueryListInfo { media, matches });
+    }
+    obj
 }
 
 pub fn error_event(
@@ -618,6 +649,7 @@ fn event_type(
             pop_state: None,
             hash_change: None,
             close: None,
+            media_query: None,
             related_target: 0,
             synthetic_click: false,
             time_stamp: 0.0,
@@ -696,6 +728,14 @@ pub fn has_abort_listener(target: &Object) -> bool {
         data.listeners
             .values()
             .any(|(name, _)| name.iter().copied().eq("abort".encode_utf16()))
+    })
+}
+
+pub fn has_change_listener(target: &Object) -> bool {
+    target.data.downcast_ref::<Target>().is_some_and(|data| {
+        data.listeners
+            .values()
+            .any(|(name, _)| name.iter().copied().eq("change".encode_utf16()))
     })
 }
 

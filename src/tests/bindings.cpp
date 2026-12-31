@@ -425,13 +425,13 @@ int main(int argc, char** argv) {
     Check(a,"rect.left===9");
     TestNodeRealms(bindings, a, b, engine.isolate());
     TestAdoptionAndGc(a, b, engine.isolate());
-    Check(a,"Number.isNaN(p.matrixTransform().y) && p.matrixTransform().z === Infinity && p.y === 5 && document.createRange() === undefined");
+    Check(a,"Number.isNaN(p.matrixTransform().y) && p.matrixTransform().z === Infinity && p.y === 5 && document.exitPointerLock() === undefined");
     Check(a,R"JS((() => {
-      try { Document.prototype.createRange.call({}); }
+      try { Document.prototype.exitPointerLock.call({}); }
       catch (e) { return e instanceof TypeError; }
       return false;
     })())JS");
-    if(bindings.Diagnostics(true) != R"({"Document.createRange.method":1})" || bindings.Diagnostics(false)!="{}")
+    if(bindings.Diagnostics(true) != R"({"Document.exitPointerLock.method":1})" || bindings.Diagnostics(false)!="{}")
       throw std::runtime_error("unexpected placeholder diagnostics");
     Check(a, R"JS((() => {
       const audio = new AudioContext();

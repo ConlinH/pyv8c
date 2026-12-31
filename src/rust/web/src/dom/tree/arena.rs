@@ -169,6 +169,8 @@ pub(super) struct Document {
     pub fallback_base: Option<String>,
     pub ready: usize,
     pub url: String,
+    pub content_type: String,
+    pub is_xml: bool,
     pub inherited_domain: String,
     pub focused_node: Option<NodeId>,
     pub hover_nodes: Vec<NodeId>,
@@ -294,6 +296,22 @@ impl Tree {
         self.documents.get_mut(&id)?.inherited_domain = domain;
         Some(())
     }
+    pub fn set_document_type(
+        &mut self,
+        id: NodeId,
+        content_type: String,
+        is_xml: bool,
+    ) -> Option<()> {
+        let doc = self.documents.get_mut(&id)?;
+        doc.content_type = content_type;
+        doc.is_xml = is_xml;
+        Some(())
+    }
+    pub fn is_xml_document(&self, id: NodeId) -> bool {
+        self.documents
+            .get(&self[id].document)
+            .is_some_and(|d| d.is_xml)
+    }
     pub fn ready(&mut self, document: NodeId, value: usize) -> Option<()> {
         let state = self.documents.get_mut(&document)?;
         if value > 2 || value < state.ready {
@@ -317,8 +335,11 @@ impl Tree {
         let n = &self[id];
         if n.kind == 9 {
             // A cloned document has no browsing context or cookie access.
+            let old = &self.documents[&id];
             return self.new_document(Document {
-                url: self.documents[&id].url.clone(),
+                url: old.url.clone(),
+                content_type: old.content_type.clone(),
+                is_xml: old.is_xml,
                 ready: 2,
                 ..Default::default()
             });
@@ -429,6 +450,7 @@ impl Tree {
                 }
             }
             self.documents.remove(&id);
+            self.selections.remove(&id);
             self.past_form_names.remove(&id);
             self.scroll_offsets.remove(&id);
             if let Some(surface) = self.canvases.remove(&id) {

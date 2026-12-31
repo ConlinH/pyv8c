@@ -305,9 +305,10 @@ def check_callbacks():
         assert page.evaluate("document.title") == "示例"
         for current in (page, sibling):
             assert (
-                current.evaluate("document.createRange() === undefined && document.title") == "示例"
+                current.evaluate("document.exitPointerLock() === undefined && document.title")
+                == "示例"
             )
-        assert profile.unimplemented(reset=True) == {"Document.createRange.method": 2}
+        assert profile.unimplemented(reset=True) == {"Document.exitPointerLock.method": 2}
         assert profile.unimplemented() == {}
         assert page.evaluate("new AudioContext().baseLatency") == "0.25"
         page.evaluate("document.requestStorageAccess().then(v => globalThis.custom = v)")
@@ -1091,8 +1092,8 @@ async def check_async():
         profile = await browser.new_profile()
         page = await profile.new_page()
         assert await page.evaluate("1 + 1") == "2"
-        await page.evaluate("document.createRange()")
-        assert await profile.unimplemented(reset=True) == {"Document.createRange.method": 1}
+        await page.evaluate("document.exitPointerLock()")
+        assert await profile.unimplemented(reset=True) == {"Document.exitPointerLock.method": 1}
         assert await profile.unimplemented() == {}
         if hasattr(_pyv8c, "Network"):
             new = await browser.new_profile(loader=lambda _: Response(200, b"loaded"))
